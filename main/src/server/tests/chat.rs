@@ -477,8 +477,7 @@ async fn chat_lifecycle_events_reach_common_channel() {
     let alice = auth_headers("alice", &["participant"]);
     // Создание чата.
     let chat_id = create_chat(&alice, &state).await;
-    // Сессия: проект + готовая станция (станции создаёт только суперпользователь
-    // вне API — здесь фиксируем её в БД напрямую, как сид).
+    // Сессия проекта (станцию сессия не выбирает).
     let (status, body) = post_json(
         "/projects",
         &alice,
@@ -488,18 +487,8 @@ async fn chat_lifecycle_events_reach_common_channel() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let project_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
-    let ws = state
-        .chat_store
-        .create_workstation("ws-lifecycle", None)
-        .await
-        .unwrap();
-    state
-        .chat_store
-        .set_workstation_state(ws.id, "ready")
-        .await
-        .unwrap();
     let (status, body) = post_json(
-        &format!("/workstations/{}/session", ws.id),
+        "/sessions",
         &alice,
         state.clone(),
         serde_json::json!({"project_id": project_id}),

@@ -185,3 +185,149 @@ async fn no_write_route_for_changes() {
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     cleanup(&file).await;
 }
+
+/// Станция с держателем, гостем и описанием (как после работы агентов).
+async fn held_station(state: &AppState) -> i64 {
+    let store = &state.chat_store;
+    let holder = store
+        .insert_user("carol", "human", false, None, None)
+        .await
+        .unwrap();
+    let guest = store
+        .insert_user("dave", "human", false, None, None)
+        .await
+        .unwrap();
+    let ws = store.create_workstation("build", None).await.unwrap();
+    store.set_workstation_state(ws.id, "ready").await.unwrap();
+    store.take_workstation(ws.id, holder).await.unwrap();
+    store
+        .describe_workstation(ws.id, holder, "Rust и Docker")
+        .await
+        .unwrap();
+    store
+        .invite_guest(ws.id, holder, guest, "project/docs")
+        .await
+        .unwrap();
+    ws.id
+}
+
+#[tokio::test]
+async fn people_see_holder_guests_and_description_in_station_list() {
+    let (state, file) = test_state(true).await;
+    held_station(&state).await;
+    let headers = auth_headers("alice", &["participant"]);
+    let (status, body) = get("/workstations", &headers, state.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(list[0]["holder_name"], "carol");
+    assert_eq!(list[0]["description"], "Rust и Docker");
+    assert_eq!(list[0]["guests"][0]["name"], "dave");
+    assert_eq!(list[0]["guests"][0]["folder"], "/work/project/docs");
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn admin_frees_station_held_by_agent() {
+    let (state, file) = test_state(true).await;
+    let id = held_station(&state).await;
+    let admin = auth_headers("bob", &["admin"]);
+    let (status, body) = post_json(
+        &format!("/workstations/{id}/release"),
+        &admin,
+        state.clone(),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ws: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(ws["holder_id"].is_null());
+    assert_eq!(ws["guests"], serde_json::json!([]));
+    // Как и при отпускании держателем, описание остаётся.
+    assert_eq!(ws["description"], "Rust и Docker");
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn person_opens_session_by_project_without_choosing_station() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let (_, body) = post_json(
+        "/projects",
+        &alice,
+        state.clone(),
+        serde_json::json!({"git_url": "https://example.com/s.git"}),
+    )
+    .await;
+    let project_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let (status, body) = post_json(
+        "/sessions",
+        &alice,
+        state.clone(),
+        serde_json::json!({"project_id": project_id, "title": "фича"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_get(&body, &["project_id"]).unwrap(), project_id);
+    assert_eq!(json_get(&body, &["title"]).unwrap(), "фича");
+    // Неизвестный проект — 404.
+    let (status, _) = post_json(
+        "/sessions",
+        &alice,
+        state.clone(),
+        serde_json::json!({"project_id": 999}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn opening_session_neither_takes_station_nor_deploys_project() {
+    let (state, file) = test_state(true).await;
+    let ws = state
+        .chat_store
+        .create_workstation("w1", None)
+        .await
+        .unwrap();
+    state
+        .chat_store
+        .set_workstation_state(ws.id, "ready")
+        .await
+        .unwrap();
+    let alice = auth_headers("alice", &["participant"]);
+    let (_, body) = post_json(
+        "/projects",
+        &alice,
+        state.clone(),
+        serde_json::json!({"git_url": "https://example.com/s.git"}),
+    )
+    .await;
+    let project_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let (status, body) = post_json(
+        "/sessions",
+        &alice,
+        state.clone(),
+        serde_json::json!({"project_id": project_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // У сессии нет станции, станция свободна и пуста по-прежнему.
+    assert!(json_get(&body, &["workstation_id"]).is_none());
+    let station = state
+        .chat_store
+        .get_workstation(ws.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(station.holder_id, None);
+    // Открывать сессию «на станции» больше негде.
+    let (status, _) = post_json(
+        &format!("/workstations/{}/session", ws.id),
+        &alice,
+        state.clone(),
+        serde_json::json!({"project_id": project_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    cleanup(&file).await;
+}

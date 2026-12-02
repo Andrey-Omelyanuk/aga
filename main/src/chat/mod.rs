@@ -1,10 +1,11 @@
-//! Модель чата: пользователи, чаты и нити, сообщения, артефакты, воркстейшны
+//! Модель чата: пользователи, чаты и нити, сообщения, артефакты, станции
 //! и сессии. Разбита по доменам:
 //! - `types` — типы и константы;
 //! - `users` — пользователи чата;
 //! - `chats` — чаты, участники, закрытие;
 //! - `messages` — сообщения, нити, шаринг, артефакты;
-//! - `sessions` — воркстейшны и сессии;
+//! - `sessions` — сессии (чат проекта);
+//! - `stations` — станции: держатель, гости, описание;
 //! - `rows` — мапперы строк SQL → типы;
 //! - `commands` — команды чата (`#invite` и т.п.) и `@упоминания`.
 //!
@@ -19,6 +20,7 @@ mod commands;
 mod messages;
 mod rows;
 mod sessions;
+mod stations;
 mod types;
 mod users;
 
@@ -31,6 +33,20 @@ mod tests;
 pub struct ChatStore {
     pool: SqlitePool,
 }
+
+/// Схема сессий: и для новых БД, и для пересоздания таблицы в миграции
+/// старых (`detach_sessions_from_workstations`).
+const SESSIONS_DDL: &str = r#"
+    CREATE TABLE IF NOT EXISTS sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id),
+        project_id INTEGER NOT NULL,
+        owner_id INTEGER NOT NULL REFERENCES chat_users(id),
+        result_id INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        closed_at DATETIME
+    )
+"#;
 
 impl Clone for ChatStore {
     fn clone(&self) -> Self {
@@ -70,7 +86,8 @@ impl ChatStore {
                 name TEXT NOT NULL,
                 state TEXT NOT NULL DEFAULT 'creating',
                 secret TEXT,
-                current_session_id INTEGER,
+                description TEXT NOT NULL DEFAULT '',
+                holder_id INTEGER REFERENCES chat_users(id),
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             "#,
@@ -98,28 +115,26 @@ impl ChatStore {
         .execute(&pool)
         .await?;
 
-        // Сессии воркстейшнов: корневой чат воркстейшна + привязка к проекту
-        // напрямую. Сессионные поля (result_id, workstation_id,
-        // continues_session_id) живут здесь, а не в chats. Проекты объявляются
-        // в trace/ (TraceStore) — БД одна, и trace_store создаётся раньше
-        // chat_store, поэтому FK на projects валиден.
+        // Гости станций: держатель пускает участника на свою станцию в
+        // отдельную папку. Один гость — одна папка на станции; пересечение
+        // папок разных гостей проверяет `invite_guest`.
         sqlx::query(
             r#"
-            CREATE TABLE IF NOT EXISTS sessions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id),
-                project_id INTEGER NOT NULL,
-                workstation_id INTEGER NOT NULL REFERENCES workstations(id),
-                owner_id INTEGER NOT NULL REFERENCES chat_users(id),
-                result_id INTEGER,
-                continues_session_id INTEGER,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                closed_at DATETIME
+            CREATE TABLE IF NOT EXISTS workstation_guests (
+                workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES chat_users(id),
+                folder TEXT NOT NULL,
+                PRIMARY KEY (workstation_id, user_id)
             )
             "#,
         )
         .execute(&pool)
         .await?;
+
+        // Сессии: корневой чат проекта. Станции у сессии нет — станции под
+        // работу занимают агенты. Сессионные поля (result_id, closed_at)
+        // живут здесь, а не в chats.
+        sqlx::query(SESSIONS_DDL).execute(&pool).await?;
 
         sqlx::query(
             r#"
@@ -200,8 +215,15 @@ impl ChatStore {
         store
             .ensure_column(
                 "workstations",
-                "current_session_id",
-                "current_session_id INTEGER",
+                "description",
+                "description TEXT NOT NULL DEFAULT ''",
+            )
+            .await?;
+        store
+            .ensure_column(
+                "workstations",
+                "holder_id",
+                "holder_id INTEGER REFERENCES chat_users(id)",
             )
             .await?;
         store
@@ -229,10 +251,17 @@ impl ChatStore {
         // Миграция старых БД: сессионные поля жили в chats, теперь — в
         // sessions. Переносим существующие корневые сессии в sessions.
         store.migrate_sessions().await?;
-        // Проект станции больше не хранится в workstations: он живёт в
-        // sessions (станция обслуживает сессии). Удаляем мёртвую колонку
-        // старых БД (после migrate_sessions, которая читает w.project_id).
-        store.drop_workstation_project_id().await?;
+        // Проект станции больше не хранится в workstations. Удаляем мёртвую
+        // колонку старых БД (после migrate_sessions, которая читает
+        // w.project_id).
+        store.drop_column("workstations", "project_id").await?;
+        // Сессия больше не открывается на станции: связь сессии и станции
+        // (`sessions.workstation_id`, `workstations.current_session_id`)
+        // уходит вместе с восстановлением прерванной сессии.
+        store.detach_sessions_from_workstations().await?;
+        store
+            .drop_column("workstations", "current_session_id")
+            .await?;
 
         // Аноним-суперпользователь создаётся автоматически.
         if !store.user_exists_by_kind("anonymous").await? {
@@ -272,25 +301,46 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Миграция старых БД: `workstations.project_id` убран — станция больше не
-    /// «назначена на проект», проект станции определяется по её сессии
-    /// (`sessions.project_id`). Колонка удаляется после `migrate_sessions`,
-    /// которая перенесла привязки в `sessions`.
-    async fn drop_workstation_project_id(&self) -> Result<(), sqlx::Error> {
-        if self.table_has_column("workstations", "project_id").await? {
-            sqlx::query("ALTER TABLE workstations DROP COLUMN project_id")
+    /// Удалить колонку старой БД, если она есть (новые БД её не создают).
+    async fn drop_column(&self, table: &str, column: &str) -> Result<(), sqlx::Error> {
+        if self.table_has_column(table, column).await? {
+            sqlx::query(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
                 .execute(&self.pool)
                 .await?;
         }
         Ok(())
     }
 
+    /// Миграция старых БД: у `sessions` была колонка `workstation_id` с
+    /// внешним ключом — SQLite такую колонку не удаляет, поэтому таблица
+    /// пересоздаётся по новой схеме (`SESSIONS_DDL`) с переносом строк.
+    async fn detach_sessions_from_workstations(&self) -> Result<(), sqlx::Error> {
+        if !self.table_has_column("sessions", "workstation_id").await? {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("ALTER TABLE sessions RENAME TO sessions_old")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(SESSIONS_DDL).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO sessions (id, chat_id, project_id, owner_id, result_id, created_at, closed_at) \
+             SELECT id, chat_id, project_id, owner_id, result_id, created_at, closed_at FROM sessions_old",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DROP TABLE sessions_old")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Миграция старых БД: сессионные поля жили в `chats` (`result_id`,
-    /// `workstation_id`, `continues_session_id`), теперь они — в `sessions`.
-    /// Для каждого корневого чата (`root_id = id`) с привязкой к воркстейшну
-    /// создаём запись в `sessions` и проставляем `workstations.current_session_id`.
-    /// Идемпотентно: вставляем только если для `chat_id` в `sessions` ещё нет
-    /// записи.
+    /// `workstation_id`), теперь они — в `sessions`. Для каждого корневого
+    /// чата (`root_id = id`) с привязкой к воркстейшну создаём запись в
+    /// `sessions` с проектом станции. Идемпотентно: вставляем только если для
+    /// `chat_id` в `sessions` ещё нет записи.
     async fn migrate_sessions(&self) -> Result<(), sqlx::Error> {
         // Старые БД уже имеют колонку workstation_id в chats и project_id в
         // workstations; новые БД их не создают, а старые — теряют после
@@ -302,23 +352,11 @@ impl ChatStore {
         }
 
         sqlx::query(
-            "INSERT INTO sessions (chat_id, project_id, workstation_id, owner_id, result_id, continues_session_id) \
-             SELECT c.id, w.project_id, c.workstation_id, c.created_by_id, c.result_id, c.continues_session_id \
+            "INSERT INTO sessions (chat_id, project_id, owner_id, result_id) \
+             SELECT c.id, w.project_id, c.created_by_id, c.result_id \
              FROM chats c JOIN workstations w ON w.id = c.workstation_id \
              WHERE c.root_id = c.id AND c.workstation_id IS NOT NULL \
                AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.chat_id = c.id)",
-        )
-        .execute(&self.pool)
-        .await?;
-
-        // Проставляем current_session_id для открытых сессий старых БД.
-        sqlx::query(
-            "UPDATE workstations SET current_session_id = (\
-               SELECT s.chat_id FROM sessions s WHERE s.workstation_id = workstations.id \
-                 AND s.closed_at IS NULL \
-                 AND EXISTS (SELECT 1 FROM chats c WHERE c.id = s.chat_id AND c.state = 'OPEN') \
-               ORDER BY s.id DESC LIMIT 1) \
-             WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.workstation_id = workstations.id)",
         )
         .execute(&self.pool)
         .await?;
@@ -335,6 +373,7 @@ impl ChatStore {
             "messages",
             "chat_participants",
             "sessions",
+            "workstation_guests",
             "chats",
             "workstations",
             "chat_users",

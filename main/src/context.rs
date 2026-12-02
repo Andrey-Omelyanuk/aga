@@ -146,14 +146,21 @@ fn own_unit(m: &ChatMessage, native: bool, own_steps: &mut usize) -> Vec<Message
             Message::tool(&id, &output),
         ]
     } else {
+        // Команда на станции — блок ```sh <станция> (тело шага в чате
+        // начинается со станции, команда — в аргументах вызова).
+        let args = &call["arguments"];
+        let command = args["command"].as_str().unwrap_or(&m.body);
         let request = if tool == "shell" {
-            format!("```bash\n{}\n```", m.body)
+            match args["station"].as_str() {
+                Some(station) => format!("```sh {station}\n{command}\n```"),
+                None => format!("```bash\n{command}\n```"),
+            }
         } else {
             m.body.clone()
         };
         vec![
             Message::assistant(&request),
-            Message::user(&format!("$ {}\n{output}", m.body)),
+            Message::user(&format!("$ {command}\n{output}")),
         ]
     }
 }
@@ -387,6 +394,45 @@ mod tests {
         assert!(ctx[ctx.len() - 2].content.starts_with("alice: 4"));
         assert!(!ctx.iter().any(|m| m.content.starts_with("alice: 0")));
         assert_eq!(ctx.last().unwrap().content, "alice → тебе: @bot итог?");
+        cleanup(&path);
+    }
+
+    #[tokio::test]
+    async fn own_station_step_comes_back_with_its_station() {
+        let (store, path) = stores().await;
+        let alice = store
+            .insert_user("alice", "human", false, None, None)
+            .await
+            .unwrap();
+        let bot = store
+            .insert_user("bot", "human", false, None, None)
+            .await
+            .unwrap();
+        let chat = store.create_chat(None, Some("s"), alice).await.unwrap();
+        let call = serde_json::json!({"name": "shell", "arguments": {"command": "make", "station": "ws-3"}});
+        store
+            .send_step(chat.id, bot, "ws-3$ make", "ok", &call.to_string(), "agent")
+            .await
+            .unwrap();
+        let trigger = store
+            .send_message(chat.id, alice, "@bot дальше", "", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        // Нативный режим: станция — в аргументах вызова.
+        let ctx = build_context(&store, chat.id, bot, trigger.id, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            ctx[0].tool_calls[0].function.arguments,
+            r#"{"command":"make","station":"ws-3"}"#
+        );
+        // Текстовый режим: блок ```sh со станцией.
+        let ctx = build_context(&store, chat.id, bot, trigger.id, false)
+            .await
+            .unwrap();
+        assert_eq!(ctx[0].content, "```sh ws-3\nmake\n```");
+        assert_eq!(ctx[1].content, "$ make\nok");
         cleanup(&path);
     }
 }

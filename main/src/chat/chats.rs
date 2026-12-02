@@ -25,7 +25,7 @@ impl ChatStore {
 
     pub async fn get_chat(&self, id: i64) -> Result<Option<Chat>, sqlx::Error> {
         let row = sqlx::query(
-            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, s.workstation_id, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.id = ?",
+            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -39,7 +39,7 @@ impl ChatStore {
     /// у сообщения (см. историю message-threads).
     pub async fn list_chats_for_user(&self, _user_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, s.workstation_id, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.root_id = c.id ORDER BY c.updated_at DESC",
+            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.root_id = c.id ORDER BY c.updated_at DESC",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -49,7 +49,7 @@ impl ChatStore {
     /// Дочерние чаты-нити, начатые в этом чате (прямые наследники).
     pub async fn list_threads(&self, parent_chat_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, s.workstation_id, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.parent_id = ? ORDER BY c.id",
+            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.parent_id = ? ORDER BY c.id",
         )
         .bind(parent_chat_id)
         .fetch_all(&self.pool)
@@ -58,9 +58,8 @@ impl ChatStore {
     }
 
     /// Создать чат: общий чат (`parent_id = None`) или нить (`parent_id = Some`).
-    /// Сессии здесь не создаются: корневой чат-сессию создаёт
-    /// `open_workstation_session` (привязка к станции и проекту живёт в
-    /// `sessions`).
+    /// Сессии здесь не создаются: корневой чат-сессию создаёт `open_session`
+    /// (проект сессии живёт в `sessions`).
     pub async fn create_chat(
         &self,
         parent_id: Option<i64>,
@@ -192,25 +191,12 @@ impl ChatStore {
         Ok(true)
     }
 
-    /// Отметить сессию закрытой (если корневой чат — сессия) и освободить
-    /// воркстейшн. Вызывается при закрытии корневого чата.
+    /// Отметить сессию закрытой (если корневой чат — сессия). Вызывается при
+    /// закрытии корневого чата.
     async fn close_session_if_any(&self, chat_id: i64) -> Result<(), sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT workstation_id FROM sessions WHERE chat_id = ? AND closed_at IS NULL",
-        )
-        .bind(chat_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else { return Ok(()) };
-        let workstation_id: i64 = row.get("workstation_id");
-        sqlx::query("UPDATE sessions SET closed_at = CURRENT_TIMESTAMP WHERE chat_id = ?")
-            .bind(chat_id)
-            .execute(&self.pool)
-            .await?;
         sqlx::query(
-            "UPDATE workstations SET current_session_id = NULL WHERE id = ? AND current_session_id = ?",
+            "UPDATE sessions SET closed_at = CURRENT_TIMESTAMP WHERE chat_id = ? AND closed_at IS NULL",
         )
-        .bind(workstation_id)
         .bind(chat_id)
         .execute(&self.pool)
         .await?;

@@ -70,12 +70,6 @@ async fn deleted_workstation_disappears_from_list() {
     let _ = std::fs::remove_file(&path);
 }
 
-async fn ready_ws(store: &ChatStore) -> i64 {
-    let ws = store.create_workstation("w1", None).await.unwrap();
-    store.set_workstation_state(ws.id, "ready").await.unwrap();
-    ws.id
-}
-
 #[tokio::test]
 async fn participant_sees_all_sessions() {
     let path = std::env::temp_dir().join(format!("aga_chat_see_test_{}.db", uuid::Uuid::new_v4()));
@@ -113,20 +107,16 @@ async fn session_closed_only_by_owner() {
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let ws_id = ready_ws(&store).await;
     let owner = store
         .insert_user("owner", "human", false, None, None)
         .await
         .unwrap();
-    let chat = store
-        .open_workstation_session(ws_id, 1, Some("s"), owner)
-        .await
-        .unwrap();
-    store
-        .close_workstation_session(chat.id, owner)
-        .await
-        .unwrap();
-    assert!(store.active_session_id(ws_id).await.unwrap().is_none());
+    let chat = store.open_session(1, Some("s"), owner).await.unwrap();
+    store.close_session(chat.id, owner).await.unwrap();
+    assert_eq!(
+        store.get_chat(chat.id).await.unwrap().unwrap().state,
+        "CLOSED"
+    );
     let _ = std::fs::remove_file(format!("{}-wal", path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     let _ = std::fs::remove_file(&path);
@@ -140,7 +130,6 @@ async fn participant_cannot_close_foreign_session() {
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let ws_id = ready_ws(&store).await;
     let owner = store
         .insert_user("owner", "human", false, None, None)
         .await
@@ -149,14 +138,8 @@ async fn participant_cannot_close_foreign_session() {
         .insert_user("other", "human", false, None, None)
         .await
         .unwrap();
-    let chat = store
-        .open_workstation_session(ws_id, 1, Some("s"), owner)
-        .await
-        .unwrap();
-    let err = store
-        .close_workstation_session(chat.id, other)
-        .await
-        .unwrap_err();
+    let chat = store.open_session(1, Some("s"), owner).await.unwrap();
+    let err = store.close_session(chat.id, other).await.unwrap_err();
     assert!(matches!(err, SessionError::Forbidden));
     let _ = std::fs::remove_file(format!("{}-wal", path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", path.display()));
@@ -188,7 +171,7 @@ async fn workstation_keeps_named_secret() {
 }
 
 #[tokio::test]
-async fn session_project_is_direct_and_station_follows_sessions() {
+async fn session_project_is_direct() {
     let path = std::env::temp_dir().join(format!(
         "aga_chat_sessproj_test_{}.db",
         uuid::Uuid::new_v4()
@@ -197,28 +180,15 @@ async fn session_project_is_direct_and_station_follows_sessions() {
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let ws_id = ready_ws(&store).await;
     let user = store
         .insert_user("bob", "human", false, None, None)
         .await
         .unwrap();
-    // Сессия проекта 1: проект чата достаётся напрямую из sessions.
-    let first = store
-        .open_workstation_session(ws_id, 1, Some("s1"), user)
-        .await
-        .unwrap();
+    // Проект чата (и его нитей) достаётся напрямую из sessions.
+    let first = store.open_session(1, Some("s1"), user).await.unwrap();
+    let second = store.open_session(2, Some("s2"), user).await.unwrap();
     assert_eq!(store.project_id_for_chat(first.id).await.unwrap(), Some(1));
-    store
-        .close_workstation_session(first.id, user)
-        .await
-        .unwrap();
-    // Станция свободна и может обслуживать сессию другого проекта.
-    let second = store
-        .open_workstation_session(ws_id, 2, Some("s2"), user)
-        .await
-        .unwrap();
     assert_eq!(store.project_id_for_chat(second.id).await.unwrap(), Some(2));
-    assert_eq!(store.project_id_for_chat(first.id).await.unwrap(), Some(1));
     let _ = std::fs::remove_file(format!("{}-wal", path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     let _ = std::fs::remove_file(&path);
@@ -523,4 +493,167 @@ fn mentions_are_words_starting_with_at() {
         vec!["alice", "bob", "carol"]
     );
     assert!(mentioned_names("без упоминаний").is_empty());
+}
+
+// === Станции: гости и передача ===
+
+async fn station_fixture() -> (ChatStore, std::path::PathBuf, i64, i64, i64, i64) {
+    let path =
+        std::env::temp_dir().join(format!("aga_chat_station_test_{}.db", uuid::Uuid::new_v4()));
+    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+        .await
+        .unwrap();
+    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+    let alice = store
+        .insert_user("alice", "human", false, None, None)
+        .await
+        .unwrap();
+    let bob = store
+        .insert_user("bob", "human", false, None, None)
+        .await
+        .unwrap();
+    let carol = store
+        .insert_user("carol", "human", false, None, None)
+        .await
+        .unwrap();
+    let ws = store.create_workstation("w1", None).await.unwrap();
+    store.set_workstation_state(ws.id, "ready").await.unwrap();
+    store.take_workstation(ws.id, alice).await.unwrap();
+    (store, path, ws.id, alice, bob, carol)
+}
+
+fn cleanup_db(path: &std::path::Path) {
+    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn one_folder_goes_to_one_guest_only() {
+    let (store, path, ws, alice, bob, carol) = station_fixture().await;
+    store
+        .invite_guest(ws, alice, bob, "/work/project/docs")
+        .await
+        .unwrap();
+    let err = store
+        .invite_guest(ws, alice, carol, "project/docs")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, StationError::FolderTaken { guest, .. } if guest == "bob"),
+        "{err}"
+    );
+    // Тот же гость — новая папка вместо прежней, а не второй гость.
+    store
+        .invite_guest(ws, alice, bob, "/work/project/api")
+        .await
+        .unwrap();
+    let guests = store.get_workstation(ws).await.unwrap().unwrap().guests;
+    assert_eq!(guests.len(), 1);
+    assert_eq!(guests[0].folder, "/work/project/api");
+    cleanup_db(&path);
+}
+
+#[tokio::test]
+async fn nested_folder_of_another_guest_is_not_given() {
+    let (store, path, ws, alice, bob, carol) = station_fixture().await;
+    store
+        .invite_guest(ws, alice, bob, "/work/project/docs")
+        .await
+        .unwrap();
+    for nested in ["/work/project", "/work/project/docs/api"] {
+        let err = store
+            .invite_guest(ws, alice, carol, nested)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StationError::FolderTaken { .. }), "{nested}");
+    }
+    // Соседняя папка — можно.
+    store
+        .invite_guest(ws, alice, carol, "/work/project/docs-old")
+        .await
+        .unwrap();
+    cleanup_db(&path);
+}
+
+#[tokio::test]
+async fn handed_over_station_moves_to_new_holder_without_becoming_free() {
+    let (store, path, ws, alice, bob, carol) = station_fixture().await;
+    store.hand_over_workstation(ws, alice, bob).await.unwrap();
+    let station = store.get_workstation(ws).await.unwrap().unwrap();
+    assert_eq!(station.holder_id, Some(bob));
+    assert_eq!(station.holder_name.as_deref(), Some("bob"));
+    // Свободной станция не была: третий её не займёт.
+    let err = store.take_workstation(ws, carol).await.unwrap_err();
+    assert!(matches!(err, StationError::Busy { .. }), "{err}");
+    // Прежний держатель больше ничего не решает.
+    let err = store.release_workstation(ws, alice).await.unwrap_err();
+    assert!(matches!(err, StationError::NotHolder), "{err}");
+    cleanup_db(&path);
+}
+
+#[tokio::test]
+async fn guest_promoted_by_hand_over_is_no_longer_guest() {
+    let (store, path, ws, alice, bob, _carol) = station_fixture().await;
+    store
+        .invite_guest(ws, alice, bob, "/work/project/docs")
+        .await
+        .unwrap();
+    store.hand_over_workstation(ws, alice, bob).await.unwrap();
+    assert!(store
+        .get_workstation(ws)
+        .await
+        .unwrap()
+        .unwrap()
+        .guests
+        .is_empty());
+    assert_eq!(
+        store.station_access(ws, bob).await.unwrap(),
+        StationAccess::Holder
+    );
+    cleanup_db(&path);
+}
+
+#[tokio::test]
+async fn old_db_sessions_lose_station_link_and_keep_rows() {
+    // Старая БД: сессия на станции (workstation_id NOT NULL) и ссылка станции
+    // на текущую сессию. Миграция отвязывает сессии от станций, строки целы.
+    let path =
+        std::env::temp_dir().join(format!("aga_chat_migrate_test_{}.db", uuid::Uuid::new_v4()));
+    {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::str::FromStr;
+        let options = SqliteConnectOptions::from_str(path.to_str().unwrap())
+            .unwrap()
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        for ddl in [
+            "CREATE TABLE chat_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'human', is_super_user INTEGER NOT NULL DEFAULT 0, sso_subject TEXT, role TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+            "CREATE TABLE workstations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'creating', secret TEXT, current_session_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+            "CREATE TABLE chats (id INTEGER PRIMARY KEY AUTOINCREMENT, root_id INTEGER NOT NULL, parent_id INTEGER, level INTEGER NOT NULL DEFAULT 0, title TEXT, start_message_id INTEGER, created_by_id INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, state TEXT NOT NULL DEFAULT 'OPEN')",
+            "CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id), project_id INTEGER NOT NULL, workstation_id INTEGER NOT NULL REFERENCES workstations(id), owner_id INTEGER NOT NULL REFERENCES chat_users(id), result_id INTEGER, continues_session_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, closed_at DATETIME)",
+            "INSERT INTO chat_users (name) VALUES ('bob')",
+            "INSERT INTO workstations (name, state, current_session_id) VALUES ('w1', 'ready', 1)",
+            "INSERT INTO chats (root_id, created_by_id, title) VALUES (1, 1, 'старая')",
+            "INSERT INTO sessions (chat_id, project_id, workstation_id, owner_id) VALUES (1, 7, 1, 1)",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+    }
+    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+        .await
+        .unwrap();
+    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+    assert_eq!(store.project_id_for_chat(1).await.unwrap(), Some(7));
+    let ws = store.get_workstation(1).await.unwrap().unwrap();
+    assert_eq!(ws.holder_id, None);
+    assert_eq!(ws.description, "");
+    // Станцию можно занять; новые сессии открываются без станции.
+    store.take_workstation(1, 1).await.unwrap();
+    store.open_session(7, Some("новая"), 1).await.unwrap();
+    cleanup_db(&path);
 }

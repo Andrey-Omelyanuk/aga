@@ -1,5 +1,5 @@
-//! Типы модели чата: пользователи, чаты, сообщения, артефакты, воркстейшны,
-//! команды чата и ошибки сессий. Поведение (`impl ChatStore`) — в соседних
+//! Типы модели чата: пользователи, чаты, сообщения, артефакты, станции,
+//! команды чата и ошибки сессий и станций. Поведение (`impl ChatStore`) — в соседних
 //! файлах модуля, по доменам.
 
 use chrono::{DateTime, Utc};
@@ -84,9 +84,8 @@ pub struct Chat {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub state: String,
-    /// Производные от сессии поля (в БД живут в `sessions`): воркстейшн и
-    /// проект корневого чата-сессии. У общих чатов и нитей — None/0.
-    pub workstation_id: Option<i64>,
+    /// Проект корневого чата-сессии (в БД живёт в `sessions`). У общих чатов
+    /// и нитей — 0. Станции у сессии нет: станции под работу занимают агенты.
     pub project_id: i64,
 }
 
@@ -140,28 +139,45 @@ pub struct Artifact {
     pub created_at: DateTime<Utc>,
 }
 
+/// Станция (воркстейшн): под/контейнер, который поднимает человек. Агенты
+/// занимают её под дело: у станции один держатель (хозяин — команды от root,
+/// пишет куда угодно), он пускает гостей — каждому свою папку на запись.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workstation {
     pub id: i64,
     pub name: String,
-    /// Производное от активной сессии (в БД проект живёт в `sessions`):
-    /// 0 — станция свободна. Станция обслуживает сессии, своего проекта она
-    /// не хранит.
-    pub project_id: i64,
     pub state: String,
     /// Имя k8s-Secret, который при подъёме монтируется в ws (секреты для
     /// сторонних CLI). Живёт в кластере, в БД храним только имя.
     pub secret: Option<String>,
-    /// Активная сессия воркстейшна (корневой чат), если она открыта.
-    pub current_session_id: Option<i64>,
+    /// Что на станции стоит и для чего она годится — пишет держатель, по
+    /// описанию станцию выбирают следующие.
+    pub description: String,
+    /// Держатель — пользователь, которого обслуживает занявший агент; None —
+    /// станция свободна.
+    pub holder_id: Option<i64>,
+    pub holder_name: Option<String>,
+    /// Гости держателя: пишут только в свою папку, остальное читают.
+    pub guests: Vec<StationGuest>,
     pub created_at: DateTime<Utc>,
 }
 
-/// Прерванная (незакрытая) сессия на упавшем воркстейшне — кандидат на
-/// восстановление при открытии сессии на свободном ws того же проекта.
-#[derive(Debug, Clone)]
-pub struct InterruptedSession {
-    pub session_id: i64,
+/// Гость станции и папка, которую ему выдал держатель (абсолютный путь
+/// внутри `/work`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StationGuest {
+    pub user_id: i64,
+    pub name: String,
+    pub folder: String,
+}
+
+/// Кем пользователь приходится станции: от этого зависит, как идут его команды.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StationAccess {
+    /// Держатель — хозяин станции.
+    Holder,
+    /// Гость — запись только в выданную папку.
+    Guest { folder: String },
 }
 
 /// Команда, распознанная в теле сообщения. Команды — это обычные сообщения,
@@ -173,17 +189,41 @@ pub enum ChatCommand {
     End,
 }
 
-/// Ошибки открытия/закрытия сессии воркстейшна.
+/// Ошибки закрытия сессии.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
-    #[error("воркстейшн не найден")]
+    #[error("сессия не найдена")]
     NotFound,
-    #[error("воркстейшн не готов")]
-    WorkstationNotReady,
-    #[error("на воркстейшне уже открыта сессия")]
-    WorkstationBusy,
     #[error("закрыть сессию может только её владелец")]
     Forbidden,
+    #[error("база данных: {0}")]
+    Db(#[from] sqlx::Error),
+}
+
+/// Отказы в действиях со станцией. Текст уходит агенту результатом
+/// инструмента — он должен понять причину и что делать дальше.
+#[derive(Debug, thiserror::Error)]
+pub enum StationError {
+    #[error("станция не найдена")]
+    NotFound,
+    #[error("станция не готова (состояние: {0})")]
+    NotReady(String),
+    #[error("станция занята: держатель @{holder}")]
+    Busy { holder: String },
+    #[error("это не твоя станция: действие доступно только держателю")]
+    NotHolder,
+    #[error("на этой станции ты не держатель и не гость")]
+    NotYours,
+    #[error("ты не гость этой станции")]
+    NotGuest,
+    #[error("участник @{0} не найден")]
+    UnknownUser(String),
+    #[error("нельзя передать или выдать станцию самому себе")]
+    SelfTarget,
+    #[error("папка {folder} пересекается с папкой гостя @{guest}")]
+    FolderTaken { guest: String, folder: String },
+    #[error("папка гостя: {0}")]
+    BadFolder(String),
     #[error("база данных: {0}")]
     Db(#[from] sqlx::Error),
 }

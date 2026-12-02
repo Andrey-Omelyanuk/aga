@@ -169,17 +169,44 @@ fn chat_detail_boxed(
     Box::pin(chat_detail(state, chat_id))
 }
 
+#[derive(Deserialize)]
+pub struct OpenSessionRequest {
+    pub project_id: i64,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Открыть сессию проекта: любой участник, станцию не выбирает. Станцию под
+/// работу займёт агент и сам поставит на неё проект.
+pub(super) async fn open_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OpenSessionRequest>,
+) -> Result<Json<Chat>, AppError> {
+    let user_id = current_user(&state, &headers).await?;
+    if state
+        .trace_store
+        .get_project(payload.project_id)
+        .await?
+        .is_none()
+    {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    let chat = state
+        .chat_store
+        .open_session(payload.project_id, payload.title.as_deref(), user_id)
+        .await?;
+    publish_lifecycle(&state, "session_opened", chat.id).await;
+    Ok(Json(chat))
+}
+
 pub(super) async fn close_chat(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
     let user_id = current_user(&state, &headers).await?;
-    match state
-        .chat_store
-        .close_workstation_session(id, user_id)
-        .await
-    {
+    match state.chat_store.close_session(id, user_id).await {
         Ok(()) => {
             publish_lifecycle(&state, "session_closed", id).await;
             Ok(StatusCode::OK)

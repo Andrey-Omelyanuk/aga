@@ -6,8 +6,8 @@
 //! - `capabilities` — каталог способностей: скиллы, сокращения, история;
 //! - `sso` — вход веб-клиента через Keycloak (`/auth/*`);
 //! - `chat` — пользователи, чаты, сообщения, нити, шаринг, артефакты;
-//! - `workstations` — станции, сессии, содержимое и изменения проекта,
-//!   SSH-ключ, трасса;
+//! - `workstations` — станции, содержимое и изменения проекта, SSH-ключ,
+//!   трасса;
 //! - `error` — `AppError`: ошибка хендлеров (причина 500 — в лог, не клиенту).
 //!
 //! Здесь — состояние (`AppState`), вся таблица маршрутов (`create_router`),
@@ -56,8 +56,8 @@ use capabilities::{
 };
 use chat::{
     add_participant, close_chat, connection_jwt, create_chat, get_chat, get_user,
-    list_chat_messages, list_chats, list_users, me, message_artifacts, post_message_to_parent,
-    remove_participant, send_message, share_message, start_message_thread,
+    list_chat_messages, list_chats, list_users, me, message_artifacts, open_session,
+    post_message_to_parent, remove_participant, send_message, share_message, start_message_thread,
 };
 use error::AppError;
 use llm::{
@@ -74,9 +74,9 @@ use projects::{
 };
 use sso::{auth_callback, auth_login, auth_logout, auth_refresh};
 use workstations::{
-    create_workstation, delete_workstation, get_ssh_key, get_trace, get_workstation_session,
-    list_workstations, mark_workstation_down, open_workstation_session, release_workstation,
-    workstation_changes, workstation_file, workstation_tree,
+    create_workstation, delete_workstation, get_ssh_key, get_trace, list_workstations,
+    mark_workstation_down, release_workstation, workstation_changes, workstation_file,
+    workstation_tree,
 };
 
 #[derive(Clone)]
@@ -244,6 +244,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/chats", get(list_chats).post(create_chat))
         .route("/chats/:id", get(get_chat))
         .route("/chats/:id/close", post(close_chat))
+        // Сессия — чат проекта; станцию под работу занимает агент.
+        .route("/sessions", post(open_session))
         .route(
             "/chats/:id/messages",
             get(list_chat_messages).post(send_message),
@@ -260,10 +262,6 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/workstations",
             get(list_workstations).post(create_workstation),
-        )
-        .route(
-            "/workstations/:id/session",
-            get(get_workstation_session).post(open_workstation_session),
         )
         .route(
             "/workstations/:id",

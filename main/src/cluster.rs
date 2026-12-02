@@ -310,8 +310,9 @@ impl Cluster {
     /// воркстейшна (docker). Dev-стенд поднимает ws-контейнеры заранее —
     /// ядро переиспользует их, поэтому ключ инжектится при подъёме станции.
     /// Ключ попадает в home пользователя воркстейшна (uid 1000, см.
-    /// workstation-image/Dockerfile): команды агента и git-клон идут через
-    /// `docker exec -u 1000:1000`, и ssh читает `$HOME/.ssh` именно этого uid.
+    /// workstation-image/Dockerfile) — для команд гостя — и в `/root/.ssh`:
+    /// держатель станции работает от root, а ssh берёт ключи из home
+    /// текущего uid (не из `$HOME`).
     pub async fn inject_ssh_key(
         &self,
         container: &str,
@@ -328,7 +329,9 @@ impl Cluster {
                  cat > /home/aga/.ssh/id_ed25519 && \
                  chmod 600 /home/aga/.ssh/id_ed25519 && \
                  printf 'IdentitiesOnly yes\\nStrictHostKeyChecking accept-new\\n' > /home/aga/.ssh/config && \
-                 chown -R 1000:1000 /home/aga/.ssh",
+                 chown -R 1000:1000 /home/aga/.ssh && \
+                 mkdir -p /root/.ssh && cp /home/aga/.ssh/id_ed25519 /home/aga/.ssh/config /root/.ssh/ && \
+                 chown -R 0:0 /root/.ssh",
             ])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

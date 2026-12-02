@@ -1,9 +1,11 @@
+use crate::chat::StationAccess;
 use crate::config::RoleConfig;
 use crate::llm::{LlmClient, Message};
 use crate::mcp::{self, McpClient};
 use crate::scope;
 use crate::shell::quote;
 use crate::trace::TraceStore;
+use crate::workstation::{station_tool_specs, Placement, Stations, STATION_TOOLS};
 use regex::Regex;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
@@ -112,8 +114,9 @@ pub fn docker_exec_args(container: &str, command: &str) -> Vec<String> {
 }
 
 /// От чьего имени идёт команда в воркстейшне: пользователь станции (служебные
-/// команды ядра) или root — песочница владения (`scope::sandbox_command`)
-/// строится от root и сама переходит на пользователя станции.
+/// команды ядра) или root — держатель станции и песочница гостя
+/// (`scope::guest_sandbox_command` строится от root и сама переходит на
+/// пользователя станции).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunAs {
     Station,
@@ -227,15 +230,34 @@ fn format_output(output: &std::process::Output) -> String {
 }
 
 /// Описания нативных инструментов агента (OpenAI-compatible `tools`).
-/// MCP-инструменты, когда появятся, добавятся в этот же список.
-pub fn tool_specs() -> Vec<serde_json::Value> {
-    vec![
+/// `stations` — агент работает на станциях: `shell` требует станцию.
+pub fn tool_specs(stations: bool) -> Vec<serde_json::Value> {
+    let shell = if stations {
         serde_json::json!({
             "type": "function",
             "function": {
                 "name": "shell",
-                "description": "Выполнить команду POSIX sh в своей папке проекта воркстейшна. \
-                    Пайпы, перенаправления и heredoc разрешены. Возвращает stdout, stderr и код выхода.",
+                "description": "Выполнить команду POSIX sh на станции, где ты держатель или гость. \
+                    Держатель — хозяин станции: команда от root, cwd /work. Гость пишет только в \
+                    свою папку (она же cwd), остальное читает. Пайпы, перенаправления и heredoc \
+                    разрешены. Возвращает stdout, stderr и код выхода.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "Команда или скрипт sh"},
+                        "station": {"type": "string", "description": "Станция: ws-<номер>"}
+                    },
+                    "required": ["command", "station"]
+                }
+            }
+        })
+    } else {
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "shell",
+                "description": "Выполнить команду POSIX sh. Пайпы, перенаправления и heredoc \
+                    разрешены. Возвращает stdout, stderr и код выхода.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -244,7 +266,10 @@ pub fn tool_specs() -> Vec<serde_json::Value> {
                     "required": ["command"]
                 }
             }
-        }),
+        })
+    };
+    vec![
+        shell,
         serde_json::json!({
             "type": "function",
             "function": {
@@ -287,10 +312,18 @@ fn start_thread_spec() -> serde_json::Value {
 /// Действие, которое модель попросила выполнить на шаге.
 #[derive(Debug, Clone, PartialEq)]
 enum Action {
-    /// Команда sh; `call_id` — id нативного вызова (в текстовом режиме пусто).
+    /// Команда sh; `call_id` — id нативного вызова (в текстовом режиме пусто),
+    /// `station` — станция из вызова (агент на станциях).
     Shell {
         call_id: String,
         command: String,
+        station: Option<String>,
+    },
+    /// Инструмент управления станциями (`STATION_TOOLS`).
+    Station {
+        call_id: String,
+        name: String,
+        arguments: serde_json::Value,
     },
     /// Инструмент MCP-сервера: индекс инструмента в `McpSession::tools`.
     Mcp {
@@ -329,7 +362,11 @@ fn native_actions(reply: &Message, mcp: &McpSession) -> Vec<Action> {
             let call_id = call.id.clone();
             match call.function.name.as_str() {
                 "shell" => match arg("command") {
-                    Some(command) => Action::Shell { call_id, command },
+                    Some(command) => Action::Shell {
+                        call_id,
+                        command,
+                        station: arg("station"),
+                    },
                     None => Action::Invalid {
                         call_id,
                         error: "Ошибка: у shell нет аргумента command".to_string(),
@@ -344,6 +381,15 @@ fn native_actions(reply: &Message, mcp: &McpSession) -> Vec<Action> {
                     _ => Action::Invalid {
                         call_id,
                         error: "Ошибка: у start_thread нужны title и message".to_string(),
+                    },
+                },
+                name if mcp.stations && STATION_TOOLS.contains(&name) => Action::Station {
+                    call_id,
+                    name: name.to_string(),
+                    arguments: if args.is_object() {
+                        args.clone()
+                    } else {
+                        serde_json::json!({})
                     },
                 },
                 "ask_human" => match arg("question") {
@@ -389,6 +435,8 @@ struct McpSession {
     tools: Vec<McpTool>,
     /// Доступен ли встроенный `start_thread` (агент запущен из чата).
     start_thread: bool,
+    /// Доступны ли инструменты станций (агент работает на станциях).
+    stations: bool,
 }
 
 /// Первое слово каждой простой команды скрипта sh на верхнем уровне:
@@ -622,11 +670,13 @@ pub struct Agent {
     trace_store: TraceStore,
     command_regex: Regex,
     ask_human_regex: Regex,
+    /// Способ исполнения без станций (локальный `sh -c` и тесты).
     executor: Executor,
-    /// Территория агента в воркстейшне: None — вне воркстейшна (границы нет).
-    scope: Option<scope::Territory>,
-    /// Корень проекта в воркстейшне (`/work/project`; тесты — временное репо).
-    project_root: String,
+    /// Станции агента: команды идут на станцию из вызова, там агент
+    /// держатель или гость. None — агент без станций (фиксированный executor).
+    stations: Option<std::sync::Arc<dyn Stations>>,
+    /// Рабочая область станции (`/work`; тесты — временный каталог).
+    station_root: String,
     /// Инструмент `start_thread` (только при заданном — в чате рантайма).
     thread_starter: Option<ThreadStarter>,
     /// Предел времени одной команды (`command_timeout`; тесты укорачивают).
@@ -689,15 +739,16 @@ pub type ThreadStarter = std::sync::Arc<
 >;
 
 impl Agent {
-    #[allow(clippy::too_many_arguments)]
+    /// Агент без станций: команды — фиксированным executor'ом как есть.
     pub fn with_executor(
         role_config: RoleConfig,
         llm_client: LlmClient,
         trace_store: TraceStore,
         executor: Executor,
-        scope: Option<scope::Territory>,
     ) -> Self {
-        let command_regex = Regex::new(r"(?s)```(?:bash|sh|shell)[ \t]*\n(.*?)\n?```").unwrap();
+        // Блок ```sh ws-3 — команда на станции ws-3 (имя после языка).
+        let command_regex =
+            Regex::new(r"(?s)```(?:bash|sh|shell)[ \t]*([^\n`]*?)[ \t]*\n(.*?)\n?```").unwrap();
         let ask_human_regex = Regex::new(r"(?s)\[ASK_HUMAN\](.*?)\[/ASK_HUMAN\]").unwrap();
 
         Self {
@@ -707,11 +758,31 @@ impl Agent {
             command_regex,
             ask_human_regex,
             executor,
-            scope,
-            project_root: scope::PROJECT_ROOT.to_string(),
+            stations: None,
+            station_root: scope::STATION_ROOT.to_string(),
             thread_starter: None,
             command_timeout: command_timeout(),
         }
+    }
+
+    /// Агент на станциях: команды и stdio MCP-серверы — на станциях, где он
+    /// держатель или гость; инструменты управления станциями.
+    pub fn with_stations(
+        role_config: RoleConfig,
+        llm_client: LlmClient,
+        trace_store: TraceStore,
+        stations: std::sync::Arc<dyn Stations>,
+    ) -> Self {
+        let mut agent = Self::with_executor(role_config, llm_client, trace_store, Executor::Sh);
+        agent.stations = Some(stations);
+        agent
+    }
+
+    /// Другая рабочая область станции (тесты: временный каталог).
+    #[cfg(test)]
+    pub fn with_station_root(mut self, root: &str) -> Self {
+        self.station_root = root.to_string();
+        self
     }
 
     /// Другой предел времени команды (тесты).
@@ -781,10 +852,14 @@ impl Agent {
             McpSession::default()
         };
         mcp.start_thread = native && self.thread_starter.is_some();
+        mcp.stations = native && self.stations.is_some();
         let tools = if native {
-            let mut specs = tool_specs();
+            let mut specs = tool_specs(mcp.stations);
             if mcp.start_thread {
                 specs.push(start_thread_spec());
+            }
+            if mcp.stations {
+                specs.extend(station_tool_specs());
             }
             specs.extend(mcp.tools.iter().map(|t| t.spec.clone()));
             specs
@@ -888,8 +963,24 @@ impl Agent {
                     Action::AskHuman(question) => {
                         return self.ask_human(task_id, step, &question).await;
                     }
-                    Action::Shell { call_id, command } => {
-                        let output = self.shell(task_id, step, &command, steps.as_ref()).await?;
+                    Action::Station {
+                        call_id,
+                        name,
+                        arguments,
+                    } => {
+                        let output = self
+                            .station_tool(task_id, step, &name, arguments, steps.as_ref())
+                            .await?;
+                        messages.push(Message::tool(&call_id, &output));
+                    }
+                    Action::Shell {
+                        call_id,
+                        command,
+                        station,
+                    } => {
+                        let output = self
+                            .shell(task_id, step, &command, station, steps.as_ref())
+                            .await?;
                         if native {
                             messages.push(Message::tool(&call_id, &output));
                         } else {
@@ -946,16 +1037,37 @@ impl Agent {
         steps: Option<&StepSender>,
     ) -> Result<McpSession, Box<dyn std::error::Error + Send + Sync>> {
         let mut session = McpSession::default();
-        let builtin: Vec<String> = tool_specs()
+        let builtin: Vec<String> = tool_specs(true)
             .into_iter()
             .chain(std::iter::once(start_thread_spec()))
+            .chain(station_tool_specs())
             .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
             .collect();
+        // stdio-серверы агента на станциях живут на его станции (первой по
+        // номеру), как хозяйские команды; своей станции нет — запускать негде.
+        let has_stdio = self
+            .role_config
+            .mcp_servers
+            .iter()
+            .any(|s| s.transport == "stdio");
+        let stdio_place = match &self.stations {
+            Some(stations) if has_stdio => Some(stations.mcp_place().await),
+            _ => None,
+        };
         for server in &self.role_config.mcp_servers {
-            // stdio-сервер живёт в воркстейшне агента — в той же песочнице
-            // владения, что и его команды (cwd — папка агента).
-            let launch = |cmd: &str| self.process(cmd, true);
-            let connected = match McpClient::connect(server, launch).await {
+            let place = match (&stdio_place, server.transport.as_str()) {
+                (Some(Err(reason)), "stdio") => Err(reason.clone()),
+                (Some(Ok(place)), "stdio") => Ok(Some(place)),
+                _ => Ok(None),
+            };
+            let connected = match place {
+                Err(reason) => Err(reason),
+                Ok(place) => {
+                    let launch = |cmd: &str| self.process(cmd, true, place);
+                    McpClient::connect(server, launch).await
+                }
+            };
+            let connected = match connected {
                 Ok(mut client) => client.list_tools().await.map(|tools| (client, tools)),
                 Err(e) => Err(e),
             };
@@ -1001,9 +1113,8 @@ impl Agent {
     }
 
     /// Вызов инструмента MCP: трасса, шаг в чат (тело — `mcp <сервер>.<инструмент>
-    /// <аргументы>`, скрытая часть — результат). stdio-сервер и так заперт в
-    /// песочнице владения агента. Ошибка инструмента или транспорта уходит
-    /// модели текстом.
+    /// <аргументы>`, скрытая часть — результат). Ошибка инструмента или
+    /// транспорта уходит модели текстом.
     async fn mcp_call(
         &self,
         task_id: &str,
@@ -1052,12 +1163,17 @@ impl Agent {
         let actions: Vec<Action> = self
             .command_regex
             .captures_iter(text)
-            .filter_map(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string())
-            .filter(|cmd| !cmd.is_empty())
-            .map(|command| Action::Shell {
-                call_id: String::new(),
-                command,
+            .filter_map(|c| {
+                let station = c
+                    .get(1)
+                    .map(|m| m.as_str().trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let command = c.get(2)?.as_str().trim().to_string();
+                (!command.is_empty()).then_some(Action::Shell {
+                    call_id: String::new(),
+                    command,
+                    station,
+                })
             })
             .collect();
         let note = self.command_regex.replace_all(text, "").trim().to_string();
@@ -1085,32 +1201,40 @@ impl Agent {
         })
     }
 
-    /// Инструмент `shell`: проверка списка инструментов, исполнение, трасса и
-    /// шаг в чат. Отказ и провал команды — не ошибка прогона: текст уходит
-    /// модели результатом, она может исправиться.
+    /// Инструмент `shell`: проверка списка инструментов, место команды
+    /// (станция из вызова), исполнение, трасса и шаг в чат. Отказ и провал
+    /// команды — не ошибка прогона: текст уходит модели результатом, она может
+    /// исправиться.
     async fn shell(
         &self,
         task_id: &str,
         step: i32,
         command: &str,
+        station: Option<String>,
         steps: Option<&StepSender>,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        let output = match command_allowed(&self.role_config.tools, command) {
-            Err(word) => {
-                let error = format!(
-                    "Команда отклонена: `{word}` нет в списке разрешённых инструментов ({}).",
-                    self.role_config.tools.join(", ")
-                );
+        let placed = match command_allowed(&self.role_config.tools, command) {
+            Err(word) => Err(format!(
+                "Команда отклонена: `{word}` нет в списке разрешённых инструментов ({}).",
+                self.role_config.tools.join(", ")
+            )),
+            Ok(()) => self
+                .placement(station.clone())
+                .await
+                .map_err(|reason| format!("Команда не выполнена: {reason}")),
+        };
+        let output = match placed {
+            Err(error) => {
                 self.trace_store
                     .add_entry(task_id, step, "error", &error, None)
                     .await?;
                 error
             }
-            Ok(()) => {
+            Ok(place) => {
                 self.trace_store
                     .add_entry(task_id, step, "command", command, None)
                     .await?;
-                let output = self.execute_command(command).await?;
+                let output = self.execute_command(command, place.as_ref()).await?;
                 self.trace_store
                     .add_entry(task_id, step, "command_output", &output, None)
                     .await?;
@@ -1118,33 +1242,81 @@ impl Agent {
             }
         };
         if let Some(tx) = steps {
-            let _ = tx.send(Step::call(
-                command.to_string(),
-                output.clone(),
-                "shell",
-                serde_json::json!({"command": command}),
-            ));
+            // В чате видно, на какой станции шла команда.
+            let (body, arguments) = match &station {
+                Some(st) => (
+                    format!("{st}$ {command}"),
+                    serde_json::json!({"command": command, "station": st}),
+                ),
+                None => (command.to_string(), serde_json::json!({"command": command})),
+            };
+            let _ = tx.send(Step::call(body, output.clone(), "shell", arguments));
         }
         Ok(for_model(&output))
     }
 
-    /// Процесс команды агента: в воркстейшне — в песочнице владения (запись
-    /// только в территории агента, cwd — его папка, от root с переходом на
-    /// пользователя станции), вне воркстейшна — как есть.
-    fn process(&self, command: &str, interactive: bool) -> Command {
-        match &self.scope {
-            Some(territory) => exec_command(
-                &self.executor,
-                &scope::sandbox_command(&self.project_root, territory, command),
-                interactive,
-                RunAs::Root,
-            ),
+    /// Место команды: у агента на станциях — станция из вызова, где он
+    /// держатель или гость; без станций — фиксированный executor (None).
+    async fn placement(&self, station: Option<String>) -> Result<Option<Placement>, String> {
+        let Some(stations) = &self.stations else {
+            return Ok(None);
+        };
+        let Some(station) = station else {
+            return Err(
+                "укажи станцию (station: ws-<номер>) — свою или ту, где ты гость; \
+                 список — инструмент stations"
+                    .to_string(),
+            );
+        };
+        stations.place(station).await.map(Some)
+    }
+
+    /// Инструмент управления станциями: трасса, вызов рантайма, шаг в чат.
+    async fn station_tool(
+        &self,
+        task_id: &str,
+        step: i32,
+        name: &str,
+        arguments: serde_json::Value,
+        steps: Option<&StepSender>,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let label = format!("{name} {arguments}");
+        self.trace_store
+            .add_entry(task_id, step, "command", &label, None)
+            .await?;
+        let output = match &self.stations {
+            Some(stations) => stations.call(name.to_string(), arguments.clone()).await,
+            None => "Ошибка: станции здесь недоступны".to_string(),
+        };
+        self.trace_store
+            .add_entry(task_id, step, "command_output", &output, None)
+            .await?;
+        if let Some(tx) = steps {
+            let _ = tx.send(Step::call(label, output.clone(), name, arguments));
+        }
+        Ok(output)
+    }
+
+    /// Процесс команды агента: на станции держателя — от root как есть
+    /// (cwd — рабочая область станции), гостя — в песочнице его папки; без
+    /// станций — фиксированным executor'ом как есть.
+    fn process(&self, command: &str, interactive: bool, place: Option<&Placement>) -> Command {
+        match place {
+            Some(place) => {
+                let wrapped = match &place.access {
+                    StationAccess::Holder => scope::holder_command(&self.station_root, command),
+                    StationAccess::Guest { folder } => {
+                        scope::guest_sandbox_command(&self.station_root, folder, command)
+                    }
+                };
+                exec_command(&place.executor, &wrapped, interactive, RunAs::Root)
+            }
             None => exec_command(&self.executor, command, interactive, RunAs::Station),
         }
     }
 
     /// Исполнить команду агента и вернуть её вывод. Время ограничено
-    /// `command_timeout`: в воркстейшне команду дополнительно оборачивает
+    /// `command_timeout`: на станции команду дополнительно оборачивает
     /// `timeout -s KILL` внутри станции — убийство локального `kubectl exec`/
     /// `docker exec` процесс в контейнере не останавливает (дочерние процессы,
     /// ушедшие в фон, `timeout` не добивает). Локальный клиент убивается при
@@ -1152,13 +1324,14 @@ impl Agent {
     async fn execute_command(
         &self,
         command: &str,
+        place: Option<&Placement>,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let secs = self.command_timeout.as_secs().max(1);
-        let command = match self.scope {
+        let command = match place {
             Some(_) => format!("exec timeout -s KILL {secs} sh -c {}", quote(command)),
             None => command.to_string(),
         };
-        let mut process = self.process(&command, false);
+        let mut process = self.process(&command, false, place);
         process.kill_on_drop(true);
         let started = Instant::now();
         let grace = Duration::from_secs(5);
@@ -1339,7 +1512,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let outcome = agent.run("t-native", task(), Some(tx)).await.unwrap();
@@ -1386,7 +1558,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         )
         .with_command_timeout(Duration::from_millis(300));
         let started = Instant::now();
@@ -1430,7 +1601,6 @@ mod tests {
             LlmClient::new(),
             store.clone(),
             Executor::Sh,
-            None,
         );
         agent.run("t-long", task(), None).await.unwrap();
         let bodies = bodies.lock().unwrap().clone();
@@ -1478,7 +1648,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         let outcome = agent.run("t-reject", task(), None).await.unwrap();
         assert!(matches!(outcome, AgentOutcome::Answer(t) if t == "Понял"));
@@ -1512,7 +1681,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         let outcome = agent.run("t-nq", task(), None).await.unwrap();
         assert!(
@@ -1537,7 +1705,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let outcome = agent.run("t-text", task(), Some(tx)).await.unwrap();
@@ -1575,7 +1742,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         let outcome = agent.run("t-question", task(), None).await.unwrap();
         let request_id = match outcome {
@@ -1610,7 +1776,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         let outcome = agent.run("t-max", task(), None).await.unwrap();
         assert!(matches!(outcome, AgentOutcome::Answer(t) if t.contains("Лимит шагов (4)")));
@@ -1649,7 +1814,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let outcome = agent.run("t-mcp", task(), Some(tx)).await.unwrap();
@@ -1695,7 +1859,6 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let outcome = agent.run("t-mcp-down", task(), Some(tx)).await.unwrap();
@@ -1722,10 +1885,294 @@ mod tests {
             LlmClient::new(),
             store,
             Executor::Sh,
-            None,
         );
         agent.run("t-mcp-text", task(), None).await.unwrap();
         assert!(!marker.exists());
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    // === Агент на станциях: место команды — станция из вызова. ===
+
+    /// Станции-заглушка: запоминает, какие станции просили; держатель на
+    /// любой станции (команда — локальный `sh -c` в `root`), либо отказ.
+    struct FakeStations {
+        asked: Arc<std::sync::Mutex<Vec<String>>>,
+        refuse: Option<String>,
+        mcp_refuse: Option<String>,
+    }
+
+    impl Stations for FakeStations {
+        fn place(
+            &self,
+            station: String,
+        ) -> crate::workstation::BoxFuture<Result<Placement, String>> {
+            self.asked.lock().unwrap().push(station);
+            let refuse = self.refuse.clone();
+            Box::pin(async move {
+                match refuse {
+                    Some(reason) => Err(reason),
+                    None => Ok(Placement {
+                        executor: Executor::Sh,
+                        access: StationAccess::Holder,
+                    }),
+                }
+            })
+        }
+
+        fn mcp_place(&self) -> crate::workstation::BoxFuture<Result<Placement, String>> {
+            let refuse = self.mcp_refuse.clone();
+            Box::pin(async move {
+                match refuse {
+                    Some(reason) => Err(reason),
+                    None => Ok(Placement {
+                        executor: Executor::Sh,
+                        access: StationAccess::Holder,
+                    }),
+                }
+            })
+        }
+
+        fn call(
+            &self,
+            _tool: String,
+            _args: serde_json::Value,
+        ) -> crate::workstation::BoxFuture<String> {
+            Box::pin(async { "ok".to_string() })
+        }
+    }
+
+    fn fake_stations(
+        refuse: Option<&str>,
+        mcp_refuse: Option<&str>,
+    ) -> (Arc<FakeStations>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let stations = Arc::new(FakeStations {
+            asked: asked.clone(),
+            refuse: refuse.map(str::to_string),
+            mcp_refuse: mcp_refuse.map(str::to_string),
+        });
+        (stations, asked)
+    }
+
+    fn station_shell_call(id: &str, command: &str, station: Option<&str>) -> serde_json::Value {
+        let mut args = serde_json::json!({"command": command});
+        if let Some(st) = station {
+            args["station"] = serde_json::json!(st);
+        }
+        serde_json::json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": id, "type": "function",
+                "function": {"name": "shell", "arguments": args.to_string()}}]
+        })
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aga_{tag}_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn agent_runs_command_on_station_named_in_call() {
+        let (url, llm, bodies) = mock_llm_seq(vec![
+            station_shell_call("c1", "pwd", Some("ws-2")),
+            serde_json::json!("Готово"),
+        ])
+        .await;
+        let (store, file) = store().await;
+        let root = temp_dir("station_root");
+        let (stations, asked) = fake_stations(None, None);
+        let agent = Agent::with_stations(
+            role(&["pwd"], Some(url), true),
+            LlmClient::new(),
+            store,
+            stations,
+        )
+        .with_station_root(&root.to_string_lossy());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        agent.run("t-station", task(), Some(tx)).await.unwrap();
+        // Станцию взяли из вызова; держатель работает в рабочей области станции.
+        assert_eq!(asked.lock().unwrap().clone(), vec!["ws-2".to_string()]);
+        let step = rx.recv().await.unwrap();
+        assert_eq!(step.body, "ws-2$ pwd");
+        assert_eq!(step.hidden.trim(), root.to_string_lossy());
+        assert_eq!(
+            step.tool_call.unwrap()["arguments"],
+            serde_json::json!({"command": "pwd", "station": "ws-2"})
+        );
+        // shell требует станцию, инструменты станций предложены модели.
+        let bodies = bodies.lock().unwrap().clone();
+        let tools = bodies[0]["tools"].as_array().unwrap();
+        assert_eq!(
+            tools[0]["function"]["parameters"]["required"],
+            serde_json::json!(["command", "station"])
+        );
+        assert!(tools
+            .iter()
+            .any(|t| t["function"]["name"] == "take_station"));
+        let _ = std::fs::remove_dir_all(&root);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn command_on_station_not_held_or_guested_is_refused_with_reason() {
+        let root = temp_dir("station_refused");
+        let marker = root.join("ran");
+        let (url, llm, bodies) = mock_llm_seq(vec![
+            station_shell_call("c1", &format!("touch '{}'", marker.display()), Some("ws-3")),
+            serde_json::json!("Понял"),
+        ])
+        .await;
+        let (store, file) = store().await;
+        let (stations, _) = fake_stations(
+            Some("ws-3: на этой станции ты не держатель и не гость"),
+            None,
+        );
+        let agent = Agent::with_stations(
+            role(&["touch"], Some(url), true),
+            LlmClient::new(),
+            store,
+            stations,
+        )
+        .with_station_root(&root.to_string_lossy());
+        agent.run("t-refused", task(), None).await.unwrap();
+        // Команда не выполнилась, причина — результатом вызова у модели.
+        assert!(!marker.exists());
+        let last = bodies.lock().unwrap()[1]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(last["role"], "tool");
+        assert_eq!(
+            last["content"],
+            "Команда не выполнена: ws-3: на этой станции ты не держатель и не гость"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn command_without_station_is_refused_and_agent_sees_station_is_needed() {
+        let (url, llm, bodies) = mock_llm_seq(vec![
+            station_shell_call("c1", "pwd", None),
+            serde_json::json!("Понял"),
+        ])
+        .await;
+        let (store, file) = store().await;
+        let (stations, asked) = fake_stations(None, None);
+        let agent = Agent::with_stations(
+            role(&["pwd"], Some(url), true),
+            LlmClient::new(),
+            store,
+            stations,
+        );
+        agent.run("t-nostation", task(), None).await.unwrap();
+        assert!(asked.lock().unwrap().is_empty());
+        let last = bodies.lock().unwrap()[1]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        let content = last["content"].as_str().unwrap();
+        assert!(
+            content.starts_with("Команда не выполнена: укажи станцию"),
+            "{content}"
+        );
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn text_mode_command_goes_to_station_named_in_sh_block() {
+        let (url, llm, _) = mock_llm_seq(vec![
+            serde_json::json!("Смотрю:\n```sh ws-7\npwd\n```"),
+            serde_json::json!("Готово"),
+        ])
+        .await;
+        let (store, file) = store().await;
+        let root = temp_dir("station_text");
+        let (stations, asked) = fake_stations(None, None);
+        let agent = Agent::with_stations(
+            role(&["pwd"], Some(url), false),
+            LlmClient::new(),
+            store,
+            stations,
+        )
+        .with_station_root(&root.to_string_lossy());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        agent.run("t-text-station", task(), Some(tx)).await.unwrap();
+        assert_eq!(asked.lock().unwrap().clone(), vec!["ws-7".to_string()]);
+        let _note = rx.recv().await.unwrap();
+        let step = rx.recv().await.unwrap();
+        assert_eq!(step.body, "ws-7$ pwd");
+        assert_eq!(step.hidden.trim(), root.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn stdio_mcp_server_of_agent_starts_on_its_station() {
+        let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
+        let (store, file) = store().await;
+        let root = temp_dir("mcp_station");
+        let (stations, _) = fake_stations(None, None);
+        let agent = Agent::with_stations(
+            with_mcp(
+                role(&[], Some(url), true),
+                crate::mcp::tests::FAKE_STDIO_SERVER,
+            ),
+            LlmClient::new(),
+            store,
+            stations,
+        )
+        .with_station_root(&root.to_string_lossy());
+        agent.run("t-mcp-station", task(), None).await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        // Сервер поднят на станции агента — его инструменты предложены модели.
+        let bodies = bodies.lock().unwrap().clone();
+        let tools = bodies[0]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["function"]["name"] == "fake__add"));
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn without_own_station_stdio_mcp_server_does_not_start_and_agent_sees_why() {
+        let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
+        let (store, file) = store().await;
+        let marker = std::env::temp_dir().join(format!("aga_mcp_nost_{}", uuid::Uuid::new_v4()));
+        let (stations, _) = fake_stations(None, Some("своей станции у тебя нет — займи станцию"));
+        let agent = Agent::with_stations(
+            with_mcp(
+                role(&[], Some(url), true),
+                &format!("touch '{}'", marker.display()),
+            ),
+            LlmClient::new(),
+            store,
+            stations,
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        agent
+            .run("t-mcp-nostation", task(), Some(tx))
+            .await
+            .unwrap();
+        assert!(!marker.exists());
+        let note = rx.recv().await.unwrap();
+        assert_eq!(
+            note.body,
+            "MCP-сервер fake недоступен: своей станции у тебя нет — займи станцию"
+        );
+        let bodies = bodies.lock().unwrap().clone();
+        let tools = bodies[0]["tools"].as_array().unwrap();
+        assert!(!tools.iter().any(|t| t["function"]["name"] == "fake__add"));
         llm.abort();
         cleanup(&file).await;
     }
