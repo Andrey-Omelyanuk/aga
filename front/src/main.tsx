@@ -33,8 +33,8 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
             </Suspense>
           }
         >
-          <Route index element={<Navigate to="/projects" replace />} />
-          <Route path="projects" element={<ProjectsPage />} />
+          <Route index element={<Navigate to="/config/projects" replace />} />
+          <Route path="config/projects" element={<ProjectsPage />} />
           <Route path="config/env" element={<ConfigEnvPage />} />
           <Route path="config/users" element={<ConfigUsersPage />} />
           <Route path="config/skills" element={<ConfigCapabilitiesPage />} />
@@ -53,9 +53,10 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
           <Route path="chat/:id" element={<ChatPage />} />
           <Route path="profile" element={<ProfilePage />} />
           <Route path="settings" element={<Navigate to="/config/env" replace />} />
+          <Route path="projects" element={<Navigate to="/config/projects" replace />} />
           <Route path="agent-sets" element={<Navigate to="/config/agent-sets" replace />} />
           <Route path="capabilities" element={<Navigate to="/config/skills" replace />} />
-          <Route path="*" element={<Navigate to="/projects" replace />} />
+          <Route path="*" element={<Navigate to="/config/projects" replace />} />
         </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Routes>

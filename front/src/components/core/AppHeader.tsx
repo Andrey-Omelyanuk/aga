@@ -9,7 +9,6 @@ import { SelectInput } from '@/components/core/inputs';
 import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
 
 export type TabName =
-  | 'projects'
   | 'workstations'
   | 'sessions'
   | 'files'
@@ -23,7 +22,6 @@ export const AppHeader = observer(() => {
   const configOpen = location.pathname.startsWith('/config');
 
   const TABS: Array<{ tab: TabName; label: string; to: string }> = [
-    { tab: 'projects', label: t('navigation.projects'), to: '/projects' },
     { tab: 'workstations', label: t('navigation.workstations'), to: '/workstations' },
     { tab: 'sessions', label: t('navigation.sessions'), to: '/sessions' },
     { tab: 'files', label: t('navigation.files'), to: '/files' },
@@ -33,6 +31,7 @@ export const AppHeader = observer(() => {
 
   // Второе топ-меню: появляется, когда открыт Config.
   const CONFIG_MENU: Array<{ tab: string; label: string; to: string }> = [
+    { tab: 'projects', label: t('navigation.projects'), to: '/config/projects' },
     { tab: 'env', label: t('navigation.env'), to: '/config/env' },
     { tab: 'users', label: t('navigation.users'), to: '/config/users' },
     { tab: 'skills', label: t('navigation.skills'), to: '/config/skills' },

@@ -8,8 +8,9 @@ mobx-model-ui); здесь те же приёмы, адаптированные 
 shadcn/ui.
 
 ## Boundaries
-- **Делает:** вкладки Проекты / Воркстейшны / Сессии / Файлы / Чат / Config
-  (второе топ-меню: Env / Users / Skills / Shortcuts / Agent Set / LLM / MCP / Help); создание
+- **Делает:** вкладки Воркстейшны / Сессии / Файлы / Чат / Config
+  (второе топ-меню: Проекты / Env / Users / Skills / Shortcuts / Agent Set / LLM / MCP / Help;
+  «Проекты» живёт в Config — `/config/projects`, старый `/projects` редиректит туда); создание
   проектов, открытие/закрытие сессий,
   просмотр станций и персонала; активный проект в шапке (ObjectInput c
   URL-sync `?project=`); на странице станций — один список (станции к
