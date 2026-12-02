@@ -236,8 +236,7 @@ src/
   `shell` требует `station`; рантайм проверяет доступ
   (`ChatStore::station_access`: станция `ready`, агент — держатель или гость)
   и даёт `Placement` (executor пода + доступ). Держатель — хозяин: команда от
-  root без песочницы, cwd `/work`, git с `safe.directory=*` (репозитории
-  принадлежат uid 1000; `scope::holder_command`); в dev SSH-ключ кладётся и в
+  root без песочницы, cwd `/work` (`scope::holder_command`); в dev SSH-ключ кладётся и в
   `/root/.ssh`. Гость — папка внутри `/work` от держателя
   (`scope::guest_folder`: `/work/x` или `x`, без `..`; пересекаться с папками
   других гостей нельзя — `folders_overlap`; при приглашении папка отдаётся
@@ -448,6 +447,10 @@ src/
   медиа — байтами с MIME по расширению (`mime_for`). 404 — только когда команда
   исполнилась, но пути нет («Command failed» + no such file); сбой самого exec
   (нет kubectl/docker) — 500.
+- **git на станции — с репозиторием любого владельца (`scope::GIT_ANY_OWNER`,
+  `safe.directory=*`):** держатель работает от root, гости и ядро (Changes)
+  — от uid 1000; без этого git отказывал бы с «dubious ownership» в чужом
+  репозитории. Живая проверка — `station_live_changes_show_project_set_up_by_holder`.
 - **Changes — изменения проекта от начала ветки, только чтение:**
   `GET /workstations/:id/changes` (`git_changes.rs`) отдаёт unified-дифф текущего
   состояния проекта воркстейшна против дефолтной ветки репозитория — точки, где

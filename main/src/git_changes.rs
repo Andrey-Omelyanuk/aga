@@ -1,4 +1,17 @@
 use crate::agent::{execute_via_executor, Executor};
+
+/// Команда ядра в репозитории станции: репозиторий мог создать держатель от
+/// root, а ядро читает от пользователя станции (`scope::GIT_ANY_OWNER`).
+async fn exec(
+    executor: &Executor,
+    command: &str,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    execute_via_executor(
+        executor,
+        &format!("{} && {command}", crate::scope::GIT_ANY_OWNER),
+    )
+    .await
+}
 use crate::shell::quote as sh_quote;
 use base64::Engine;
 use serde::Serialize;
@@ -40,9 +53,7 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for ChangesError {
 /// в команду напрямую (как фиксированные find/base64 в project_files.rs).
 async fn run(executor: &Executor, root: &str, args: &str) -> Result<String, ChangesError> {
     let command = format!("git -C {} {args}", sh_quote(root));
-    execute_via_executor(executor, &command)
-        .await
-        .map_err(ChangesError::from)
+    exec(executor, &command).await.map_err(ChangesError::from)
 }
 
 /// Определить базу диффа — дефолтную ветку репозитория. Ни один кандидат не
@@ -53,7 +64,7 @@ async fn resolve_base(executor: &Executor, root: &str) -> Result<Option<String>,
     let command = format!(
         "for r in {candidates}; do if git -C {root} rev-parse --verify --quiet \"$r\" >/dev/null 2>&1; then echo \"$r\"; exit 0; fi; done; exit 1"
     );
-    match execute_via_executor(executor, &command).await {
+    match exec(executor, &command).await {
         Ok(out) => Ok(out
             .lines()
             .next()
@@ -114,9 +125,7 @@ async fn read_untracked(
         sh_quote(root),
         quoted.join(" ")
     );
-    let out = execute_via_executor(executor, &command)
-        .await
-        .map_err(ChangesError::from)?;
+    let out = exec(executor, &command).await.map_err(ChangesError::from)?;
     let mut result = Vec::new();
     let mut current: Option<String> = None;
     let mut b64 = String::new();
@@ -341,5 +350,72 @@ mod tests {
         assert_eq!(s.base.as_deref(), Some("origin/HEAD"));
         assert!(!s.changed);
         assert!(s.diff.trim().is_empty());
+    }
+
+    /// Живая проверка: проект поставил держатель станции (от root), изменения
+    /// ядро читает от пользователя станции — git не отказывает («dubious
+    /// ownership»). Нужны docker и образ `aga-workstation:dev`:
+    /// `cargo test -- --ignored station_live`.
+    #[tokio::test]
+    #[ignore]
+    async fn station_live_changes_show_project_set_up_by_holder() {
+        let image =
+            std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
+        let name = format!("aga-changes-{}", uuid::Uuid::new_v4());
+        let started = std::process::Command::new("docker")
+            .args([
+                "run",
+                "-d",
+                "--privileged",
+                "--name",
+                &name,
+                "--entrypoint",
+                "sleep",
+                &image,
+                "120",
+            ])
+            .output()
+            .expect("docker недоступен");
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let executor = Executor::DockerExec {
+            container: name.clone(),
+        };
+        // Рабочая область станции — как после entrypoint (его здесь нет).
+        let prep = crate::agent::run_as(
+            &executor,
+            "mkdir -p /work && chown 1000:1000 /work",
+            crate::agent::RunAs::Root,
+        )
+        .await
+        .unwrap();
+        assert!(prep.status.success());
+        // Держатель (root) ставит проект: репозиторий и коммит — от root.
+        let setup = crate::scope::holder_command(
+            "/work",
+            "mkdir -p project && cd project && git init -q -b main \
+             && echo base > README.md && git add . \
+             && git -c user.name=h -c user.email=h@x commit -qm base \
+             && git update-ref refs/remotes/origin/main HEAD \
+             && echo e2e-content > e2e-created.txt",
+        );
+        let out = crate::agent::run_as(&executor, &setup, crate::agent::RunAs::Root)
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let summary = changes(&executor, "/work/project").await;
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &name])
+            .output();
+        let summary = summary.unwrap();
+        assert_eq!(summary.base.as_deref(), Some("origin/main"));
+        assert!(summary.diff.contains("e2e-created.txt"), "{}", summary.diff);
     }
 }

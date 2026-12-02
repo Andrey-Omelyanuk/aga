@@ -139,15 +139,16 @@ pub fn folders_overlap(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
 
+/// git на станции работает с репозиторием любого владельца: держатель (root)
+/// и пользователь станции (uid 1000: гости, просмотр изменений ядром)
+/// создают репозитории друг для друга — иначе git отказался бы с ними
+/// работать («dubious ownership»).
+pub const GIT_ANY_OWNER: &str =
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'";
+
 /// Команда держателя: от root, без песочницы, cwd — рабочая область станции.
-/// Репозитории в `/work` принадлежат пользователю станции — git от root
-/// иначе отказался бы с ними работать («dubious ownership»).
 pub fn holder_command(root: &str, command: &str) -> String {
-    format!(
-        "cd {} && export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory \
-         GIT_CONFIG_VALUE_0='*' && {command}",
-        shell_quote(root)
-    )
+    format!("cd {} && {GIT_ANY_OWNER} && {command}", shell_quote(root))
 }
 
 /// Выдать гостю папку: создать её и отдать пользователю станции со всем
@@ -181,7 +182,7 @@ pub fn guest_sandbox_command(root: &str, folder: &str, command: &str) -> String 
     format!(
         "unshare -m sh -c {} aga-sandbox {}",
         shell_quote(&steps.join("\n")),
-        shell_quote(&format!("cd {f} && {command}"))
+        shell_quote(&format!("cd {f} && {GIT_ANY_OWNER} && {command}"))
     )
 }
 
@@ -235,7 +236,11 @@ mod tests {
         assert!(script.contains("mount -t tmpfs"));
         // Команда — отдельным аргументом, от пользователя станции, в папке гостя.
         assert!(script.contains("exec su -s /bin/sh aga -c \"$1\""));
-        assert!(script.ends_with(" aga-sandbox 'cd '\\''/work/project/docs'\\'' && touch x'"));
+        assert!(
+            script.ends_with("GIT_CONFIG_VALUE_0='\\''*'\\'' && touch x'"),
+            "{script}"
+        );
+        assert!(script.contains(" aga-sandbox 'cd '\\''/work/project/docs'\\'' && export "));
     }
 
     // === Живые проверки на образе станции: нужны docker и образ
