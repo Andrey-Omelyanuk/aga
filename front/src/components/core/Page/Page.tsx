@@ -10,10 +10,12 @@ import { useEffect, useState } from 'react';
 export interface PageProps {
   queries?: Query<any>[];
   children: React.ReactNode;
+  /** Классы обёртки (например, `h-full` для страниц во всю высоту). */
+  className?: string;
 }
 
 export const Page = observer((props: PageProps) => {
-  const { queries = [], children } = props;
+  const { queries = [], children, className } = props;
   const [isReady, setIsReady] = useState(!queries);
 
   useEffect(() => {
@@ -27,5 +29,5 @@ export const Page = observer((props: PageProps) => {
     );
   }, [queries]);
 
-  return <div>{!isReady ? <div className="p-10 text-muted-foreground">Загрузка…</div> : children}</div>;
+  return <div className={className}>{!isReady ? <div className="p-10 text-muted-foreground">Загрузка…</div> : children}</div>;
 });

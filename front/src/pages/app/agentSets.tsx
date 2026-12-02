@@ -29,7 +29,7 @@ const AgentSetsPage = observer(() => {
 
   return (
     <Page queries={[agentSets, skills, connections, users, mcpServers]}>
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,380px)_1fr]">
+      <div className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-[minmax(0,380px)_1fr]">
         <AgentSetList
           sets={agentSets.items}
           selectedId={selectedId}

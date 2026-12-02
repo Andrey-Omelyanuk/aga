@@ -52,4 +52,22 @@ describe('FileViewer', () => {
 
     act(() => root.unmount());
   });
+
+  it('«назад» (телефон) закрывает файл — страница снова показывает дерево', async () => {
+    fileBrowser.currentPath = 'main.rs';
+    fileBrowser.content = { contentType: 'text/plain', text: 'fn main() {}' };
+
+    const { container, root } = await renderViewer();
+    const back = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('common.back'),
+    );
+    expect(back).toBeTruthy();
+    await act(async () => back!.click());
+
+    expect(fileBrowser.currentPath).toBeNull();
+    expect(fileBrowser.content).toBeNull();
+    expect(container.querySelector('code.hljs')).toBeNull();
+
+    act(() => root.unmount());
+  });
 });

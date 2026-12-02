@@ -42,9 +42,12 @@ export interface CapabilityEditorProps {
 }
 
 const textareaClass =
-  'min-h-[44px] w-full rounded-lg border border-input px-3 py-2 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring';
+  'min-h-[44px] w-full rounded-lg border border-input px-3 py-2 text-base md:text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring';
 
-const columnClass = 'h-[calc(100vh-9rem)] flex flex-col';
+// lg+: две колонки во всю высоту под шапкой. Уже — стопкой: список по
+// содержимому, редактор — на большую часть экрана.
+const columnClass = 'flex flex-col lg:h-[calc(100dvh-9rem)]';
+const detailClass = 'flex h-[70dvh] flex-col lg:h-[calc(100dvh-9rem)]';
 
 /** Список способностей слева: клик выбирает запись для правки справа; у каждой
  *  записи — удаление с подтверждением и переход к истории. */
@@ -208,7 +211,7 @@ const CapabilityDetail = observer(
     };
 
     return (
-      <Card className={columnClass}>
+      <Card className={detailClass}>
         <div className="mb-3 flex items-center gap-2">
           <Input value={name} onChange={(e) => setName(e.target.value)} />
           <Button
@@ -274,7 +277,7 @@ export const CapabilityEditor = observer(
     const selected = items.find((item) => item.id === selectedId) ?? null;
 
     return (
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,320px)_1fr]">
+      <div className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-[minmax(0,320px)_1fr]">
         <Card className={cn(columnClass, 'mb-0')}>
           <CapabilityList
             kind={kind}
@@ -312,7 +315,7 @@ export const CapabilityEditor = observer(
               onChanged={onChanged}
             />
           ) : (
-            <Card className={cn(columnClass, 'mb-0 items-center justify-center')}>
+            <Card className={cn(detailClass, 'mb-0 items-center justify-center')}>
               <EmptyState>
                 {t('config.selectItemToEdit')}
               </EmptyState>

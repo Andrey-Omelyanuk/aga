@@ -967,4 +967,29 @@ describe('ChatPage', () => {
     expect(chat.action).toHaveBeenCalledWith('messages', { body: '@alice' });
     act(() => root.unmount());
   });
+
+  it('на телефоне открыт либо список, либо чат: «назад» из чата ведёт к списку /chat', async () => {
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat(openChat()));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/chat/42']}>
+          <Routes>
+            <Route path="chat" element={<div data-testid="chat-list-route" />} />
+            <Route path="chat/:id" element={<ChatPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    });
+    await act(async () => {});
+    const back = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('common.back'),
+    );
+    expect(back).toBeTruthy();
+    await act(async () => back!.click());
+    expect(container.querySelector('[data-testid="chat-list-route"]')).toBeTruthy();
+    act(() => root.unmount());
+  });
 });

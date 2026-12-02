@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Select } from '@/components/ui/select';
+import { cn } from '@/lib/utils';
 import { Page } from '@/components/core/Page';
 import { FileTree } from '@/components/files/FileTree';
 import { FileViewer } from '@/components/files/FileViewer';
@@ -21,11 +22,19 @@ const FilesPage = observer(() => {
   }, [fromList]);
 
   return (
-    <Page queries={[workstations]}>
+    <Page queries={[workstations]} className="h-full">
+      {/* Телефон: либо дерево, либо открытый файл (назад — в FileViewer);
+          с md — две колонки. */}
       <div className="flex h-full overflow-hidden">
-        <div className="flex w-80 flex-col border-r border-border bg-background">
-          <div className="p-4 pb-1">
+        <div
+          className={cn(
+            'w-full flex-col border-border bg-background md:flex md:w-72 md:border-r lg:w-80',
+            fileBrowser.currentPath ? 'hidden' : 'flex',
+          )}
+        >
+          <div className="p-3 pb-1 sm:p-4 sm:pb-1">
             <Select
+              className="w-full"
               value={fileBrowser.workstationId ? String(fileBrowser.workstationId) : ''}
               onChange={(e) =>
                 fileBrowser.selectWorkstation(e.target.value ? Number(e.target.value) : null)
@@ -41,7 +50,7 @@ const FilesPage = observer(() => {
                 ))}
             </Select>
           </div>
-          <div className="flex-1 overflow-auto px-4 py-3 text-sm">
+          <div className="flex-1 overflow-auto px-3 py-3 text-sm sm:px-4">
             <FileTree />
           </div>
         </div>

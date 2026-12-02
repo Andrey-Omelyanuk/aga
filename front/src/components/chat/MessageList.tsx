@@ -226,13 +226,13 @@ const StartThreadForm = observer(({ messageId, onDone, onCancel }: StartThreadFo
   return (
     <div className="mb-3 ml-6 rounded-lg border border-border bg-muted/40 p-2.5">
       <input
-        className="mb-1.5 w-full rounded-md border border-input px-2.5 py-1.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        className="mb-1.5 w-full rounded-md border border-input px-2.5 py-1.5 text-base md:text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
         placeholder={t('chat.threadTitlePlaceholder')}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
       />
       <textarea
-        className="mb-1.5 min-h-[44px] w-full resize-none rounded-md border border-input px-2.5 py-1.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        className="mb-1.5 min-h-[44px] w-full resize-none rounded-md border border-input px-2.5 py-1.5 text-base md:text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
         placeholder={t('chat.firstMessagePlaceholder')}
         rows={2}
         value={body}
@@ -293,7 +293,7 @@ const ReplyForm = observer(({ chatId, message, onDone, onCancel }: ReplyFormProp
         {t('chat.replyTo')}{message.id}: {message.body}
       </div>
       <textarea
-        className="mb-1.5 min-h-[44px] w-full resize-none rounded-md border border-input px-2.5 py-1.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        className="mb-1.5 min-h-[44px] w-full resize-none rounded-md border border-input px-2.5 py-1.5 text-base md:text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
         placeholder={t('chat.replyPlaceholder')}
         rows={2}
         value={body}
@@ -465,7 +465,7 @@ const ThreadBody = observer(({ thread, onChanged }: ThreadBodyProps) => {
       ))}
       <div className="mt-2 flex gap-2">
         <input
-          className="min-h-[36px] flex-1 rounded-md border border-input px-2.5 py-1.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          className="min-h-[36px] flex-1 rounded-md border border-input px-2.5 py-1.5 text-base md:text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
           placeholder={t('chat.threadMessagePlaceholder')}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}

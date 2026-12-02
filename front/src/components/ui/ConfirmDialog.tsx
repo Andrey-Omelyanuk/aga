@@ -32,7 +32,7 @@ export function ConfirmDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
-      <DialogContent className="max-w-sm" onClick={(e) => e.stopPropagation()}>
+      <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-lg" onClick={(e) => e.stopPropagation()}>
         <DialogHeader>
           <DialogTitle className="text-base">{title}</DialogTitle>
           <DialogDescription>{message}</DialogDescription>

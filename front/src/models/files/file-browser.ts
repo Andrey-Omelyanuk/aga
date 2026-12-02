@@ -102,6 +102,16 @@ export class FileBrowser {
     });
   }
 
+  /** Закрыть открытый файл (на телефоне — назад к дереву). Запрос в полёте
+   *  отбрасывается, blob-URL освобождается. */
+  closeFile(): void {
+    this.revoke();
+    this.fileRequest++;
+    this.currentPath = null;
+    this.content = null;
+    this.loading = false;
+  }
+
   async openFile(entry: TreeEntry): Promise<void> {
     if (this.workstationId === null) return;
     this.revoke();

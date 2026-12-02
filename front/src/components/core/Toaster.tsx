@@ -11,7 +11,7 @@ const intentStyles: Record<ToastIntent, string> = {
 export const Toaster = observer(() => {
   if (toaster.toasts.length === 0) return null;
   return (
-    <div className="fixed right-4 top-4 z-50 flex flex-col gap-2">
+    <div className="fixed inset-x-3 top-3 z-50 flex flex-col gap-2 sm:inset-x-auto sm:right-4 sm:top-4 sm:max-w-sm">
       {toaster.toasts.map((toast) => (
         <div
           key={toast.id}

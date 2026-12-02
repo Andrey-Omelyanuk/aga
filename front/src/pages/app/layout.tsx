@@ -1,9 +1,10 @@
 import { observer } from 'mobx-react-lite';
 import { Suspense, useEffect, useState } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { autoResetId, NUMBER, ObjectInput } from 'mobx-model-ui';
 import { AppHeader } from '@/components/core/AppHeader';
 import { Toaster } from '@/components/core/Toaster';
+import { cn } from '@/lib/utils';
 import { AppContext } from '@/store-hooks';
 import { Project } from '@/models/project';
 import { useObjectInput, useQueryCacheSync } from '@/utils/mobx';
@@ -14,6 +15,9 @@ import LoginPage from './login';
 
 const AppLayout = observer(() => {
   useMobX_ORM();
+  // Чат и файлы — во всю высоту под шапкой: без отступов и своей прокрутки
+  // у main, панели страницы скроллятся сами (h-full).
+  const fullBleed = /^\/(chat|files)(\/|$)/.test(useLocation().pathname);
 
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -38,7 +42,7 @@ const AppLayout = observer(() => {
   );
 
   if (!ready) {
-    return <div className="h-screen p-10 text-muted-foreground">Загрузка…</div>;
+    return <div className="h-dvh p-10 text-muted-foreground">Загрузка…</div>;
   }
 
   // SSO включён и токена нет — UI только для участников, приложение не показываем.
@@ -48,9 +52,14 @@ const AppLayout = observer(() => {
 
   return (
     <AppContext.Provider value={{ activeProject }}>
-      <div className="flex h-screen flex-col">
+      <div className="flex h-dvh flex-col">
         <AppHeader />
-        <main className="flex-1 overflow-auto p-5">
+        <main
+          className={cn(
+            'min-h-0 flex-1',
+            fullBleed ? 'overflow-hidden' : 'overflow-auto p-3 sm:p-5',
+          )}
+        >
           <Suspense fallback={<div>Загрузка…</div>}>
             <Outlet />
           </Suspense>

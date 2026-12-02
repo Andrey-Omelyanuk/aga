@@ -234,10 +234,17 @@ const ChatPage = observer(() => {
   };
 
   return (
-    <div className="-mx-5 -my-5 flex h-[calc(100vh-57px)]">
-      <div className="flex w-72 flex-col border-r border-border bg-background">
-        <div className="border-b border-border p-4">
-          <Select>
+    // Телефон: либо список сессий, либо открытый чат (назад — в шапке чата);
+    // с md — две колонки.
+    <div className="flex h-full">
+      <div
+        className={cn(
+          'w-full flex-col border-border bg-background md:flex md:w-64 md:border-r lg:w-72',
+          chatId !== null ? 'hidden' : 'flex',
+        )}
+      >
+        <div className="border-b border-border p-3 sm:p-4">
+          <Select className="w-full">
             <option value="">{t('chat.selectAgent')}</option>
             {agents.map((a) => (
               <option key={a} value={a}>
@@ -258,13 +265,26 @@ const ChatPage = observer(() => {
         />
       </div>
 
-      <div className="flex flex-1 flex-col bg-background">
-        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-          <div className="font-semibold text-foreground">
+      <div
+        className={cn(
+          'min-w-0 flex-1 flex-col bg-background md:flex',
+          chatId !== null ? 'flex' : 'hidden',
+        )}
+      >
+        <div className="flex items-center gap-2 border-b border-border px-3 py-2 sm:px-5 sm:py-3.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2 shrink-0 md:hidden"
+            onClick={() => navigate('/chat')}
+          >
+            ← {t('common.back')}
+          </Button>
+          <div className="truncate font-semibold text-foreground">
             {currentChat ? currentChat.title || `${t('chat.sessionNumber')}${currentChat.id}` : t('chat.selectSession')}
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-5">
           {!currentChat ? (
             <EmptyState>
               <div className="text-4xl">💬</div>
@@ -274,7 +294,7 @@ const ChatPage = observer(() => {
             <MessageList chat={currentChat} onChanged={reloadDetail} users={users.items} />
           )}
         </div>
-        <div className="border-t border-border p-3.5">
+        <div className="border-t border-border p-2.5 sm:p-3.5">
           <div className="relative">
             {listOpen ? (
               <ul
@@ -310,7 +330,7 @@ const ChatPage = observer(() => {
             <div className="flex gap-2">
               <textarea
                 ref={inputRef}
-                className="min-h-[44px] flex-1 resize-none rounded-lg border border-input px-3 py-2.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="min-h-[44px] min-w-0 flex-1 resize-none rounded-lg border border-input bg-transparent px-3 py-2.5 text-base md:text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
                 placeholder={t('chat.messagePlaceholder')}
                 rows={1}
                 value={draft}

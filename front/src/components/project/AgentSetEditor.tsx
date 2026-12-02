@@ -284,7 +284,7 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
             )}
             <div className="mt-2">
               <textarea
-                className="min-h-[44px] w-full rounded-lg border border-input px-3 py-2 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="min-h-[44px] w-full rounded-lg border border-input px-3 py-2 text-base md:text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
                 placeholder={t('agentSets.agentRulesPlaceholder')}
                 value={agent.description}
                 onChange={(e) => patchAgent(i, { description: e.target.value })}
@@ -294,7 +294,7 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
               <div className="mb-1 flex items-center gap-2">
                 <span className="text-xs font-medium text-muted-foreground">{t('agentSets.tools')}</span>
                 <Input
-                  className="h-7 max-w-60 text-xs"
+                  className="h-7 max-w-60 text-xs md:text-xs"
                   placeholder={t('agentSets.toolNamePlaceholder')}
                   value={toolDraft(i)}
                   onChange={(e) => setToolDraft(i, e.target.value)}
@@ -333,7 +333,7 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
                 </div>
               )}
             </div>
-            <div className="mt-2 grid grid-cols-2 gap-4">
+            <div className="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
               {skillBlock(i, skills, t('agentSets.skills'))}
               {mcpBlock(i)}
             </div>

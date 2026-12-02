@@ -1,4 +1,5 @@
 import { observer } from 'mobx-react-lite';
+import { useEffect, useRef } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
@@ -42,63 +43,76 @@ export const AppHeader = observer(() => {
     { tab: 'help', label: t('navigation.help'), to: '/config/help' },
   ];
 
-  const navItemClass = ({ isActive }: { isActive: boolean }) =>
+  // Пункт меню: на узком экране меню — прокручиваемая полоса, пункты не сжимаются.
+  const itemClass = (active: boolean) =>
     cn(
-      'cursor-pointer rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
-      isActive
-        ? 'bg-muted text-foreground'
-        : 'text-muted-foreground hover:text-foreground',
+      'shrink-0 cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors sm:px-3',
+      active ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground',
     );
+
+  // Меню на узком экране прокручивается — активный пункт держим на виду.
+  const navRef = useRef<HTMLElement>(null);
+  const subNavRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    for (const nav of [navRef.current, subNavRef.current]) {
+      const active = nav?.querySelector<HTMLElement>('[aria-current="page"], [data-active="true"]');
+      active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [location.pathname]);
 
   return (
     <header className="border-b border-border bg-background">
-      <div className="flex items-center gap-4 px-5 py-2.5">
+      {/* lg+: одна строка. Уже: логотип, проект, язык и юзер — первой строкой,
+          меню — второй, прокручиваемой полосой. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:px-5 lg:flex-nowrap lg:gap-x-4 lg:py-2.5">
         <span className="font-semibold text-foreground">aga</span>
-        <SelectInput
-          input={activeProject}
-          optionKey={(p) => String(p.id)}
-          optionLabel={(p) => p.git_url}
-          emptyLabel={t('navigation.allProjects')}
-          className="h-8"
-        />
-        <nav className="flex gap-1">
+        <div className="min-w-0 flex-1 lg:flex-none">
+          <SelectInput
+            input={activeProject}
+            optionKey={(p) => String(p.id)}
+            optionLabel={(p) => p.git_url}
+            emptyLabel={t('navigation.allProjects')}
+            className="h-8 w-full min-w-0 lg:w-60 xl:w-72"
+          />
+        </div>
+        <nav
+          ref={navRef}
+          className="no-scrollbar order-last flex w-full gap-1 overflow-x-auto lg:order-none lg:w-auto"
+        >
           {TABS.map(({ tab: t2, label, to }) => (
             <NavLink
               key={t2}
               to={{ pathname: to, search: location.search }}
-              className={({ isActive }) =>
-                cn(
-                  'cursor-pointer rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
-                  (t2 === 'config' ? configOpen : isActive)
-                    ? 'bg-muted text-foreground'
-                    : 'text-muted-foreground hover:text-foreground',
-                )
-              }
+              data-active={t2 === 'config' && configOpen ? 'true' : undefined}
+              className={({ isActive }) => itemClass(t2 === 'config' ? configOpen : isActive)}
             >
               {label}
             </NavLink>
           ))}
         </nav>
-        <span className="flex-1" />
+        <span className="hidden flex-1 lg:block" />
         <LanguageSwitcher />
         {me.user && !me.anonymous && (
           <NavLink
             to={{ pathname: '/profile', search: location.search }}
-            className="flex items-center gap-2 text-sm font-medium text-foreground transition-colors hover:text-foreground/80"
+            className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground transition-colors hover:text-foreground/80"
             title={t('navigation.profile')}
           >
-            <span>{me.user.name}</span>
+            <span className="max-w-[6rem] truncate sm:max-w-none">{me.user.name}</span>
             {me.user.is_super_user && <Badge variant="warn">admin</Badge>}
           </NavLink>
         )}
       </div>
       {configOpen && (
-        <nav className="flex gap-1 border-t border-border bg-muted/40 px-5 py-1.5">
+        <nav
+          ref={subNavRef}
+          className="no-scrollbar flex gap-1 overflow-x-auto border-t border-border bg-muted/40 px-3 py-1.5 sm:px-5"
+        >
           {CONFIG_MENU.map(({ tab: t2, label, to }) => (
             <NavLink
               key={t2}
               to={{ pathname: to, search: location.search }}
-              className={navItemClass}
+              className={({ isActive }) => itemClass(isActive)}
             >
               {label}
             </NavLink>
