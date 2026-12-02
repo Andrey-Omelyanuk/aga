@@ -346,12 +346,12 @@ describe('ChatPage', () => {
     expect(source).not.toMatch(/POLL_INTERVAL_MS/);
   });
 
-  it('у чата без воркстейшна (не сессии) ссылки на Changes нет', async () => {
+  it('на странице сессии ссылки на Changes нет: изменения открываются со станции', async () => {
     vi.mocked(loadChatDetail).mockResolvedValue({
       id: 43,
-      title: 'Общий чат',
+      title: 'Сессия',
       state: 'OPEN',
-      workstation_id: null,
+      project_id: 5,
       participants: [],
       messages: [],
       threads: [],

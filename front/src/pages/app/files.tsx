@@ -1,4 +1,6 @@
+import { useEffect } from 'react';
 import { observer } from 'mobx-react-lite';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Select } from '@/components/ui/select';
 import { Page } from '@/components/core/Page';
@@ -11,6 +13,12 @@ import { useQuery } from '@/utils/mobx';
 const FilesPage = observer(() => {
   const { t } = useTranslation();
   const [workstations] = useQuery(Workstation, { autoupdate: true });
+  // Ссылка «Файлы» из списка станций: `?ws=<id>` открывает её станцию.
+  const [params] = useSearchParams();
+  const fromList = params.get('ws');
+  useEffect(() => {
+    if (fromList) fileBrowser.selectWorkstation(Number(fromList));
+  }, [fromList]);
 
   return (
     <Page queries={[workstations]}>
@@ -28,7 +36,7 @@ const FilesPage = observer(() => {
                 .filter((ws) => ws.isReady)
                 .map((ws) => (
                   <option key={ws.id} value={String(ws.id)}>
-                    {ws.name} ({ws.state})
+                    {ws.handle} «{ws.name}» ({ws.state})
                   </option>
                 ))}
             </Select>

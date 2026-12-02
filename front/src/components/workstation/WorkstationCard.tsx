@@ -1,56 +1,75 @@
 import { observer } from 'mobx-react-lite';
 import { AxiosError } from 'axios';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
 import { Workstation } from '@/models/workstation';
+import me from '@/services/me';
 import { toaster } from '@/utils/toaster';
 
 export interface WorkstationCardProps {
   ws: Workstation;
-  projectName: (id: number) => string;
   onChanged: () => void;
 }
 
-function messageFor(t: (key: string, options?: any) => string, e: unknown, action: string): string {
-  const status = e instanceof AxiosError ? e.response?.status : undefined;
-  // 409 может прийти от release: на станции открыта сессия (штатно отпускаем
-  // только свободные станции).
-  if (status === 409) return t('workstations.sessionOpen');
-  if (status === 403) return t('workstations.insufficientPermissions');
-  return t('workstations.failedToAction', { action });
-}
-
 export const WorkstationCard = observer((props: WorkstationCardProps) => {
-  const { ws, projectName, onChanged } = props;
+  const { ws, onChanged } = props;
   const { t } = useTranslation();
 
-  const onRelease = async () => {
+  // Освобождение — процедура админа: агент застрял и не отпускает станцию.
+  // Как и отпускание держателем, снимает держателя и гостей; файлы и
+  // описание остаются.
+  const onFree = async () => {
     try {
       await ws.action('release', {});
     } catch (e) {
-      toaster.show({ message: messageFor(t, e, 'release'), intent: 'danger' });
+      const status = e instanceof AxiosError ? e.response?.status : undefined;
+      toaster.show({
+        message:
+          status === 403 ? t('workstations.insufficientPermissions') : t('workstations.failedToFree'),
+        intent: 'danger',
+      });
     }
     onChanged();
   };
 
   return (
-    <Card key={ws.id}>
+    <Card key={ws.id} data-testid={`station-${ws.id}`}>
       <CardTitle>
-        {ws.name} <Badge variant={ws.isReady ? 'ok' : 'warn'}>{ws.state}</Badge>
+        {ws.handle} «{ws.name}» <Badge variant={ws.isReady ? 'ok' : 'warn'}>{ws.state}</Badge>
       </CardTitle>
-      <CardMeta>{ws.isFree ? t('workstations.free') : projectName(ws.project_id)}</CardMeta>
-      {/* Свободная станция: «Отпустить» — штатная очистка/fsck пустой станции.
-          Занятая сессией станция показывается только с именем проекта:
-          release на ней вернёт 409, других действий API не предоставляет. */}
-      {ws.isFree && (
-        <div className="mt-2 flex gap-2">
-          <Button variant="outline" size="sm" onClick={onRelease}>
-            {t('workstations.release')}
-          </Button>
-        </div>
+      <CardMeta>
+        {ws.isFree ? t('workstations.free') : `${t('workstations.holder')} @${ws.holder_name}`}
+      </CardMeta>
+      {ws.guests.length > 0 && (
+        <ul className="mt-1 text-xs text-slate-500">
+          {ws.guests.map((g) => (
+            <li key={g.user_id}>
+              {t('workstations.guest')} @{g.name} — <code>{g.folder}</code>
+            </li>
+          ))}
+        </ul>
       )}
+      <p className="mt-1.5 whitespace-pre-wrap text-sm text-slate-700">
+        {ws.description || (
+          <span className="text-slate-400">{t('workstations.noDescription')}</span>
+        )}
+      </p>
+      <div className="mt-2 flex items-center gap-3 text-xs">
+        <Link to={`/files?ws=${ws.id}`} className="text-blue-600 hover:underline">
+          {t('workstations.files')}
+        </Link>
+        <Link to={`/workstations/${ws.id}/changes`} className="text-blue-600 hover:underline">
+          {t('workstations.changes')}
+        </Link>
+        {me.is_admin && !ws.isFree && (
+          <Button variant="outline" size="sm" onClick={onFree}>
+            {t('workstations.free_action')}
+          </Button>
+        )}
+      </div>
     </Card>
   );
 });

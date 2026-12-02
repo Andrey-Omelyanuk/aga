@@ -64,25 +64,21 @@
     "selectAgent": "Select an agent…",
     "newSession": "+ New session",
     "selectSession": "Select a session",
-    "changes": "Changes",
     "selectOrNewSession": "Select a session or open a new one",
     "messagePlaceholder": "Enter a message...",
     "sendFailed": "Message was not sent — the text is kept in the input"
   },
   "sessions": {
     "selectProject": "Select a project",
-    "selectWorkstation": "Select a ready workstation",
-    "sessionAlreadyOpen": "A session is already open on this workstation",
     "failedToOpen": "Failed to open session",
-    "selectWorkstationPlaceholder": "Select a workstation...",
     "sessionName": "Session name",
     "openSession": "Open session",
-    "noFreeWorkstations": "No ready free workstations available",
     "noSessions": "No sessions yet",
     "createdBy": " · created by #",
     "openInChat": "Open in chat",
     "close": "Close",
-    "workstationNumber": "Workstation #"
+    "projectNumber": "Project #",
+    "noProject": "No project"
   },
   "files": {
     "selectWorkstation": "Select a workstation...",
@@ -136,16 +132,17 @@
     "actionDelete": "deleted"
   },
   "workstations": {
-    "empty": "No workstations",
-    "projectNumber": "Project #",
-    "allWorkstations": "All workstations",
-    "onCurrentProject": "On current project",
-    "otherProjects": "Other projects",
-    "sessionOpen": "A session is open on this workstation",
+    "empty": "No stations",
+    "allWorkstations": "Stations",
     "insufficientPermissions": "Insufficient permissions",
-    "failedToAction": "Failed to {{action}} workstation",
+    "failedToFree": "Failed to free the station",
     "free": "Free",
-    "release": "Release"
+    "holder": "Holder",
+    "guest": "Guest",
+    "noDescription": "No description",
+    "files": "Files",
+    "changes": "Changes",
+    "free_action": "Free"
   },
   "config": {
     "sshKeyTitle": "aga SSH key",

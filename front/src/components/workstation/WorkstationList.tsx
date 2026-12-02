@@ -7,13 +7,12 @@ import { WorkstationCard } from './WorkstationCard';
 export interface WorkstationListProps {
   title: string;
   workstations: Workstation[];
-  projectName: (id: number) => string;
   onChanged: () => void;
 }
 
 export const WorkstationList = observer((props: WorkstationListProps) => {
   const { t } = useTranslation();
-  const { title, workstations, projectName, onChanged } = props;
+  const { title, workstations, onChanged } = props;
 
   return (
     <div>
@@ -22,12 +21,7 @@ export const WorkstationList = observer((props: WorkstationListProps) => {
       </h3>
       {workstations.length === 0 && <EmptyState>{t('workstations.empty')}</EmptyState>}
       {workstations.map((ws) => (
-        <WorkstationCard
-          key={ws.id}
-          ws={ws}
-          projectName={projectName}
-          onChanged={onChanged}
-        />
+        <WorkstationCard key={ws.id} ws={ws} onChanged={onChanged} />
       ))}
     </div>
   );

@@ -1,6 +1,6 @@
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
@@ -263,14 +263,6 @@ const ChatPage = observer(() => {
           <div className="font-semibold text-slate-800">
             {currentChat ? currentChat.title || `${t('chat.sessionNumber')}${currentChat.id}` : t('chat.selectSession')}
           </div>
-          {currentChat && currentChat.workstation_id ? (
-            <Link
-              to={`/workstations/${currentChat.workstation_id}/changes`}
-              className="text-xs text-blue-600 hover:underline"
-            >
-              {t('chat.changes')}
-            </Link>
-          ) : null}
         </div>
         <div className="flex-1 overflow-y-auto p-5">
           {!currentChat ? (

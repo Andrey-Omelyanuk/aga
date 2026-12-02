@@ -71,7 +71,9 @@ export class Chat extends Model {
   @id(NUMBER()) id!: number;
   @field(STRING()) title!: string;
   @field(STRING()) state!: string;
-  @field(NUMBER()) workstation_id!: number | null;
+  /** Проект сессии; у общих чатов — 0. Станции у сессии нет — станции под
+   *  работу занимают агенты. */
+  @field(NUMBER()) project_id: number = 0;
   @field(NUMBER()) created_by_id!: number;
   @field() participants: ChatParticipant[] = [];
   @field() messages: ChatMessage[] = [];
@@ -105,6 +107,12 @@ export async function loadChatDetail(id: number): Promise<Chat> {
   };
   return Chat.getModelDescriptor().updateCachedObject(flat) as Chat;
 }
+/** Открыть сессию проекта: станцию сессия не выбирает — её займёт агент. */
+export async function openSession(projectId: number, title?: string): Promise<Chat> {
+  const data = (await http.post('/sessions', { project_id: projectId, title })).data;
+  return Chat.getModelDescriptor().updateCachedObject(data) as Chat;
+}
+
 /** Операции с сообщениями, которых нет в CRUD модели `Chat`: компоненты ходят
  *  сюда, а не в `http` напрямую. */
 export const messageApi = {

@@ -35,16 +35,17 @@
     "allProjects": "— все проекты —"
   },
   "workstations": {
-    "empty": "Воркстейшнов нет",
-    "projectNumber": "Проект #",
-    "allWorkstations": "Все воркстейшны",
-    "onCurrentProject": "На текущем проекте",
-    "otherProjects": "Другие проекты",
-    "sessionOpen": "На этом воркстейшне открыта сессия",
+    "empty": "Станций нет",
+    "allWorkstations": "Станции",
     "insufficientPermissions": "Недостаточно прав",
-    "failedToAction": "Не удалось {{action}} воркстейшн",
-    "free": "Свободен",
-    "release": "Отпустить"
+    "failedToFree": "Не удалось освободить станцию",
+    "free": "Свободна",
+    "holder": "Держатель",
+    "guest": "Гость",
+    "noDescription": "Описания нет",
+    "files": "Файлы",
+    "changes": "Изменения",
+    "free_action": "Освободить"
   },
   "projects": {
     "empty": "Проектов пока нет",
@@ -76,25 +77,21 @@
     "selectAgent": "Выберите агента…",
     "newSession": "+ Новая сессия",
     "selectSession": "Выберите сессию",
-    "changes": "Изменения",
     "selectOrNewSession": "Выберите сессию или откройте новую",
     "messagePlaceholder": "Введите сообщение...",
     "sendFailed": "Сообщение не отправлено — текст остался в поле ввода"
   },
   "sessions": {
     "selectProject": "Выберите проект",
-    "selectWorkstation": "Выберите готовый воркстейшн",
-    "sessionAlreadyOpen": "На этом воркстейшне уже открыта сессия",
     "failedToOpen": "Не удалось открыть сессию",
-    "selectWorkstationPlaceholder": "Выберите воркстейшн...",
     "sessionName": "Название сессии",
     "openSession": "Открыть сессию",
-    "noFreeWorkstations": "Нет готовых свободных воркстейшнов",
     "noSessions": "Сессий пока нет",
     "createdBy": " · создана #",
     "openInChat": "Открыть в чате",
     "close": "Закрыть",
-    "workstationNumber": "Воркстейшн #"
+    "projectNumber": "Проект #",
+    "noProject": "Без проекта"
   },
   "files": {
     "selectWorkstation": "Выберите воркстейшн...",
