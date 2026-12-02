@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { PROJECT_GIT_URL, api } from './lib/stand';
-import { agentReply, as, card, closestWith, messages, replyTo, send, wsSelect } from './lib/ui';
+import { agentReply, as, card, messages, replyTo, send } from './lib/ui';
 
 // Рабочий цикл агентов через веб-клиент: alice и bob — два браузера на одном
 // стенде. Шаги идут по очереди и продолжают друг друга: сессия из первого
-// шага — чат для остальных. Описание — e2e/README.md.
+// шага — чат для остальных. Станцию ws-1 сид отдаёт alice (bob — гость в
+// docs/), ws-2 свободна. Описание — e2e/README.md.
 test.describe.configure({ mode: 'serial' });
 
-const SEED_SESSION = 'Сессия: backend'; // сид: сессия alice на ws-1
 const WS = 'ws-1';
 const SESSION_TITLE = 'e2e: mobx-model-ui';
 const TEAM = `e2e-team-${Date.now()}`;
@@ -24,49 +24,36 @@ async function inSession(page: Page) {
   await page.goto(chatPath);
 }
 
-test('workstation: close the session, release the station, open a session with the project', async ({ browser }) => {
+/** Карточка станции на странице станций. */
+async function station(page: Page, ws = WS) {
+  await page.goto('/workstations');
+  return card(page, new RegExp(`^${ws}\\b`));
+}
+
+test('session: alice opens a session by the project — no station to choose', async ({ browser }) => {
   const alice = await as(browser, 'alice');
-  const bob = await as(browser, 'bob');
-
-  // Владелец закрывает сессию сида.
-  await alice.goto('/sessions');
-  const seedSession = card(alice, new RegExp(`^${SEED_SESSION}`));
-  await seedSession.getByRole('button', { name: 'Закрыть' }).click();
-  await expect(seedSession.getByRole('button', { name: 'Закрыть' })).toHaveCount(0);
-
-  // Станция свободна — админ её отпускает.
-  await bob.goto('/workstations');
-  const station = card(bob, new RegExp(`^${WS}\\b`));
-  await expect(station).toContainText('Свободен');
-  await station.getByRole('button', { name: 'Отпустить' }).click();
-  await expect(bob.getByText(/Не удалось|Недостаточно прав|открыта сессия/)).toHaveCount(0);
-
-  // Новая сессия: проект в шапке, станция, название → переход в чат сессии.
   await alice.goto('/sessions');
   await alice.locator('header select').selectOption({ label: PROJECT_GIT_URL });
-  await wsSelect(alice).selectOption({ label: `${WS} (ready)` });
+  // Станцию сессия не выбирает: на странице только название сессии.
+  await expect(alice.locator('select').filter({ hasText: 'ws-' })).toHaveCount(0);
   await alice.getByPlaceholder('Название сессии').fill(SESSION_TITLE);
   await alice.getByRole('button', { name: 'Открыть сессию' }).click();
   await expect(alice).toHaveURL(/\/chat\/\d+/);
   chatPath = new URL(alice.url()).pathname;
-
-  // Занятая станция больше не предлагается для новой сессии.
-  await alice.goto('/sessions');
-  await expect(wsSelect(alice).locator('option', { hasText: WS })).toHaveCount(0);
 });
 
-test('files: the cloned project is browsable, README.md opens', async ({ browser }) => {
-  test.skip(!chatPath, 'нет сессии из первого шага');
+test('stations: one list with holder, guest and description; files open from the station', async ({ browser }) => {
   const alice = await as(browser, 'alice');
-  await alice.goto('/files');
-  const readme = alice.getByRole('button', { name: 'README.md' });
-  await expect(async () => {
-    await wsSelect(alice).selectOption({ label: `${WS} (ready)` });
-    await expect(readme).toBeVisible({ timeout: 5_000 });
-  }).toPass({ timeout: 120_000 });
+  const ws1 = await station(alice);
+  await expect(alice.getByRole('heading', { level: 3 })).toHaveCount(1);
+  await expect(ws1).toContainText('Держатель @alice');
+  await expect(ws1).toContainText('Гость @bob — /work/project/docs');
+  await expect(ws1).toContainText('backend');
+  await expect(card(alice, /^ws-2\b/)).toContainText('Свободна');
 
-  await readme.click();
-  await expect(alice.getByText(/mobx-model-ui/i).last()).toBeVisible();
+  await ws1.getByRole('link', { name: 'Файлы' }).click();
+  await expect(alice).toHaveURL(/\/files\?ws=\d+/);
+  await expect(alice.locator('select').first()).toHaveValue(/\d+/);
 });
 
 test('agent (ollama): bob asks @alice, the agent answers as alice live in the chat', async ({ browser }) => {
@@ -105,8 +92,8 @@ test('team: bob adds a mock LLM and builds a two-agent set in the editor', async
   await bob.getByRole('button', { name: 'Создать подключение' }).click();
   await expect(bob.getByText('Не удалось')).toHaveCount(0);
 
-  // Набор — в редакторе: корневой агент alice (весь проект) и дочерний агент
-  // bob с папкой docs (его территория — только docs/).
+  // Набор — в редакторе: корневой агент (слушает alice, держит станцию) и
+  // дочерний агент docs (слушает bob, гость станции).
   await bob.goto('/config/agent-sets');
   await bob.getByPlaceholder('Имя нового набора').fill(TEAM);
   await bob.getByRole('button', { name: 'Создать набор' }).click();
@@ -149,23 +136,57 @@ test('team: bob adds a mock LLM and builds a two-agent set in the editor', async
   await api('bob', 'POST', `/projects/${project.id}/agent-set`, { agent_set_id: set.id });
 });
 
-test('work: the agent runs a command in the station — the file shows in Files and Changes', async ({ browser }) => {
+test('station: alice’s agent releases ws-1, takes it again, sets up the project and describes it', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+
+  // Отпустить: станция свободна, гостей нет, описание сида на месте.
+  await send(bob, `@alice отпусти станцию ${WS}`);
+  await expect(agentReply(bob, /Готово \(e2e mock\).*отпущена/)).toBeVisible({ timeout: 2 * 60_000 });
+  let ws1 = await station(bob);
+  await expect(ws1).toContainText('Свободна');
+  await expect(ws1).not.toContainText('Гость');
+  await expect(ws1).toContainText('backend');
+
+  // Занять снова и поставить проект (git-клон по SSH от root станции).
+  await inSession(bob);
+  await send(bob, `@alice займи станцию ${WS}`);
+  await expect(agentReply(bob, `Станция ${WS} твоя`)).toBeVisible({ timeout: 2 * 60_000 });
+  await send(bob, `@alice поставь проект на ${WS}`);
+  await expect(agentReply(bob, /Готово \(e2e mock\).*README/).last()).toBeVisible({ timeout: 3 * 60_000 });
+  await send(bob, `@alice опиши станцию ${WS}`);
+  await expect(agentReply(bob, `Описание станции ${WS} записано`)).toBeVisible({ timeout: 2 * 60_000 });
+
+  ws1 = await station(bob);
+  await expect(ws1).toContainText('Держатель @alice');
+  await expect(ws1).toContainText('mobx-model-ui в /work/project (e2e)');
+
+  // «Файлы» со станции: склонированный проект, README.md открывается.
+  await ws1.getByRole('link', { name: 'Файлы' }).click();
+  await bob.getByRole('button', { name: 'README.md' }).click();
+  await expect(bob.getByText(/mobx-model-ui/i).last()).toBeVisible();
+});
+
+test('work: the agent runs a command on its station — the file shows in Files and Changes', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
   await send(bob, '@alice создай файл');
 
-  // Шаг агента — команда в чате, вывод — в «▸ скрытое»; затем финальный ответ.
-  await expect(agentReply(bob, 'echo e2e-content > e2e-created.txt')).toBeVisible({ timeout: 2 * 60_000 });
+  // Шаг агента — команда на станции в чате, вывод — в «▸ скрытое»; затем финальный ответ.
+  await expect(agentReply(bob, `${WS}$ echo e2e-content > project/e2e-created.txt`)).toBeVisible({
+    timeout: 2 * 60_000,
+  });
   await expect(agentReply(bob, /Готово \(e2e mock\)/).last()).toBeVisible({ timeout: 2 * 60_000 });
 
-  // «Изменения» сессии: новый файл против основной ветки.
-  await bob.getByRole('link', { name: 'Изменения' }).click();
+  // «Изменения» станции: новый файл против основной ветки.
+  let ws1 = await station(bob);
+  await ws1.getByRole('link', { name: 'Изменения' }).click();
   await expect(bob.getByText('e2e-created.txt').first()).toBeVisible();
   await expect(bob.getByText('e2e-content').first()).toBeVisible();
 
   // «Файлы»: файл в дереве станции, содержимое открывается.
-  await bob.goto('/files');
-  await wsSelect(bob).selectOption({ label: `${WS} (ready)` });
+  ws1 = await station(bob);
+  await ws1.getByRole('link', { name: 'Файлы' }).click();
   await bob.getByRole('button', { name: 'e2e-created.txt' }).click();
   await expect(bob.getByText('e2e-content').last()).toBeVisible();
 });
@@ -177,19 +198,22 @@ test('work: a command outside the tool list is refused, the agent sees why', asy
   await expect(agentReply(bob, 'Команда отклонена: `curl`').last()).toBeVisible({ timeout: 2 * 60_000 });
 });
 
-test('sandbox: the docs agent cannot write outside its folder', async ({ browser }) => {
-  const alice = await as(browser, 'alice');
-  await inSession(alice);
-  await send(alice, '@bob запиши вне папки');
+test('guest: alice’s agent lets bob into docs/ — bob’s agent cannot write outside it', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+  await send(bob, '@alice пусти bob');
 
-  // Запись вне territory падает в настоящем mount namespace станции.
-  await expect(agentReply(alice, /Готово \(e2e mock\).*Read-only file system/, 'bob')).toBeVisible({
+  // Приглашение — сообщение агента alice с упоминанием bob: оно будит агента
+  // bob, тот пишет в ../outside.txt — запись падает в mount namespace станции.
+  await expect(agentReply(bob, `@bob пускаю тебя на станцию ${WS}`)).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /Готово \(e2e mock\).*Read-only file system/, 'bob')).toBeVisible({
     timeout: 2 * 60_000,
   });
-  await alice.goto('/files');
-  await wsSelect(alice).selectOption({ label: `${WS} (ready)` });
-  await expect(alice.getByRole('button', { name: 'README.md' })).toBeVisible();
-  await expect(alice.getByRole('button', { name: 'outside.txt' })).toHaveCount(0);
+  const ws1 = await station(bob);
+  await expect(ws1).toContainText('Гость @bob — /work/project/docs');
+  await ws1.getByRole('link', { name: 'Файлы' }).click();
+  await expect(bob.getByRole('button', { name: 'README.md' })).toBeVisible();
+  await expect(bob.getByRole('button', { name: 'outside.txt' })).toHaveCount(0);
 });
 
 test('agents talk through the chat: alice’s agent asks @bob, bob’s agent answers', async ({ browser }) => {
@@ -236,4 +260,19 @@ test('thread: in a thread started by alice the agent answers every message', asy
   await bob.getByPlaceholder('Сообщение в нить…').fill('а что с тестами?');
   await bob.getByPlaceholder('Сообщение в нить…').press('Enter');
   await expect(agentReply(bob, /Готово \(e2e mock\).*а что с тестами/)).toBeVisible({ timeout: 2 * 60_000 });
+});
+
+test('hand over: alice’s agent hands ws-1 to bob — the list shows bob as holder', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+  await send(bob, '@alice передай станцию bob');
+
+  // Передача — сообщение агента alice с упоминанием нового держателя.
+  await expect(agentReply(bob, `@bob передаю тебе станцию ${WS}. продолжи e2e`)).toBeVisible({
+    timeout: 2 * 60_000,
+  });
+  const ws1 = await station(bob);
+  await expect(ws1).toContainText('Держатель @bob');
+  // Гость стал держателем — гостем он больше не числится.
+  await expect(ws1).not.toContainText('Гость @bob');
 });

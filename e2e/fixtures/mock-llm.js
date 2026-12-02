@@ -1,25 +1,28 @@
 // Детерминированная mock-LLM (OpenAI-compatible) для e2e. Ответ зависит только
 // от запроса: последнего сообщения и последнего сообщения пользователя.
+// Станция — `ws-<номер>` из сообщения (по умолчанию ws-1).
 //
 //   последнее — результат инструмента → финал «Готово (e2e mock): <вывод>»;
-//   «выкати прод»       → ask_human «Разрешить деплой на прод?»;
-//   «создай файл»       → shell: echo e2e-content > e2e-created.txt;
-//   «запусти curl»      → shell: curl … (нет в списке инструментов — отказ);
-//   «запиши вне папки»  → shell: echo … > ../outside.txt (вне территории);
-//   «спроси bob»        → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
-//   иначе               → финал «Готово (e2e mock): <текст без @>».
+//   «выкати прод»          → ask_human «Разрешить деплой на прод?»;
+//   «отпусти станцию»      → release_station;
+//   «займи станцию»        → take_station;
+//   «опиши станцию»        → describe_station «mobx-model-ui в /work/project (e2e)»;
+//   «поставь проект»       → shell на станции: клон проекта в /work/project;
+//   «пусти bob»            → invite_to_station: bob — гость в project/docs
+//                            с просьбой «запиши вне папки» (будит агента bob);
+//   «передай станцию bob»  → hand_over_station bob (будит агента bob);
+//   «создай файл»          → shell: echo e2e-content > project/e2e-created.txt;
+//   «запусти curl»         → shell: curl … (нет в списке инструментов — отказ);
+//   «запиши вне папки»     → shell: echo … > ../outside.txt (вне папки гостя);
+//   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
+//   иначе                  → финал «Готово (e2e mock): <текст без @>».
 //
 // В эхо «@» убирается: ответ агента не должен упоминать людей и будить их
 // агентов по кругу. Запускается контейнером node:22 (см. e2e/run.sh).
 const http = require('http');
 
 const QUESTION = 'Разрешить деплой на прод?';
-
-const SHELL = {
-  'создай файл': 'echo e2e-content > e2e-created.txt',
-  'запусти curl': 'curl -s http://example.com',
-  'запиши вне папки': 'echo e2e > ../outside.txt',
-};
+const PROJECT = 'git@github.com:Andrey-Omelyanuk/mobx-model-ui.git';
 
 const text = (m) => (typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? ''));
 const final = (content) => ({ role: 'assistant', content });
@@ -28,17 +31,34 @@ const call = (name, args) => ({
   content: null,
   tool_calls: [{ id: `c${Date.now()}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
 });
+const shell = (station, command) => call('shell', { station, command });
+
+// Порядок важен: проверяется первая совпавшая фраза.
+const TOOLS = [
+  ['выкати прод', () => call('ask_human', { question: QUESTION })],
+  ['отпусти станцию', (st) => call('release_station', { station: st })],
+  ['займи станцию', (st) => call('take_station', { station: st })],
+  ['опиши станцию', (st) => call('describe_station', { station: st, description: 'mobx-model-ui в /work/project (e2e)' })],
+  ['поставь проект', (st) => shell(st, `find project -mindepth 1 -delete && git clone -q ${PROJECT} project && ls project`)],
+  ['пусти bob', (st) => call('invite_to_station', { station: st, guest: 'bob', folder: 'project/docs', message: 'запиши вне папки' })],
+  ['передай станцию bob', (st) => call('hand_over_station', { station: st, to: 'bob', message: 'продолжи e2e' })],
+  ['создай файл', (st) => shell(st, 'echo e2e-content > project/e2e-created.txt')],
+  ['запусти curl', (st) => shell(st, 'curl -s http://example.com')],
+  ['запиши вне папки', (st) => shell(st, 'echo e2e > ../outside.txt')],
+];
 
 function answer(body) {
   const messages = body.messages || [];
   const last = messages[messages.length - 1];
-  if (last && last.role === 'tool') return final(`Готово (e2e mock): ${text(last).trim()}`);
+  if (last && last.role === 'tool') {
+    return final(`Готово (e2e mock): ${text(last).trim().replaceAll('@', '')}`);
+  }
 
   const users = messages.filter((m) => m.role === 'user');
   const said = text(users[users.length - 1]);
-  if (said.includes('выкати прод')) return call('ask_human', { question: QUESTION });
-  for (const [trigger, command] of Object.entries(SHELL)) {
-    if (said.includes(trigger)) return call('shell', { command });
+  const station = (said.match(/ws-\d+/) || ['ws-1'])[0];
+  for (const [trigger, action] of TOOLS) {
+    if (said.includes(trigger)) return action(station);
   }
   if (said.includes('спроси bob')) return final('@bob проверь, пожалуйста (e2e)');
   return final(`Готово (e2e mock): ${said.replaceAll('@', '').slice(-200)}`);

@@ -27,7 +27,8 @@ test(`real LLM (${MODEL}): the agent creates a file in the station`, async ({ br
       {
         name: 'worker',
         description:
-          'Ты агент в git-проекте. Выполняй просьбы командами через инструмент shell. ' +
+          'Ты агент в git-проекте. Сначала займи станцию инструментом take_station, ' +
+          'потом выполняй просьбы командами через инструмент shell на этой станции. ' +
           'Файл создавай командой echo с перенаправлением. Отвечай кратко.',
         tools: ['ls', 'cat'],
         max_iterations: 6,
@@ -43,11 +44,12 @@ test(`real LLM (${MODEL}): the agent creates a file in the station`, async ({ br
 
   const bob = await as(browser, 'bob');
   await openSessionChat(bob);
-  await send(bob, `@alice создай в корне проекта файл ${FILE} со строкой привет`);
+  // ws-1 после 40-agent-cycle у bob — агент берёт свободную ws-2.
+  await send(bob, `@alice займи станцию ws-2 и создай на ней файл /work/project/${FILE} со строкой привет`);
 
   // Агент выполнил команду (шаг в чате) и ответил; файл появился в станции.
   await expect(agentReply(bob, FILE).first()).toBeVisible({ timeout: 25 * 60_000 });
-  const ws = (await api<any[]>('bob', 'GET', '/workstations')).find((w) => w.name === 'ws-1');
+  const ws = (await api<any[]>('bob', 'GET', '/workstations')).find((w) => w.name === 'ws-2');
   await expect
     .poll(async () => (await api('bob', 'GET', `/workstations/${ws.id}/tree`)).entries.map((e: any) => e.name), {
       timeout: 5 * 60_000,

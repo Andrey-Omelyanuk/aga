@@ -4,12 +4,16 @@ import { as, card, loginViaKeycloak, profileLink } from './lib/ui';
 // Доступ и сессия входа в браузере: роль из Keycloak ограничивает действия,
 // просроченный токен обновляется молча, выход возвращает на экран входа.
 
-test('participant (alice) cannot release a workstation — the UI says so', async ({ browser }) => {
+test('participant (alice) cannot free a station — only the admin (bob) gets the button', async ({ browser }) => {
+  // Сид: ws-1 занята агентом alice. Освобождает занятую станцию только админ.
   const alice = await as(browser, 'alice');
   await alice.goto('/workstations');
-  const station = card(alice, /^ws-2\b/); // сид: ws-2 свободна
-  await station.getByRole('button', { name: 'Отпустить' }).click();
-  await expect(alice.getByText('Недостаточно прав')).toBeVisible();
+  await expect(card(alice, /^ws-1\b/)).toContainText('Держатель @alice');
+  await expect(card(alice, /^ws-1\b/).getByRole('button', { name: 'Освободить' })).toHaveCount(0);
+
+  const bob = await as(browser, 'bob');
+  await bob.goto('/workstations');
+  await expect(card(bob, /^ws-1\b/).getByRole('button', { name: 'Освободить' })).toBeVisible();
 });
 
 test('expired access token is refreshed silently — no login screen', async ({ browser }) => {

@@ -16,26 +16,33 @@ erDiagram
     TASKS ||--o{ TRACE_ENTRIES : "шаги"
     TASKS ||--o{ HUMAN_REQUESTS : "human-in-the-loop"
     PROJECTS ||--o{ SESSION : "сессия проекта"
-    WORKSTATIONS ||--o{ SESSION : "текущая сессия (current_session_id)"
     CHAT ||--o| SESSION : "сессия — 1:1 с корневым чатом (chat_id)"
+    CHAT_USERS ||--o{ WORKSTATIONS : "держатель (holder_id)"
+    WORKSTATIONS ||--o{ WORKSTATION_GUESTS : "гости"
+    CHAT_USERS ||--o{ WORKSTATION_GUESTS : "гость (user_id)"
 
     WORKSTATIONS {
         integer id PK
-        integer current_session_id FK "активная сессия, nullable"
         text name
         text state "creating|ready|down"
         text secret
+        text description "что стоит и для чего годится (пишет держатель)"
+        integer holder_id FK "держатель, nullable — свободна"
         datetime created_at
+    }
+
+    WORKSTATION_GUESTS {
+        integer workstation_id PK, FK
+        integer user_id PK, FK
+        text folder "папка гостя внутри /work"
     }
 
     SESSION {
         integer id PK
         integer chat_id FK "корневой чат, 1:1"
         integer project_id FK
-        integer workstation_id FK
         integer owner_id FK
         integer result_id "сообщение-итог"
-        integer continues_session_id "продолжение после сбоя"
         datetime created_at
         datetime closed_at
     }
@@ -92,16 +99,17 @@ erDiagram
 
 ### Замечания
 
-- **Session** — связующая сущность между проектом, чатом и воркстейшном:
-  `project_id` связывает сессию с проектом напрямую, `chat_id` — 1:1 с корневым
-  чатом (сессией), `workstation_id` — со станцией. Станция обслуживает сессии и
-  собственного проекта не хранит: `workstations.project_id` удалён, ссылка —
-  `current_session_id` на активную сессию (NULL, когда станция свободна).
-- Проект в JSON API (`workstations.project_id`, `chats.project_id`,
-  `chats.workstation_id`) — производные read-модельные поля из `sessions`
-  (LEFT JOIN), в схемах таблиц их нет.
-- Сессионные поля (`result_id`, `continues_session_id`) переехали из `chats` в
-  `sessions`. `chats.state` остаётся в `chats` — он нужен и нитям.
+- **Session** — чат проекта: `project_id` связывает сессию с проектом,
+  `chat_id` — 1:1 с корневым чатом. Станции у сессии нет — станции занимают
+  агенты.
+- **Workstations** — станции: поднимает человек, занимает агент. `holder_id`
+  — держатель (пользователь, которого обслуживает агент; NULL — свободна),
+  `description` пишет держатель. `WORKSTATION_GUESTS` — гости держателя, у
+  каждого своя папка (папки гостей не пересекаются).
+- Проект в JSON API (`chats.project_id`) — производное read-модельное поле из
+  `sessions` (LEFT JOIN), в схеме `chats` его нет.
+- Сессионные поля (`result_id`) живут в `sessions`, а не в `chats`.
+  `chats.state` остаётся в `chats` — он нужен и нитям.
 - К проекту прикрепляется один набор агентов (`PROJECT_AGENT_SET`); один набор
   можно прикрепить к нескольким проектам. Детали набора — в диаграмме AgentSet.
 - Задача (`tasks`) порождает шаги трассировки (`trace_entries`) и
@@ -110,7 +118,7 @@ erDiagram
 ## Chat (внешняя сущность)
 
 Модель чата (`main/src/chat/`): учётки, чаты (сессии/нити), участники,
-сообщения и артефакты. Корневой чат воркстейшна — сессия.
+сообщения и артефакты. Корневой чат проекта — сессия.
 
 ```mermaid
 erDiagram
@@ -136,10 +144,8 @@ erDiagram
         integer id PK
         integer chat_id FK "корневой чат, 1:1"
         integer project_id FK
-        integer workstation_id FK
         integer owner_id FK
         integer result_id "сообщение-итог"
-        integer continues_session_id "продолжение после сбоя"
         datetime created_at
         datetime closed_at
     }

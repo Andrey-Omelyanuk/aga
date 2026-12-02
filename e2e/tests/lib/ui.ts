@@ -34,10 +34,6 @@ export function closestWith(anchor: Locator, button: string): Locator {
   return anchor.locator(`xpath=ancestor::*[.//button[normalize-space()="${button}"]][1]`);
 }
 
-export function wsSelect(page: Page): Locator {
-  return page.locator('select').filter({ has: page.locator('option', { hasText: 'Выберите воркстейшн...' }) });
-}
-
 /** Строки сообщений (data-testid="message"); фильтр по тексту. */
 export function messages(page: Page, text?: string | RegExp): Locator {
   const rows = page.getByTestId('message');
