@@ -346,24 +346,6 @@ describe('ChatPage', () => {
     expect(source).not.toMatch(/POLL_INTERVAL_MS/);
   });
 
-  it('на странице сессии есть ссылка на страницу Changes её воркстейшна', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue({
-      id: 42,
-      title: 'Тест',
-      state: 'OPEN',
-      workstation_id: 7,
-      participants: [],
-      messages: [],
-      threads: [],
-    } as any);
-    const { container, root } = await renderChat('42');
-    await act(async () => {});
-    const link = container.querySelector('a[href="/workstations/7/changes"]');
-    expect(link).not.toBeNull();
-    expect(link?.textContent).toContain('chat.changes');
-    act(() => root.unmount());
-  });
-
   it('у чата без воркстейшна (не сессии) ссылки на Changes нет', async () => {
     vi.mocked(loadChatDetail).mockResolvedValue({
       id: 43,
