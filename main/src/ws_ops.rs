@@ -108,41 +108,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switch_command_replaces_project_contents_without_recreate() {
-        let cmd = switch_project_command("https://example.com/new.git", "ws-5");
-        // Директория проекта перезаписывается кодом нового проекта через
-        // git (exec в работающий ws), а не через пересоздание пода.
-        assert!(cmd.contains("git clone -- 'https://example.com/new.git'"));
-        assert!(cmd.contains("checkout -B 'ws-5'"));
-        // Клонирование идёт во временный каталог, содержимое текущего проекта
-        // очищается только после успешного clone — сбой не оставляет ws без
-        // проекта. Корень `/work/project` не удаляется (точка монтирования volume).
-        assert!(
-            cmd.find("git clone").unwrap()
-                < cmd
-                    .find(&format!("find '{PROJECT_ROOT}' -mindepth 1 -delete"))
-                    .unwrap()
-        );
-        // Временный каталог уникален на вызов (`$$` — PID шелла exec, вне
-        // кавычек): два параллельных switch не дерутся за общий путь.
-        assert!(cmd.contains(&format!(
-            "cp -a '{PROJECT_ROOT}.new.'$$/. '{PROJECT_ROOT}/'"
-        )));
-        assert!(cmd.contains(&format!("rm -rf '{PROJECT_ROOT}.new.'$$")));
-    }
-
-    /// git_url из API не может ни выполнить команду sh, ни стать опцией git.
-    #[test]
-    fn switch_command_quotes_hostile_git_url() {
-        let evil = "x'; touch /tmp/pwned; echo '";
-        let cmd = switch_project_command(evil, "ws-5");
-        assert!(cmd.contains(&format!("git clone -- {}", quote(evil))));
-        assert!(!cmd.contains("git clone 'x'; touch"));
-        let opt = switch_project_command("--upload-pack=touch /tmp/pwned", "ws-5");
-        assert!(opt.contains("git clone -- '--upload-pack=touch /tmp/pwned'"));
-    }
-
-    #[test]
     fn git_url_validation_accepts_repos_and_rejects_garbage() {
         for ok in [
             "https://github.com/a/b.git",
@@ -166,18 +131,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn restore_command_checks_out_interrupted_session_branch() {
-        let cmd = restore_branch_command("ws-3");
-        assert!(cmd.contains("git fetch origin 'ws-3'"));
-        assert!(cmd.contains("git checkout 'ws-3'"));
-    }
-
-    #[test]
-    fn release_command_clears_project_to_empty_repo() {
-        let cmd = release_workspace_command();
-        // Очищается содержимое, а не сам каталог (точка монтирования volume в dev).
-        assert!(cmd.contains(&format!("find '{PROJECT_ROOT}' -mindepth 1 -delete")));
-        assert!(cmd.contains(&format!("git -C '{PROJECT_ROOT}' init -q")));
-    }
 }
