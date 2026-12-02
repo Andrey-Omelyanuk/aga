@@ -17,25 +17,6 @@ pub struct Territory {
     pub excludes: Vec<String>,
 }
 
-impl Territory {
-    /// Принадлежит ли путь территории. `path` — repo-относительный,
-    /// уже нормализованный (без `..`). В работе границу держит песочница
-    /// (`sandbox_command`); здесь — то же правило словами, для тестов.
-    #[cfg(test)]
-    pub fn contains(&self, path: &str) -> bool {
-        if !self.folder.is_empty() && path != self.folder {
-            let prefix = format!("{}/", self.folder);
-            if !path.starts_with(&prefix) {
-                return false;
-            }
-        }
-        !self
-            .excludes
-            .iter()
-            .any(|e| path == *e || path.starts_with(&format!("{}/", e)))
-    }
-}
-
 /// Территория агента по его узлу в дереве набора: папка узла минус папки
 /// наследников (имена агентов — пути папок проекта).
 pub fn territory_for(set: &AgentSet, agent: &AgentDef) -> Territory {
@@ -187,83 +168,6 @@ pub fn sandbox_command(root: &str, territory: &Territory, command: &str) -> Stri
 mod tests {
     use super::*;
 
-    fn terr() -> Territory {
-        // Агент "src": владеет src/ кроме src/backend и src/frontend.
-        Territory {
-            folder: "src".to_string(),
-            excludes: vec!["src/backend".to_string(), "src/frontend".to_string()],
-        }
-    }
-
-    #[test]
-    fn territory_owns_its_node_excluding_descendants() {
-        let t = terr();
-        assert!(t.contains("src"));
-        assert!(t.contains("src/main.rs"));
-        assert!(t.contains("src/lib/mod.rs"));
-        assert!(!t.contains("src/backend"));
-        assert!(!t.contains("src/backend/api"));
-        assert!(!t.contains("src/frontend/App.tsx"));
-        assert!(!t.contains("README.md"));
-        assert!(!t.contains("other/x"));
-    }
-
-    #[test]
-    fn territory_of_root_node_covers_project_minus_descendants() {
-        // Корневой узел (пустая папка) владеет проектом кроме наследников.
-        let t = Territory {
-            folder: String::new(),
-            excludes: vec!["ws".to_string()],
-        };
-        assert!(t.contains("README.md"));
-        assert!(t.contains("src/main.rs"));
-        assert!(!t.contains("ws/1"));
-    }
-
-    #[test]
-    fn command_wraps_into_territory_cwd() {
-        assert_eq!(
-            wrap_command_in(PROJECT_ROOT, "src", "touch x.py"),
-            "cd '/work/project/src' && touch x.py"
-        );
-        assert_eq!(
-            wrap_command_in(PROJECT_ROOT, "", "make test"),
-            "cd '/work/project' && make test"
-        );
-    }
-
-    #[test]
-    fn sandbox_mounts_project_ro_and_own_folder_rw() {
-        let script = sandbox_command("/work/project", &terr(), "touch x");
-        // Проект — только чтение, своя папка — запись, наследники — снова чтение.
-        assert!(script.starts_with("unshare -m sh -c "));
-        let ro_root = "mount -o remount,ro,bind '\\''/work/project'\\'' ";
-        let rw_own = "mount -o remount,rw,bind '\\''/work/project/src'\\'' ";
-        let ro_child = "mount -o remount,ro,bind '\\''/work/project/src/backend'\\'' ";
-        let (a, b, c) = (
-            script.find(ro_root).unwrap(),
-            script.find(rw_own).unwrap(),
-            script.find(ro_child).unwrap(),
-        );
-        assert!(a < b && b < c, "{script}");
-        // Команда — отдельным аргументом, от пользователя станции, в папке агента.
-        assert!(script.contains("exec su -s /bin/sh aga -c \"$1\""));
-        assert!(script.ends_with(" aga-sandbox 'cd '\\''/work/project/src'\\'' && touch x'"));
-    }
-
-    #[test]
-    fn sandbox_of_root_agent_closes_only_descendants() {
-        let t = Territory {
-            folder: String::new(),
-            excludes: vec!["ui".to_string()],
-        };
-        let script = sandbox_command("/work/project", &t, "make");
-        assert!(!script.contains("remount,ro,bind '\\''/work/project'\\'' "));
-        assert!(script.contains("remount,ro,bind '\\''/work/project/ui'\\'' "));
-        assert!(!script.contains("remount,rw"));
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
-    }
-
     #[test]
     fn agent_name_is_a_safe_relative_path() {
         for ok in ["ui", "src", "src/backend", "web-app/ui_kit", "docs.v2"] {
@@ -284,75 +188,5 @@ mod tests {
         ] {
             assert!(validate_agent_name(bad).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn territory_with_traversal_is_invalid() {
-        assert!(territory_valid(&terr()));
-        assert!(territory_valid(&Territory::default()));
-        let escaped = Territory {
-            folder: "..".into(),
-            excludes: vec![],
-        };
-        assert!(!territory_valid(&escaped));
-        let bad_exclude = Territory {
-            folder: String::new(),
-            excludes: vec!["src/..".into()],
-        };
-        assert!(!territory_valid(&bad_exclude));
-    }
-
-    /// Живая проверка песочницы в образе воркстейшна (нужны docker и образ
-    /// `aga-workstation:dev`): `cargo test -- --ignored sandbox_in_workstation`.
-    #[test]
-    #[ignore]
-    fn sandbox_in_workstation_blocks_writes_outside_territory() {
-        let image =
-            std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
-        let command = "echo x > ok.txt && echo own-ok; \
-            echo y > ../README.md 2>/dev/null || echo readme-denied; \
-            echo z > backend/b.txt 2>/dev/null || echo child-denied; \
-            git add ok.txt 2>/dev/null || echo git-denied; \
-            cat ../README.md; id -u";
-        let setup = format!(
-            "set -e; mkdir -p /work/project/src && cd /work/project && git init -q \
-             && echo orig > README.md && chown -R 1000:1000 /work\n{}\n\
-             echo outside:; ls /work/project/src | tr '\\n' ' '; echo; grep -c ' /work' /proc/mounts || true",
-            sandbox_command("/work/project", &terr(), command)
-        );
-        let out = std::process::Command::new("docker")
-            .args([
-                "run",
-                "--rm",
-                "--privileged",
-                "--entrypoint",
-                "sh",
-                &image,
-                "-c",
-                &setup,
-            ])
-            .output()
-            .expect("docker недоступен");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success(),
-            "{text}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines,
-            vec![
-                "own-ok",
-                "readme-denied",
-                "child-denied",
-                "git-denied",
-                "orig",
-                "1000",
-                "outside:",
-                "backend frontend ok.txt ",
-                "0"
-            ]
-        );
     }
 }

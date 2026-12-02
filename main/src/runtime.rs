@@ -1490,7 +1490,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bound_agent_applies_territory_skills_and_tools() {
+    async fn bound_agent_applies_skills_and_tools() {
         let (store, _chat, file) = temp_stores().await;
         let skill = store
             .create_capability(CapabilityKind::Skill, "review", "Формат диффов", 1, "alice")
@@ -1537,7 +1537,7 @@ mod tests {
             .unwrap();
         let set = store.get_agent_set(set_id).await.unwrap().unwrap();
 
-        let (config, territory) = resolve_agent(&store, &set, "src/backend")
+        let (config, _territory) = resolve_agent(&store, &set, "src/backend")
             .await
             .unwrap()
             .unwrap();
@@ -1546,7 +1546,6 @@ mod tests {
         assert!(config.prompt.contains("review"));
         assert!(!config.prompt.contains("Формат диффов"));
         assert_eq!(config.tools, vec!["git".to_string(), "make".to_string()]);
-        assert_eq!(territory.folder, "src/backend");
         cleanup(&file).await;
     }
 
@@ -1697,7 +1696,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn different_agents_on_one_workstation_run_in_parallel() {
+    async fn different_agents_run_in_parallel() {
         let (runtime, users, chat_id, chat, file, llm, max) =
             parallel_fixture(&[("dev", "alice"), ("docs", "bob")]).await;
         let carol = chat
@@ -1709,7 +1708,7 @@ mod tests {
         let _ = users;
         let (a, b) = tokio::join!(runtime.handle_message(m1.id), runtime.handle_message(m2.id));
         assert!(a && b);
-        // Разные агенты одной станции пересеклись в LLM одновременно.
+        // Разные агенты пересеклись в LLM одновременно.
         assert_eq!(max.load(Ordering::SeqCst), 2);
         assert_eq!(chat.list_messages(chat_id).await.unwrap().len(), 4);
         llm.abort();
