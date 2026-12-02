@@ -13,8 +13,8 @@ const ConfigMcpPage = observer(() => {
   return (
     <Page queries={[servers]}>
       <div className="max-w-4xl">
-        <h2 className="mb-1 text-lg font-semibold text-slate-800">{t('config.mcpServers')}</h2>
-        <p className="mb-4 text-sm text-slate-500">
+        <h2 className="mb-1 text-lg font-semibold text-foreground">{t('config.mcpServers')}</h2>
+        <p className="mb-4 text-sm text-muted-foreground">
           {t('config.mcpDescription')}
         </p>
         <McpList

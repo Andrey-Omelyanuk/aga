@@ -41,7 +41,7 @@ const CreateForm = observer(({ onCreated }: ProjectCreateProps) => {
         placeholder={t('projects.gitUrlPlaceholder')}
         onPressEnter={submit}
       />
-      <Button variant="secondary" onClick={submit} disabled={form.isLoading}>
+      <Button onClick={submit} disabled={form.isLoading}>
         {t('projects.addProject')}
       </Button>
     </div>

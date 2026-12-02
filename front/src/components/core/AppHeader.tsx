@@ -44,16 +44,16 @@ export const AppHeader = observer(() => {
 
   const navItemClass = ({ isActive }: { isActive: boolean }) =>
     cn(
-      'rounded-md px-4 py-2 text-sm cursor-pointer',
+      'cursor-pointer rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
       isActive
-        ? 'bg-blue-100 font-semibold text-blue-700'
-        : 'text-slate-500 hover:bg-slate-100',
+        ? 'bg-muted text-foreground'
+        : 'text-muted-foreground hover:text-foreground',
     );
 
   return (
-    <header className="border-b border-slate-200 bg-white">
+    <header className="border-b border-border bg-background">
       <div className="flex items-center gap-4 px-5 py-2.5">
-        <span className="font-semibold text-slate-800">aga</span>
+        <span className="font-semibold text-foreground">aga</span>
         <SelectInput
           input={activeProject}
           optionKey={(p) => String(p.id)}
@@ -68,10 +68,10 @@ export const AppHeader = observer(() => {
               to={{ pathname: to, search: location.search }}
               className={({ isActive }) =>
                 cn(
-                  'rounded-md px-4 py-2 text-sm cursor-pointer',
+                  'cursor-pointer rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
                   (t2 === 'config' ? configOpen : isActive)
-                    ? 'bg-blue-100 font-semibold text-blue-700'
-                    : 'text-slate-500 hover:bg-slate-100',
+                    ? 'bg-muted text-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
                 )
               }
             >
@@ -84,7 +84,7 @@ export const AppHeader = observer(() => {
         {me.user && !me.anonymous && (
           <NavLink
             to={{ pathname: '/profile', search: location.search }}
-            className="flex items-center gap-2 text-sm font-medium text-slate-700 hover:text-blue-700"
+            className="flex items-center gap-2 text-sm font-medium text-foreground transition-colors hover:text-foreground/80"
             title={t('navigation.profile')}
           >
             <span>{me.user.name}</span>
@@ -93,7 +93,7 @@ export const AppHeader = observer(() => {
         )}
       </div>
       {configOpen && (
-        <nav className="flex gap-1 border-t border-slate-100 bg-slate-50 px-5 py-1.5">
+        <nav className="flex gap-1 border-t border-border bg-muted/40 px-5 py-1.5">
           {CONFIG_MENU.map(({ tab: t2, label, to }) => (
             <NavLink
               key={t2}

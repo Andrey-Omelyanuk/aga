@@ -50,7 +50,7 @@ const AgentSetsPage = observer(() => {
               onSaved={reload}
             />
           ) : (
-            <div className="p-10 text-slate-400">
+            <div className="p-10 text-muted-foreground">
               {t('agentSets.selectSet')}
             </div>
           )}

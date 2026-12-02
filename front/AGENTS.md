@@ -83,7 +83,8 @@ shadcn/ui.
 - **mobx-model-ui** — состояние и UI-модели: `@api`-модели, Repository/Adapter,
   Query, Variable/ObjectInput, формы.
 - **centrifuge** — клиент реального времени (`services/pub-sub.ts`).
-- Tailwind CSS + shadcn/ui — дизайн-система.
+- Tailwind CSS 3 + shadcn/ui (тема zinc, Radix, class-variance-authority,
+  tailwindcss-animate) — дизайн-система.
 - Storybook — витрина компонентов; vitest — unit-тесты.
 - nginx — раздача собранного `dist/` (`front/Dockerfile`).
 
@@ -96,7 +97,7 @@ front/
 ├── replace-env.sh       # sed <API_ENDPOINT> → $API_ENDPOINT в index.html
 ├── src/
 │   ├── main.tsx         # маршруты (lazy-страницы), BrowserRouter
-│   ├── index.css        # tailwind
+│   ├── index.css        # tailwind + тема shadcn (CSS-переменные :root/.dark), .link
 │   ├── services/        # http (axios), http-adapter (@api + HttpAdapter),
 │   │                    #   me (SSO-токен), pub-sub (centrifuge)
 │   ├── utils/           # mobx.ts (хуки), useMobX_ORM (URL-sync), toaster,
@@ -109,8 +110,9 @@ front/
 │   │   │                #   inputs/ (StringInput, SelectInput, DeleteObjectButton)
 │   │   ├── project/ workstation/ chat/ files/   # доменные компоненты
 │   │   │                # project/: AgentSetList + AgentSetEditor (страница «Наборы»)
-│   │   └── ui/          # shadcn/ui-примитивы (Button, Input, Select, ...,
-│   │                    #   ConfirmDialog — попап подтверждения разрушающих действий)
+│   │   └── ui/          # shadcn/ui-примитивы (Button, Input, Textarea, Select,
+│   │                    #   Card, Badge, Tabs, Dialog; ConfirmDialog — попап
+│   │                    #   подтверждения разрушающих действий на Dialog)
 │   ├── pages/
 │   │   ├── app/         # layout.tsx + projects/agentSets/workstations/sessions/
 │   │   │                #   personnel/files/chat/settings
@@ -131,6 +133,20 @@ front/
   выбрасывает токены только на 401 от `/users/me`: сеть/5xx/рестарт ядра не
   разлогинивают. `me.is_admin` (realm-роль admin или локальный режим) —
   показывать ли правку LLM/MCP и удаление проектов (ядро и так отвечает 403).
+- **Стили — только токены темы shadcn:** цвета берутся из CSS-переменных
+  (`src/index.css`) через классы `bg-background`, `bg-card`, `bg-muted`,
+  `text-foreground`, `text-muted-foreground`, `border-border`/`border-input`,
+  `bg-primary text-primary-foreground`, `text-destructive`, фокус —
+  `focus-visible:ring-1 ring-ring`; палитры Tailwind (`slate-*`, `blue-*`,
+  `bg-white`) в компонентах не пишем. Исключения — статусы и диффы:
+  полупрозрачные `emerald/amber/sky/red-500/10–15` + `dark:`-оттенок текста
+  (варианты `Badge` ok/warn/info), и тёмные код-блоки (`zinc-900`). Ссылка-
+  действие — класс `.link`. Сменить тему — заменить значения переменных
+  (ui.shadcn.com/themes или tweakcn.com, экспорт для Tailwind v3); тёмная тема —
+  класс `.dark` на `<html>`. API примитивов сохранено: `Button`
+  `variant` primary (главное действие, по умолчанию) / secondary / outline /
+  ghost / destructive / link, `asChild`; `Select` — нативный `<select>`, `Tabs`
+  — навигация кнопками (не Radix Tabs).
 - **Разрушающие действия — через подтверждение:** удаление проекта, набора
   агентов, подключения к LLM и MCP-сервера — `ConfirmButton`
   (`components/ui/ConfirmButton.tsx`, попап `ConfirmDialog`); действие только
@@ -189,6 +205,13 @@ front/
   не через кросс-сайтовый silent-iframe (браузеры блокируют third-party cookies).
 
 ## Non-Obvious Rules
+- **`safelist: ['dark']` в `tailwind.config.ts` обязателен:** класс `.dark`
+  ставится в рантайме и в исходниках не встречается — без safelist Tailwind 3
+  выкидывает блок `.dark { --… }` из `index.css`, и тёмная тема молча не
+  включается.
+- **Смена `tailwind.config.ts` в dev-стенде — перезапуск `aga-front`**
+  (`docker restart aga-front`): vite в контейнере держит старый конфиг, новые
+  токены (`border-border` и т.п.) дают 500 на `index.css`.
 - **Справка Help — статическая документация, не данные:** `ConfigHelpPage`
   (`/config/help`, `components/settings/HelpContent` + `AgentSetDiagram` +
   `ErDiagram`) не ходит к API и не зависит от настроенного — текст и диаграммы
@@ -330,5 +353,7 @@ front/
 ## Dependencies
 - Ядро aga (`main/`) — REST API + `/auth/*`.
 - npm-пакеты: react, axios, centrifuge, mobx, mobx-model-ui, react-router-dom,
-  tailwind, shadcn/ui (clsx, tailwind-merge), storybook, vitest.
+  tailwind, shadcn/ui (clsx, tailwind-merge, class-variance-authority,
+  @radix-ui/react-slot, @radix-ui/react-dialog, tailwindcss-animate),
+  storybook, vitest.
 - nginx (образ), стенд — `infra/k8s/`.

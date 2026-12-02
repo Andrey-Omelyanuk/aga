@@ -101,7 +101,7 @@ const DraftFields = (props: { draft: McpDraft; onChange: (d: McpDraft) => void }
             className="max-w-56"
           />
           {draft.has_key && (
-            <label className="flex items-center gap-1 text-xs text-slate-600">
+            <label className="flex items-center gap-1 text-xs text-muted-foreground">
               <input
                 type="checkbox"
                 checked={draft.clear_key}
@@ -187,12 +187,12 @@ export const McpList = observer((props: McpListProps) => {
       {canEdit ? (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <DraftFields draft={draft} onChange={setDraft} />
-          <Button variant="secondary" onClick={create} disabled={!isComplete(draft)}>
+          <Button onClick={create} disabled={!isComplete(draft)}>
             {t('config.addServer')}
           </Button>
         </div>
       ) : (
-        <p className="mb-4 text-sm text-slate-500">{t('config.adminOnly')}</p>
+        <p className="mb-4 text-sm text-muted-foreground">{t('config.adminOnly')}</p>
       )}
 
       {servers.length === 0 ? (
@@ -214,23 +214,23 @@ export const McpList = observer((props: McpListProps) => {
                 <>
                   <CardTitle>
                     {s.name}
-                    <span className="ml-2 text-xs font-normal text-slate-500">· {s.transport}</span>
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">· {s.transport}</span>
                   </CardTitle>
                   {s.transport === 'stdio' ? (
-                    <div className="text-xs text-slate-500">{t('config.command')} {s.command}</div>
+                    <div className="text-xs text-muted-foreground">{t('config.command')} {s.command}</div>
                   ) : (
-                    <div className="text-xs text-slate-500">{t('config.url')} {s.url}</div>
+                    <div className="text-xs text-muted-foreground">{t('config.url')} {s.url}</div>
                   )}
                   {s.has_api_key && (
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-muted-foreground">
                       {t('config.key')} {t('config.keySet')}
                     </div>
                   )}
                   {typeof result === 'string' && (
-                    <div className="mt-1 text-xs text-red-600">{t('config.error')} {result}</div>
+                    <div className="mt-1 text-xs text-destructive">{t('config.error')} {result}</div>
                   )}
                   {Array.isArray(result) && (
-                    <div className="mt-1 text-xs text-slate-600">
+                    <div className="mt-1 text-xs text-muted-foreground">
                       {t('config.toolsCount')} ({result.length}):{' '}
                       {result.map((tool) => (
                         <span key={tool.name} className="mr-2 font-mono" title={tool.description}>

@@ -6,9 +6,9 @@ import me from '@/services/me';
 // приложения, когда ядро требует токен (SSO включён) и валидного токена нет.
 const LoginPage = () => {
   return (
-    <div className="flex h-screen flex-col items-center justify-center gap-4 bg-slate-50">
-      <div className="text-3xl font-semibold text-slate-800">aga</div>
-      <div className="text-slate-500">Доступ только для участников</div>
+    <div className="flex h-screen flex-col items-center justify-center gap-4 bg-muted/40">
+      <div className="text-3xl font-semibold text-foreground">aga</div>
+      <div className="text-muted-foreground">Доступ только для участников</div>
       <Link href={me.loginUrl}>
         <Button variant="primary">Войти через SSO</Button>
       </Link>

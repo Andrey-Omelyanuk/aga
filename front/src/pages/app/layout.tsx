@@ -38,7 +38,7 @@ const AppLayout = observer(() => {
   );
 
   if (!ready) {
-    return <div className="h-screen p-10 text-slate-400">Загрузка…</div>;
+    return <div className="h-screen p-10 text-muted-foreground">Загрузка…</div>;
   }
 
   // SSO включён и токена нет — UI только для участников, приложение не показываем.

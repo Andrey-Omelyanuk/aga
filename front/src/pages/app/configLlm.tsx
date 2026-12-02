@@ -13,8 +13,8 @@ const ConfigLlmPage = observer(() => {
   return (
     <Page queries={[connections]}>
       <div className="max-w-3xl">
-        <h2 className="mb-1 text-lg font-semibold text-slate-800">{t('config.llmConnections')}</h2>
-        <p className="mb-4 text-sm text-slate-500">
+        <h2 className="mb-1 text-lg font-semibold text-foreground">{t('config.llmConnections')}</h2>
+        <p className="mb-4 text-sm text-muted-foreground">
           {t('config.llmDescription')}
         </p>
         <LlmList

@@ -13,11 +13,11 @@ export const SshKeyPanel = ({ info }: { info: SshKeyInfo }) => {
     return (
       <Card>
         <CardTitle>{t('config.sshKeyTitle')}</CardTitle>
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-muted-foreground">
           {t('config.sshKeyNotConfigured')}{' '}
-          <code className="rounded bg-slate-100 px-1 py-0.5">AGA_SSH_PRIVATE_KEY</code>{' '}
+          <code className="rounded bg-muted px-1 py-0.5">AGA_SSH_PRIVATE_KEY</code>{' '}
           {t('config.sshKeyFormat')}, <code>ssh-keygen -t ed25519</code>); {t('config.sshKeyPublicDescription')}{' '}
-          <code className="rounded bg-slate-100 px-1 py-0.5">git+ssh</code>.
+          <code className="rounded bg-muted px-1 py-0.5">git+ssh</code>.
         </p>
       </Card>
     );
@@ -36,15 +36,15 @@ export const SshKeyPanel = ({ info }: { info: SshKeyInfo }) => {
   return (
     <Card>
       <CardTitle>{t('config.sshKeyTitle')}</CardTitle>
-      <p className="mb-3 text-sm text-slate-500">
+      <p className="mb-3 text-sm text-muted-foreground">
         {t('config.sshKeyPublicDescription')}{' '}
-        <code className="rounded bg-slate-100 px-1 py-0.5">git+ssh</code>.
+        <code className="rounded bg-muted px-1 py-0.5">git+ssh</code>.
       </p>
       <div className="mb-3 flex flex-col gap-1">
         {info.fingerprint && (
-          <span className="text-xs text-slate-400">{info.fingerprint}</span>
+          <span className="text-xs text-muted-foreground">{info.fingerprint}</span>
         )}
-        <pre className="overflow-x-auto rounded-md border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed">
+        <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 p-3 text-xs leading-relaxed">
           {info.public_key}
         </pre>
       </div>

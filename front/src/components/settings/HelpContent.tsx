@@ -85,17 +85,17 @@ export const HelpContent = ({ lang }: { lang: HelpLang }) => {
   return (
     <div className="space-y-8">
       <section>
-        <h2 className="text-base font-semibold text-slate-800">{t.agentSetTitle}</h2>
-        <p className="mt-1 text-sm text-slate-600">{t.agentSetIntro}</p>
+        <h2 className="text-base font-semibold text-foreground">{t.agentSetTitle}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">{t.agentSetIntro}</p>
         <AgentSetDiagram lang={lang} />
       </section>
       <section>
-        <h2 className="text-base font-semibold text-slate-800">{t.configTitle}</h2>
-        <p className="mt-1 text-sm text-slate-600">{t.configIntro}</p>
+        <h2 className="text-base font-semibold text-foreground">{t.configTitle}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">{t.configIntro}</p>
         <ul className="mt-3 space-y-2">
           {t.sections.map((s) => (
-            <li key={s.name} className="text-sm text-slate-600">
-              <span className="font-medium text-slate-800">{s.name}</span> — {s.text}
+            <li key={s.name} className="text-sm text-muted-foreground">
+              <span className="font-medium text-foreground">{s.name}</span> — {s.text}
             </li>
           ))}
         </ul>

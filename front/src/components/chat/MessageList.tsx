@@ -63,7 +63,7 @@ export const MessageList = observer((props: MessageListProps) => {
   };
 
   if (chat.messages.length === 0) {
-    return <div className="py-16 text-center text-slate-400">{t('chat.noMessages')}</div>;
+    return <div className="py-16 text-center text-muted-foreground">{t('chat.noMessages')}</div>;
   }
   return (
     <UsersContext.Provider value={users}>
@@ -148,30 +148,30 @@ const MessageRow = observer(
         <div className="max-w-[70%]">
           <div
             className={`rounded-xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words ${
-              isUser ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-800'
+              isUser ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'
             }`}
           >
             {message.body}
             {message.share_of_id ? ` · ${t('chat.sharePrefix')}${message.share_of_id}` : ''}
           </div>
-          <div className="mt-0.5 text-[11px] text-slate-400">
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
             {author} · {formatTime(message.created_at)}
           </div>
           <div className="mt-0.5 flex items-center gap-2 text-[11px]">
             {message.thread_of_id ? (
-              <button onClick={onOpenThread} className="text-blue-600 hover:underline" title={t('chat.openThread')}>
+              <button onClick={onOpenThread} className="link" title={t('chat.openThread')}>
                 {t('chat.fromThread')}{message.thread_of_id}
               </button>
             ) : (
-              <button onClick={onStart} className="text-slate-400 hover:text-blue-600">
+              <button onClick={onStart} className="text-muted-foreground hover:text-foreground">
                 ↳ {t('chat.startThread')}
               </button>
             )}
-            <button onClick={onReply} className="text-slate-400 hover:text-blue-600">
+            <button onClick={onReply} className="text-muted-foreground hover:text-foreground">
               ↩ {t('chat.reply')}
             </button>
             {onToParent ? (
-              <button onClick={onToParent} className="text-slate-400 hover:text-blue-600">
+              <button onClick={onToParent} className="text-muted-foreground hover:text-foreground">
                 → {t('chat.toParent')}
               </button>
             ) : null}
@@ -180,12 +180,12 @@ const MessageRow = observer(
             <div className="mt-0.5">
               <button
                 onClick={() => setShowHidden((v) => !v)}
-                className="text-[11px] text-slate-400 hover:text-blue-600"
+                className="text-[11px] text-muted-foreground hover:text-foreground"
               >
                 {showHidden ? t('chat.hideHidden') : t('chat.showHidden')}
               </button>
               {showHidden && (
-                <div className="mt-1 whitespace-pre-wrap break-words rounded-md border border-dashed border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
+                <div className="mt-1 whitespace-pre-wrap break-words rounded-md border border-dashed border-input bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
                   {message.hidden}
                 </div>
               )}
@@ -224,15 +224,15 @@ const StartThreadForm = observer(({ messageId, onDone, onCancel }: StartThreadFo
   };
 
   return (
-    <div className="mb-3 ml-6 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+    <div className="mb-3 ml-6 rounded-lg border border-border bg-muted/40 p-2.5">
       <input
-        className="mb-1.5 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm outline-none focus:border-blue-500"
+        className="mb-1.5 w-full rounded-md border border-input px-2.5 py-1.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
         placeholder={t('chat.threadTitlePlaceholder')}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
       />
       <textarea
-        className="mb-1.5 min-h-[44px] w-full resize-none rounded-md border border-slate-300 px-2.5 py-1.5 text-sm outline-none focus:border-blue-500"
+        className="mb-1.5 min-h-[44px] w-full resize-none rounded-md border border-input px-2.5 py-1.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
         placeholder={t('chat.firstMessagePlaceholder')}
         rows={2}
         value={body}
@@ -288,12 +288,12 @@ const ReplyForm = observer(({ chatId, message, onDone, onCancel }: ReplyFormProp
   };
 
   return (
-    <div className="mb-3 ml-6 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-      <div className="mb-1.5 truncate text-xs text-slate-400" title={message.body}>
+    <div className="mb-3 ml-6 rounded-lg border border-border bg-muted/40 p-2.5">
+      <div className="mb-1.5 truncate text-xs text-muted-foreground" title={message.body}>
         {t('chat.replyTo')}{message.id}: {message.body}
       </div>
       <textarea
-        className="mb-1.5 min-h-[44px] w-full resize-none rounded-md border border-slate-300 px-2.5 py-1.5 text-sm outline-none focus:border-blue-500"
+        className="mb-1.5 min-h-[44px] w-full resize-none rounded-md border border-input px-2.5 py-1.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
         placeholder={t('chat.replyPlaceholder')}
         rows={2}
         value={body}
@@ -316,7 +316,7 @@ const Threads = observer(({ threads, originId, expanded, onToggle, onChanged }: 
   const items = threads.filter((t) => t.start_message_id === originId);
   if (items.length === 0) return null;
   return (
-    <div className="mb-3 ml-6 border-l-2 border-slate-200 pl-3">
+    <div className="mb-3 ml-6 border-l-2 border-border pl-3">
       {items.map((t) => (
         <ThreadEntry
           key={t.id}
@@ -344,7 +344,7 @@ const ThreadEntry = observer(({ thread, open, onToggle, onChanged }: ThreadEntry
     <div className="mb-2">
       <button
         onClick={onToggle}
-        className="text-left text-xs text-slate-500 hover:text-slate-800"
+        className="text-left text-xs text-muted-foreground hover:text-foreground"
         title={title}
       >
         {open ? '▾' : '▸'} {title}
@@ -425,7 +425,7 @@ const ThreadBody = observer(({ thread, onChanged }: ThreadBodyProps) => {
   };
 
   return (
-    <div className="mt-1 rounded-lg border border-slate-200 bg-white p-2.5">
+    <div className="mt-1 rounded-lg border border-border bg-background p-2.5">
       {thread.messages.map((m) => (
         <div key={m.id} id={`msg-${m.id}`}>
           <MessageRow
@@ -465,7 +465,7 @@ const ThreadBody = observer(({ thread, onChanged }: ThreadBodyProps) => {
       ))}
       <div className="mt-2 flex gap-2">
         <input
-          className="min-h-[36px] flex-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-sm outline-none focus:border-blue-500"
+          className="min-h-[36px] flex-1 rounded-md border border-input px-2.5 py-1.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
           placeholder={t('chat.threadMessagePlaceholder')}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}

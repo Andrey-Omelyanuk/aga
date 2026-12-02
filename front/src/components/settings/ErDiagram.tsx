@@ -72,11 +72,11 @@ const LABELS: Record<HelpLang, ErLabels> = {
 
 function EntityBox({ name, attrs }: { name: string; attrs: string[] }) {
   return (
-    <div className="w-44 rounded-lg border-2 border-slate-400 bg-white p-2.5 text-xs shadow-sm">
-      <div className="mb-1 border-b border-slate-200 pb-1 text-center font-semibold text-slate-800">
+    <div className="w-44 rounded-lg border-2 border-input bg-background p-2.5 text-xs shadow-sm">
+      <div className="mb-1 border-b border-border pb-1 text-center font-semibold text-foreground">
         {name}
       </div>
-      <ul className="space-y-0.5 text-slate-600">
+      <ul className="space-y-0.5 text-muted-foreground">
         {attrs.map((a) => (
           <li key={a}>{a}</li>
         ))}
@@ -88,9 +88,9 @@ function EntityBox({ name, attrs }: { name: string; attrs: string[] }) {
 function RelationColumn({ label, box }: { label: string; box: React.ReactNode }) {
   return (
     <div className="flex w-44 flex-col items-center">
-      <div className="h-4 w-px bg-slate-300" />
-      <span className="text-center text-[10px] text-slate-500">{label}</span>
-      <div className="h-4 w-px bg-slate-300" />
+      <div className="h-4 w-px bg-border" />
+      <span className="text-center text-[10px] text-muted-foreground">{label}</span>
+      <div className="h-4 w-px bg-border" />
       {box}
     </div>
   );
@@ -103,19 +103,19 @@ export const ErDiagram = ({ lang }: { lang: HelpLang }) => {
   return (
     <div
       data-testid="er-diagram"
-      className="mt-4 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-4"
+      className="mt-4 overflow-x-auto rounded-xl border border-border bg-muted/40 p-4"
     >
-      <div className="mb-5 text-center text-xs font-medium text-slate-500">{t.title}</div>
+      <div className="mb-5 text-center text-xs font-medium text-muted-foreground">{t.title}</div>
       <div className="flex flex-col items-center">
         <EntityBox name={t.agentSet} attrs={t.agentSetAttrs} />
         <div className="flex flex-col items-center">
-          <div className="h-3 w-px bg-slate-300" />
-          <span className="text-[10px] text-slate-500">{t.contains}</span>
-          <div className="h-3 w-px bg-slate-300" />
+          <div className="h-3 w-px bg-border" />
+          <span className="text-[10px] text-muted-foreground">{t.contains}</span>
+          <div className="h-3 w-px bg-border" />
         </div>
         <EntityBox name={t.agent} attrs={t.agentAttrs} />
         <div className="mt-3 w-full">
-          <div className="flex justify-around border-t border-slate-300 pt-4">
+          <div className="flex justify-around border-t border-input pt-4">
             <RelationColumn
               label={t.skillsBy}
               box={<EntityBox name={t.skill} attrs={t.skillAttrs} />}
@@ -130,8 +130,8 @@ export const ErDiagram = ({ lang }: { lang: HelpLang }) => {
             />
           </div>
         </div>
-        <div className="mt-5 w-full border-t border-dashed border-slate-200 pt-3">
-          <div className="mb-2 text-center text-[10px] text-slate-400">{t.standalone}</div>
+        <div className="mt-5 w-full border-t border-dashed border-border pt-3">
+          <div className="mb-2 text-center text-[10px] text-muted-foreground">{t.standalone}</div>
           <div className="flex justify-center gap-6">
             <EntityBox name={t.users} attrs={[t.usersNote]} />
             <EntityBox name={t.env} attrs={[t.envNote]} />

@@ -25,7 +25,7 @@ export const SelectInput = observer(<M extends Model>(props: SelectInputProps<M>
   };
 
   return (
-    <label className="flex items-center gap-2 text-sm text-slate-500">
+    <label className="flex items-center gap-2 text-sm text-muted-foreground">
       {label && <span>{label}</span>}
       <Select
         className={className}

@@ -14,9 +14,9 @@ export type { ChangesSummary };
 function DiffLines({ diff }: { diff: string }) {
   const lines = diff.split('\n');
   return (
-    <pre className="overflow-x-auto rounded-md border border-slate-200 bg-slate-50 text-xs leading-relaxed">
+    <pre className="overflow-x-auto rounded-md border border-border bg-muted/40 text-xs leading-relaxed">
       {lines.map((line, i) => {
-        let cls = 'text-slate-700';
+        let cls = 'text-foreground';
         if (
           line.startsWith('diff --git ') ||
           line.startsWith('index ') ||
@@ -26,13 +26,13 @@ function DiffLines({ diff }: { diff: string }) {
           line.startsWith('deleted file mode') ||
           line.startsWith('Binary files')
         ) {
-          cls = 'text-slate-500';
+          cls = 'text-muted-foreground';
         } else if (line.startsWith('@@')) {
-          cls = 'bg-slate-100 font-semibold text-slate-500';
+          cls = 'bg-muted font-semibold text-muted-foreground';
         } else if (line.startsWith('+')) {
-          cls = 'bg-green-50 text-green-800';
+          cls = 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400';
         } else if (line.startsWith('-')) {
-          cls = 'bg-red-50 text-red-700';
+          cls = 'bg-red-500/10 text-destructive dark:text-red-400';
         }
         return (
           <div key={i} className={cn('whitespace-pre px-3', cls)}>
@@ -70,7 +70,7 @@ const ChangesPage = observer(() => {
 
   return (
     <div>
-      <Link to="/chat" className="text-xs text-blue-600 hover:underline">
+      <Link to="/chat" className="text-xs link">
         ← Сессии
       </Link>
       <Card>
@@ -86,7 +86,7 @@ const ChangesPage = observer(() => {
         ) : (
           <div>
             {summary.base && (
-              <p className="mb-2 text-xs text-slate-400">Сравнение с {summary.base}</p>
+              <p className="mb-2 text-xs text-muted-foreground">Сравнение с {summary.base}</p>
             )}
             <DiffLines diff={summary.diff} />
           </div>

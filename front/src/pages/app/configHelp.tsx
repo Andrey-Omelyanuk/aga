@@ -22,7 +22,7 @@ const ConfigHelpPage = () => {
   return (
     <div className="max-w-3xl">
       <div className="mb-4 flex items-center gap-2">
-        <h1 className="text-lg font-semibold text-slate-800">Help</h1>
+        <h1 className="text-lg font-semibold text-foreground">Help</h1>
         <span className="flex-1" />
         {(['ru', 'en'] as const).map((l) => (
           <Button

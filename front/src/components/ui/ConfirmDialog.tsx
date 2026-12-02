@@ -1,5 +1,13 @@
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 
 export interface ConfirmDialogProps {
   title: string;
@@ -10,7 +18,8 @@ export interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
-/** Лёгкий попап-контейнер для подтверждения разрушающих действий. */
+/** Попап подтверждения разрушающих действий (shadcn Dialog). Открыт, пока
+ *  смонтирован; Esc, клик по фону и «Отмена» — `onCancel`. */
 export function ConfirmDialog({
   title,
   message,
@@ -22,25 +31,21 @@ export function ConfirmDialog({
   const { t } = useTranslation();
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
-      onClick={onCancel}
-    >
-      <div
-        className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-5 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="mb-1 text-sm font-semibold text-slate-900">{title}</h3>
-        <p className="mb-4 text-sm text-slate-600">{message}</p>
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" size="sm" onClick={onCancel}>
+    <Dialog open onOpenChange={(open) => !open && onCancel()}>
+      <DialogContent className="max-w-sm" onClick={(e) => e.stopPropagation()}>
+        <DialogHeader>
+          <DialogTitle className="text-base">{title}</DialogTitle>
+          <DialogDescription>{message}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="gap-2 sm:space-x-0">
+          <Button variant="outline" size="sm" onClick={onCancel}>
             {cancelLabel ?? t('common.cancel')}
           </Button>
-          <Button variant="primary" size="sm" onClick={onConfirm}>
+          <Button variant="destructive" size="sm" onClick={onConfirm}>
             {confirmLabel ?? t('common.delete')}
           </Button>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

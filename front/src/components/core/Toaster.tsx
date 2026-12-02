@@ -3,9 +3,9 @@ import { cn } from '@/lib/utils';
 import { toaster, type ToastIntent } from '@/utils/toaster';
 
 const intentStyles: Record<ToastIntent, string> = {
-  success: 'bg-green-600 text-white',
-  danger: 'bg-red-600 text-white',
-  primary: 'bg-slate-800 text-white',
+  success: 'bg-emerald-600 text-white',
+  danger: 'bg-destructive text-destructive-foreground',
+  primary: 'bg-primary text-primary-foreground',
 };
 
 export const Toaster = observer(() => {

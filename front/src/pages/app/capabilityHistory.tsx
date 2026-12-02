@@ -60,7 +60,7 @@ const CapabilityHistoryPage = observer(() => {
 
   return (
     <div>
-      <Link to={`/config/${kind}`} className="text-xs text-blue-600 hover:underline">
+      <Link to={`/config/${kind}`} className="text-xs link">
         ← {KIND_LABEL[kind] ?? kind}
       </Link>
       <Card>
@@ -77,12 +77,12 @@ const CapabilityHistoryPage = observer(() => {
               <div
                 key={entry.id}
                 data-testid="history-entry"
-                className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600"
+                className="rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
               >
                 <div className="flex items-center gap-2">
                   <Badge variant="info">{t(`agentSets.${ACTION_KEYS[entry.action]}`)}</Badge>
-                  <span className="font-semibold text-slate-700">{entry.actor_name}</span>
-                  <span className="text-slate-400">
+                  <span className="font-semibold text-foreground">{entry.actor_name}</span>
+                  <span className="text-muted-foreground">
                     {formatTime(entry.created_at)}
                   </span>
                   {entry.detail && <span>→ {entry.detail}</span>}

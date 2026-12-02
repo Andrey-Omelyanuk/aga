@@ -23,7 +23,7 @@ const FilesPage = observer(() => {
   return (
     <Page queries={[workstations]}>
       <div className="flex h-full overflow-hidden">
-        <div className="flex w-80 flex-col border-r border-slate-200 bg-white">
+        <div className="flex w-80 flex-col border-r border-border bg-background">
           <div className="p-4 pb-1">
             <Select
               value={fileBrowser.workstationId ? String(fileBrowser.workstationId) : ''}

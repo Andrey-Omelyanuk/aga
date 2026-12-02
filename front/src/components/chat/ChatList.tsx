@@ -19,15 +19,15 @@ export const ChatList = observer((props: ChatListProps) => {
         <button
           key={chat.id}
           className={cn(
-            'mb-1 w-full cursor-pointer rounded-md p-2.5 text-left',
-            currentId === chat.id ? 'bg-blue-100' : 'hover:bg-slate-100',
+            'mb-1 w-full cursor-pointer rounded-md p-2.5 text-left transition-colors',
+            currentId === chat.id ? 'bg-muted' : 'hover:bg-muted/50',
           )}
           onClick={() => onSelect(chat.id)}
         >
-          <div className="text-[13px] text-slate-800">
+          <div className="text-[13px] text-foreground">
             {chat.title || `${t('chat.sessionNumber')}${chat.id}`}
           </div>
-          <div className="text-[11px] text-slate-400">{chat.state}</div>
+          <div className="text-[11px] text-muted-foreground">{chat.state}</div>
         </button>
       ))}
     </div>

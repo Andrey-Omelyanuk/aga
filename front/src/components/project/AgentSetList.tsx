@@ -56,7 +56,7 @@ export const AgentSetList = observer((props: AgentSetListProps) => {
             if (e.key === 'Enter') void create();
           }}
         />
-        <Button variant="secondary" onClick={create}>
+        <Button onClick={create}>
           {t('agentSets.create')}
         </Button>
       </div>
@@ -67,7 +67,7 @@ export const AgentSetList = observer((props: AgentSetListProps) => {
         sets.map((set) => (
           <Card
             key={set.id}
-            className={selectedId === set.id ? 'border-blue-500' : ''}
+            className={selectedId === set.id ? 'border-primary' : ''}
             onClick={() => onSelect(set.id)}
           >
             <CardTitle>{set.name}</CardTitle>

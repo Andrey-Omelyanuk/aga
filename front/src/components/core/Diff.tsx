@@ -14,7 +14,7 @@ export const Diff = ({ oldText, newText }: { oldText: string; newText: string })
   if (changes.length === 0) return null;
 
   return (
-    <pre className="mt-2 overflow-x-auto rounded-md border border-slate-200 bg-slate-50 text-xs leading-relaxed">
+    <pre className="mt-2 overflow-x-auto rounded-md border border-border bg-muted/40 text-xs leading-relaxed">
       {changes.map((change, i) =>
         lines(change).map((line, j) => (
           <div
@@ -22,11 +22,11 @@ export const Diff = ({ oldText, newText }: { oldText: string; newText: string })
             className={cn(
               'whitespace-pre px-3',
               change.added
-                ? 'bg-green-50 text-green-800'
-                : 'bg-red-50 text-red-700',
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                : 'bg-red-500/10 text-destructive dark:text-red-400',
             )}
           >
-            <span className="mr-2 inline-block w-4 select-none text-slate-400">
+            <span className="mr-2 inline-block w-4 select-none text-muted-foreground">
               {change.added ? '+' : '-'}
             </span>
             {line || ' '}

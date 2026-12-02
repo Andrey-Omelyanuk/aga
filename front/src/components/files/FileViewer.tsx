@@ -15,8 +15,8 @@ export const FileViewer = observer(() => {
   }
   const content = fileBrowser.content;
   return (
-    <div className="flex flex-1 flex-col bg-white">
-      <div className="border-b border-slate-200 px-5 py-3 font-mono text-sm text-slate-500">
+    <div className="flex flex-1 flex-col bg-background">
+      <div className="border-b border-border px-5 py-3 font-mono text-sm text-muted-foreground">
         📄 {fileBrowser.currentPath}
       </div>
       <div className="flex-1 overflow-auto p-5">
@@ -31,7 +31,7 @@ export const FileViewer = observer(() => {
             <audio controls src={content.objectUrl} />
           )
         ) : content.text !== undefined ? (
-          <pre className="m-0 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-3.5">
+          <pre className="m-0 overflow-auto rounded-lg border border-border bg-zinc-900 p-3.5">
             <code
               className="hljs"
               dangerouslySetInnerHTML={{

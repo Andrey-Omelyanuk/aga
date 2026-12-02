@@ -235,8 +235,8 @@ const ChatPage = observer(() => {
 
   return (
     <div className="-mx-5 -my-5 flex h-[calc(100vh-57px)]">
-      <div className="flex w-72 flex-col border-r border-slate-200 bg-white">
-        <div className="border-b border-slate-200 p-4">
+      <div className="flex w-72 flex-col border-r border-border bg-background">
+        <div className="border-b border-border p-4">
           <Select>
             <option value="">{t('chat.selectAgent')}</option>
             {agents.map((a) => (
@@ -258,9 +258,9 @@ const ChatPage = observer(() => {
         />
       </div>
 
-      <div className="flex flex-1 flex-col bg-white">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-          <div className="font-semibold text-slate-800">
+      <div className="flex flex-1 flex-col bg-background">
+        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+          <div className="font-semibold text-foreground">
             {currentChat ? currentChat.title || `${t('chat.sessionNumber')}${currentChat.id}` : t('chat.selectSession')}
           </div>
         </div>
@@ -274,12 +274,12 @@ const ChatPage = observer(() => {
             <MessageList chat={currentChat} onChanged={reloadDetail} users={users.items} />
           )}
         </div>
-        <div className="border-t border-slate-200 p-3.5">
+        <div className="border-t border-border p-3.5">
           <div className="relative">
             {listOpen ? (
               <ul
                 role="listbox"
-                className="absolute bottom-full left-0 mb-1 max-h-48 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+                className="absolute bottom-full left-0 mb-1 max-h-48 w-full overflow-y-auto rounded-lg border border-border bg-background py-1 shadow-lg"
               >
                 {matches.map((item, i) => (
                   <li
@@ -288,7 +288,7 @@ const ChatPage = observer(() => {
                     aria-selected={i === highlight}
                     className={cn(
                       'flex cursor-pointer gap-2 px-3 py-1.5 text-sm',
-                      i === highlight && 'bg-slate-100',
+                      i === highlight && 'bg-muted',
                     )}
                     onMouseDown={(e) => {
                       e.preventDefault();
@@ -296,12 +296,12 @@ const ChatPage = observer(() => {
                     }}
                     onMouseEnter={() => setHighlight(i)}
                   >
-                    <span className="shrink-0 font-semibold text-slate-800">
+                    <span className="shrink-0 font-semibold text-foreground">
                       {trigger}
                       {item.name}
                     </span>
                     {item.hint ? (
-                      <span className="truncate text-xs text-slate-500">{item.hint}</span>
+                      <span className="truncate text-xs text-muted-foreground">{item.hint}</span>
                     ) : null}
                   </li>
                 ))}
@@ -310,7 +310,7 @@ const ChatPage = observer(() => {
             <div className="flex gap-2">
               <textarea
                 ref={inputRef}
-                className="min-h-[44px] flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+                className="min-h-[44px] flex-1 resize-none rounded-lg border border-input px-3 py-2.5 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
                 placeholder={t('chat.messagePlaceholder')}
                 rows={1}
                 value={draft}

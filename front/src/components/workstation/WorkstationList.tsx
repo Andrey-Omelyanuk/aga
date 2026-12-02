@@ -16,7 +16,7 @@ export const WorkstationList = observer((props: WorkstationListProps) => {
 
   return (
     <div>
-      <h3 className="mb-2 text-sm font-semibold text-slate-700">
+      <h3 className="mb-2 text-sm font-semibold text-foreground">
         {title} ({workstations.length})
       </h3>
       {workstations.length === 0 && <EmptyState>{t('workstations.empty')}</EmptyState>}

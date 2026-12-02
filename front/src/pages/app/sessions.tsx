@@ -47,7 +47,7 @@ const SessionsPage = observer(() => {
     <Page queries={[chats]}>
       <div className="mb-4 flex items-center gap-2">
         <StringInput input={titleInput} placeholder={t('sessions.sessionName')} />
-        <Button variant="secondary" onClick={open}>
+        <Button onClick={open}>
           {t('sessions.openSession')}
         </Button>
       </div>

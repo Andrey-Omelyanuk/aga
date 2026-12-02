@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { Card, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -142,7 +143,7 @@ export const LlmList = observer((props: LlmListProps) => {
 
   return (
     <div>
-      {!canEdit && <p className="mb-4 text-sm text-slate-500">{t('config.adminOnly')}</p>}
+      {!canEdit && <p className="mb-4 text-sm text-muted-foreground">{t('config.adminOnly')}</p>}
       {canEdit && (
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Input
@@ -175,14 +176,14 @@ export const LlmList = observer((props: LlmListProps) => {
           checked={draft.native_tools}
           onChange={(v) => setDraft((d) => ({ ...d, native_tools: v }))}
         />
-        <Button variant="secondary" onClick={create}>
+        <Button onClick={create}>
           {t('config.createConnection')}
         </Button>
       </div>
       )}
 
       <div className="mb-4 flex items-center gap-2">
-        <span className="text-sm text-slate-500">{t('config.defaultLlm')}</span>
+        <span className="text-sm text-muted-foreground">{t('config.defaultLlm')}</span>
         <Select
           className="max-w-56"
           disabled={!canEdit}
@@ -226,7 +227,7 @@ export const LlmList = observer((props: LlmListProps) => {
                   className="max-w-56"
                 />
                 {c.has_api_key && (
-                  <label className="flex items-center gap-1 text-xs text-slate-600">
+                  <label className="flex items-center gap-1 text-xs text-muted-foreground">
                     <input
                       type="checkbox"
                       checked={edit.clear_key}
@@ -254,19 +255,19 @@ export const LlmList = observer((props: LlmListProps) => {
                 <CardTitle>
                   {c.name}
                   {c.is_default && (
-                    <span className="ml-2 text-xs font-normal text-blue-600">
+                    <Badge variant="secondary" className="ml-2">
                       {t('config.default')}
-                    </span>
+                    </Badge>
                   )}
                 </CardTitle>
-                <div className="text-xs text-slate-500">{t('config.url')} {c.api_url}</div>
+                <div className="text-xs text-muted-foreground">{t('config.url')} {c.api_url}</div>
                 {c.has_api_key && (
-                  <div className="text-xs text-slate-500">
+                  <div className="text-xs text-muted-foreground">
                     {t('config.key')} {t('config.keySet')}
                   </div>
                 )}
-                <div className="text-xs text-slate-500">{t('config.modelLabel')} {c.model_name}</div>
-                <div className="text-xs text-slate-500">
+                <div className="text-xs text-muted-foreground">{t('config.modelLabel')} {c.model_name}</div>
+                <div className="text-xs text-muted-foreground">
                   {t('config.tools')} {c.native_tools ? t('config.toolCalling') : t('config.textMode')}
                 </div>
                 {canEdit && (

@@ -42,7 +42,7 @@ export interface CapabilityEditorProps {
 }
 
 const textareaClass =
-  'min-h-[44px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500';
+  'min-h-[44px] w-full rounded-lg border border-input px-3 py-2 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring';
 
 const columnClass = 'h-[calc(100vh-9rem)] flex flex-col';
 
@@ -97,7 +97,7 @@ const CapabilityList = observer(
     return (
       <div className={cn(columnClass, 'gap-3')}>
         <div>
-          <div className="mb-2 text-sm font-medium text-slate-700">{texts.newLabel}</div>
+          <div className="mb-2 text-sm font-medium text-foreground">{texts.newLabel}</div>
           <div className="flex items-center gap-2">
             <Input
               placeholder={t('config.namePlaceholder')}
@@ -108,7 +108,6 @@ const CapabilityList = observer(
               }}
             />
             <Button
-              variant="secondary"
               size="sm"
               onClick={create}
               disabled={busy || !name.trim()}
@@ -128,8 +127,8 @@ const CapabilityList = observer(
                 className={cn(
                   'flex items-center gap-1 rounded-md px-2 py-1.5 transition-colors',
                   selectedId === item.id
-                    ? 'bg-blue-100'
-                    : 'hover:bg-slate-100',
+                    ? 'bg-muted'
+                    : 'hover:bg-muted/50',
                 )}
               >
                 <button
@@ -137,8 +136,8 @@ const CapabilityList = observer(
                   className={cn(
                     'min-w-0 flex-1 truncate rounded-md px-1 py-1 text-left text-sm',
                     selectedId === item.id
-                      ? 'font-semibold text-blue-700'
-                      : 'text-slate-700',
+                      ? 'font-semibold text-foreground'
+                      : 'text-foreground',
                   )}
                 >
                   {item.name}
@@ -146,7 +145,7 @@ const CapabilityList = observer(
                 <Link
                   to={`/${kind}/${item.id}/history`}
                   title={t('config.history')}
-                  className="shrink-0 text-xs text-blue-600 hover:underline"
+                  className="shrink-0 text-xs link"
                 >
                   {t('config.history')}
                 </Link>
@@ -223,7 +222,7 @@ const CapabilityDetail = observer(
         </div>
 
         <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-sm font-medium text-slate-700">{t('config.content')}</span>
+          <span className="text-sm font-medium text-foreground">{t('config.content')}</span>
           <Tabs
             tabs={[
               { value: 'edit', label: t('config.editTab') },
@@ -285,15 +284,15 @@ export const CapabilityEditor = observer(
             onChanged={onChanged}
           />
           {deleted.length > 0 && (
-            <div className="mt-3 border-t border-slate-200 pt-3">
-              <div className="mb-1 text-xs font-medium text-slate-500">{t('config.deleted')}</div>
+            <div className="mt-3 border-t border-border pt-3">
+              <div className="mb-1 text-xs font-medium text-muted-foreground">{t('config.deleted')}</div>
               <div className="space-y-1">
                 {deleted.map((item) => (
                   <div key={item.id} className="flex items-center gap-2 text-xs">
-                    <span className="text-slate-500 line-through">{item.name}</span>
+                    <span className="text-muted-foreground line-through">{item.name}</span>
                     <Link
                       to={`/${kind}/${item.id}/history`}
-                      className="text-blue-600 hover:underline"
+                      className="link"
                     >
                       {t('config.history')}
                     </Link>

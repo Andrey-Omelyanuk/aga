@@ -28,7 +28,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
         <Route
           path="/"
           element={
-            <Suspense fallback={<div className="p-10 text-slate-400">Загрузка…</div>}>
+            <Suspense fallback={<div className="p-10 text-muted-foreground">Загрузка…</div>}>
               <AppLayout />
             </Suspense>
           }

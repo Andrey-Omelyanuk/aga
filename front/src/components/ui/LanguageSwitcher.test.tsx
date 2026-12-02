@@ -40,8 +40,8 @@ describe('LanguageSwitcher', () => {
     const ruButton = container.querySelector('[data-testid="lang-ru"]');
     const enButton = container.querySelector('[data-testid="lang-en"]');
     
-    expect(ruButton?.className).toContain('bg-blue-600');
-    expect(enButton?.className).not.toContain('bg-blue-600');
+    expect(ruButton?.getAttribute('aria-pressed')).toBe('true');
+    expect(enButton?.getAttribute('aria-pressed')).toBe('false');
     
     act(() => root.unmount());
   });
@@ -60,7 +60,7 @@ describe('LanguageSwitcher', () => {
     // Re-query the button after re-render
     const updatedEnButton = container.querySelector('[data-testid="lang-en"]') as HTMLButtonElement;
     // After switching, EN button should be active
-    expect(updatedEnButton.className).toContain('bg-blue-600');
+    expect(updatedEnButton.getAttribute('aria-pressed')).toBe('true');
     
     act(() => root.unmount());
   });
@@ -80,7 +80,7 @@ describe('LanguageSwitcher', () => {
     // Re-query the button after re-render
     const updatedRuButton = container.querySelector('[data-testid="lang-ru"]') as HTMLButtonElement;
     // After switching, RU button should be active
-    expect(updatedRuButton.className).toContain('bg-blue-600');
+    expect(updatedRuButton.getAttribute('aria-pressed')).toBe('true');
     
     act(() => root.unmount());
   });
@@ -93,7 +93,7 @@ describe('LanguageSwitcher', () => {
     const { container, root } = renderSwitcher();
     
     const enButton = container.querySelector('[data-testid="lang-en"]');
-    expect(enButton?.className).toContain('bg-blue-600');
+    expect(enButton?.getAttribute('aria-pressed')).toBe('true');
     
     act(() => root.unmount());
   });

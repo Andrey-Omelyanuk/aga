@@ -44,7 +44,7 @@ export const WorkstationCard = observer((props: WorkstationCardProps) => {
         {ws.isFree ? t('workstations.free') : `${t('workstations.holder')} @${ws.holder_name}`}
       </CardMeta>
       {ws.guests.length > 0 && (
-        <ul className="mt-1 text-xs text-slate-500">
+        <ul className="mt-1 text-xs text-muted-foreground">
           {ws.guests.map((g) => (
             <li key={g.user_id}>
               {t('workstations.guest')} @{g.name} — <code>{g.folder}</code>
@@ -52,16 +52,16 @@ export const WorkstationCard = observer((props: WorkstationCardProps) => {
           ))}
         </ul>
       )}
-      <p className="mt-1.5 whitespace-pre-wrap text-sm text-slate-700">
+      <p className="mt-1.5 whitespace-pre-wrap text-sm text-foreground">
         {ws.description || (
-          <span className="text-slate-400">{t('workstations.noDescription')}</span>
+          <span className="text-muted-foreground">{t('workstations.noDescription')}</span>
         )}
       </p>
       <div className="mt-2 flex items-center gap-3 text-xs">
-        <Link to={`/files?ws=${ws.id}`} className="text-blue-600 hover:underline">
+        <Link to={`/files?ws=${ws.id}`} className="link">
           {t('workstations.files')}
         </Link>
-        <Link to={`/workstations/${ws.id}/changes`} className="text-blue-600 hover:underline">
+        <Link to={`/workstations/${ws.id}/changes`} className="link">
           {t('workstations.changes')}
         </Link>
         {me.is_admin && !ws.isFree && (

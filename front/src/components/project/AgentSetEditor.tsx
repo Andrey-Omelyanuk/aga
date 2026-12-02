@@ -152,11 +152,11 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
   // Скиллы каталога у одного агента: отмеченные — данные ему.
   const skillBlock = (ai: number, items: CatalogItem[], label: string) => {
     if (items.length === 0) {
-      return <div className="text-xs text-slate-400">{t('agentSets.catalogEmpty', { label })}</div>;
+      return <div className="text-xs text-muted-foreground">{t('agentSets.catalogEmpty', { label })}</div>;
     }
     return (
       <div className="space-y-1">
-        <div className="text-xs font-medium text-slate-500">{label}</div>
+        <div className="text-xs font-medium text-muted-foreground">{label}</div>
         {items.map((item) => {
           const given = agents[ai].skills.find((c) => c.name === item.name);
           return (
@@ -177,12 +177,12 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
   // MCP-серверы каталога у одного агента.
   const mcpBlock = (ai: number) => {
     if (mcpServers.length === 0) {
-      return <div className="text-xs text-slate-400">{t('agentSets.mcpCatalogEmpty')}</div>;
+      return <div className="text-xs text-muted-foreground">{t('agentSets.mcpCatalogEmpty')}</div>;
     }
     const given = agents[ai].mcp ?? [];
     return (
       <div className="space-y-1">
-        <div className="text-xs font-medium text-slate-500">{t('agentSets.mcpServers')}</div>
+        <div className="text-xs font-medium text-muted-foreground">{t('agentSets.mcpServers')}</div>
         {mcpServers.map((server) => (
           <label key={server.id} className="flex items-center gap-2 text-xs">
             <input
@@ -192,7 +192,7 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
               onChange={(e) => toggleMcp(ai, server.name, e.target.checked)}
             />
             <span className="w-32 truncate">{server.name}</span>
-            <span className="text-slate-400">{server.transport}</span>
+            <span className="text-muted-foreground">{server.transport}</span>
           </label>
         ))}
       </div>
@@ -284,7 +284,7 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
             )}
             <div className="mt-2">
               <textarea
-                className="min-h-[44px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                className="min-h-[44px] w-full rounded-lg border border-input px-3 py-2 text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
                 placeholder={t('agentSets.agentRulesPlaceholder')}
                 value={agent.description}
                 onChange={(e) => patchAgent(i, { description: e.target.value })}
@@ -292,7 +292,7 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
             </div>
             <div className="mt-2">
               <div className="mb-1 flex items-center gap-2">
-                <span className="text-xs font-medium text-slate-500">{t('agentSets.tools')}</span>
+                <span className="text-xs font-medium text-muted-foreground">{t('agentSets.tools')}</span>
                 <Input
                   className="h-7 max-w-60 text-xs"
                   placeholder={t('agentSets.toolNamePlaceholder')}
@@ -312,17 +312,17 @@ export const AgentSetEditor = observer((props: AgentSetEditorProps) => {
                 </Button>
               </div>
               {agent.tools.length === 0 ? (
-                <div className="text-xs text-slate-400">{t('agentSets.noTools')}</div>
+                <div className="text-xs text-muted-foreground">{t('agentSets.noTools')}</div>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {agent.tools.map((tool) => (
                     <span
                       key={tool}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-2 py-0.5 text-xs text-slate-700"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-input bg-muted/40 px-2 py-0.5 text-xs text-foreground"
                     >
                       {tool}
                       <button
-                        className="text-slate-400 hover:text-red-600"
+                        className="text-muted-foreground hover:text-destructive"
                         title={t('agentSets.deleteTool')}
                         onClick={() => removeTool(i, tool)}
                       >

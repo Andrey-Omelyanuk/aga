@@ -20,7 +20,7 @@ function TreeEntryView({ entry, onOpen }: { entry: TreeEntry; onOpen: (e: TreeEn
     return (
       <div>
         <button
-          className="ml-0 w-full cursor-pointer rounded px-1.5 py-0.5 text-left font-semibold text-slate-800 hover:bg-slate-100"
+          className="ml-0 w-full cursor-pointer rounded px-1.5 py-0.5 text-left font-semibold text-foreground hover:bg-accent"
           onClick={toggle}
         >
           {expanded ? '▼' : '▶'} 📁 {entry.name}
@@ -28,7 +28,7 @@ function TreeEntryView({ entry, onOpen }: { entry: TreeEntry; onOpen: (e: TreeEn
         {expanded && (
           <div className="pl-4">
             {children.length === 0 && (
-              <div className="px-1.5 py-0.5 text-slate-400">{t('files.emptyFolder')}</div>
+              <div className="px-1.5 py-0.5 text-muted-foreground">{t('files.emptyFolder')}</div>
             )}
             {children.map((child) => (
               <TreeEntryView key={child.path} entry={child} onOpen={onOpen} />
@@ -40,7 +40,7 @@ function TreeEntryView({ entry, onOpen }: { entry: TreeEntry; onOpen: (e: TreeEn
   }
   return (
     <button
-      className="w-full cursor-pointer rounded px-1.5 py-0.5 text-left hover:bg-slate-100"
+      className="w-full cursor-pointer rounded px-1.5 py-0.5 text-left hover:bg-accent"
       onClick={() => onOpen(entry)}
     >
       📄 {entry.name}

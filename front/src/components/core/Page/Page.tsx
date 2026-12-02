@@ -27,5 +27,5 @@ export const Page = observer((props: PageProps) => {
     );
   }, [queries]);
 
-  return <div>{!isReady ? <div className="p-10 text-slate-400">Загрузка…</div> : children}</div>;
+  return <div>{!isReady ? <div className="p-10 text-muted-foreground">Загрузка…</div> : children}</div>;
 });

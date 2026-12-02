@@ -5,6 +5,8 @@ export interface Tab<T extends string> {
   label: string;
 }
 
+// Вид shadcn/ui Tabs (TabsList/TabsTrigger). Это навигация кнопками, а не
+// Radix Tabs: вкладки переключают страницы, панелей у них нет.
 export function Tabs<T extends string>({
   tabs,
   value,
@@ -15,16 +17,17 @@ export function Tabs<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <nav className="flex gap-1">
+    <nav className="inline-flex h-9 items-center gap-0.5 rounded-lg bg-muted p-1 text-muted-foreground">
       {tabs.map((tab) => (
         <button
           key={tab.value}
           onClick={() => onChange(tab.value)}
+          aria-current={value === tab.value ? 'page' : undefined}
           className={cn(
-            'rounded-md px-4 py-2 text-sm cursor-pointer',
+            'inline-flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-3 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             value === tab.value
-              ? 'bg-blue-100 font-semibold text-blue-700'
-              : 'text-slate-500 hover:bg-slate-100',
+              ? 'bg-background text-foreground shadow'
+              : 'hover:text-foreground',
           )}
         >
           {tab.label}
@@ -35,5 +38,5 @@ export function Tabs<T extends string>({
 }
 
 export function EmptyState({ children }: { children: React.ReactNode }) {
-  return <div className="py-16 text-center text-slate-400">{children}</div>;
+  return <div className="py-16 text-center text-muted-foreground">{children}</div>;
 }
