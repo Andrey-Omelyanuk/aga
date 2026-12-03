@@ -418,7 +418,7 @@ src/
   полный сброс: все таблицы очищаются (`clear_all` в TraceStore/ChatStore) и
   `sqlite_sequence` сбрасывается — ID стабильны между запусками. Seed создаёт
   и дефолтное подключение к LLM (`ollama-local`, адрес `http://ollama:11434/v1`,
-  модель `qwen3:0.6b` — контейнер ollama dev-стенда; локально `cargo run -- seed --yes`
+  модель `granite4:tiny-h` — контейнер ollama dev-стенда; локально `cargo run -- seed --yes`
   для host-ollama адрес правится на странице «LLM»). Запуск:
   `make dev-seed` (контейнер aga-core) / `make k8s-seed` (кластер); локально —
   `cargo run -- seed --yes` в `main/`. `roles.yaml` для сида не нужен — подкоманда

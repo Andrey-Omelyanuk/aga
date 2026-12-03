@@ -45,8 +45,9 @@ for ws in ws-1 ws-2; do
   docker exec "$ws" sh -c "test -d /work/project/.git" && ok "$ws" || fail "$ws"
 done
 
-echo "Waiting for small LLM model (ollama:qwen3:0.6b)..."
-wait_for 120 sh -c "docker exec aga-ollama ollama list | grep -q 'qwen3:0.6b'" || fail "ollama qwen3:0.6b"
+# Первый pull granite4:tiny-h — ~4,2 ГБ, поэтому ждём дольше.
+echo "Waiting for LLM model (ollama:granite4:tiny-h)..."
+wait_for 900 sh -c "docker exec aga-ollama ollama list | grep -q 'granite4:tiny-h'" || fail "ollama granite4:tiny-h"
 ok "ollama small LLM"
 
 curl -fsS "$FRONT/" >/dev/null && ok "front" || fail "front"

@@ -93,18 +93,45 @@ services:
       - centrifugo
     restart: "no"
 
-  # Маленькая LLM для dev — только проверить, что цикл запускается, интеллект
-  # не важен (модель до 1B). Модель тянется при старте, чтобы агенты работали
-  # из коробки после make dev-up. Подключение к ней ядро не создаёт само: LLM
-  # настраивается в БД — сидом (make dev-seed, адрес ollama:11434/v1) или
-  # вручную на странице «LLM».
+  # LLM для dev на встроенной видеокарте (iGPU, Vulkan) — granite4:tiny-h:
+  # MoE 7B, на токен работает ~1B, с function calling; справляется с
+  # инструментами станций (qwen3:0.6b — нет). Модель целиком на iGPU, CPU
+  # разгружен (контейнер ~0,7 ядра): на ноутбуке (Core Ultra 5 125H, Arc)
+  # ~11 ток/с генерация и ~270 ток/с разбор промпта (на CPU было бы ~27 и
+  # ~80, но с полной загрузкой ядер). Хосту нужен /dev/dri (Intel/AMD GPU с
+  # Vulkan); без него контейнер не стартует — уберите devices и OLLAMA_* про
+  # GPU. Модель тянется при старте (~4,2 ГБ, первый раз — долго), чтобы
+  # агенты работали из коробки после make dev-up. Подключение к ней ядро не
+  # создаёт само: LLM настраивается в БД — сидом (make dev-seed, адрес
+  # ollama:11434/v1) или вручную на странице «LLM».
   ollama:
     image: ollama/ollama:latest
     container_name: aga-ollama
     # Entrypoint образа — ollama, поэтому явно задаём shell: поднимаем сервер и
-    # тянем маленькую модель (после первого раза pull — no-op, volume хранит).
+    # тянем модель (после первого раза pull — no-op, volume хранит).
     entrypoint: ["/bin/sh", "-c"]
-    command: ["ollama serve & sleep 3 && ollama pull qwen3:0.6b && wait"]
+    command: ["ollama serve & sleep 3 && ollama pull granite4:tiny-h && wait"]
+    environment:
+      # Контекст агента (чат до 24 000 символов + промпт + инструменты) не
+      # влезает в дефолтные 4096 токенов — ollama молча режет начало.
+      - OLLAMA_CONTEXT_LENGTH=16384
+      # Не перегружать машину: одна модель в памяти, один запрос за раз
+      # (запросы агентов встают в очередь), модель выгружается через 5 мин.
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_NUM_PARALLEL=1
+      - OLLAMA_KEEP_ALIVE=5m
+      # Считать на iGPU: Vulkan-бэкенд образа; встроенные GPU ollama по
+      # умолчанию пропускает.
+      - OLLAMA_VULKAN=1
+      - OLLAMA_IGPU_ENABLE=1
+    devices:
+      - /dev/dri:/dev/dri
+    # Потолок ресурсов: сверх лимита — OOM контейнера, а не зависание хоста
+    # (своп контейнеру не даём). Память iGPU — общая RAM хоста (~4,4 ГБ на
+    # модель). CPU контейнеру почти не нужен — модель на iGPU.
+    mem_limit: 8g
+    memswap_limit: 8g
+    cpus: 2
     volumes:
       - ollama-data:/root/.ollama
     restart: "no"

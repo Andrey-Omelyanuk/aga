@@ -96,7 +96,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // --- Набор агентов: дерево backend → api. LLM — подключение, созданное
     // ниже (дефолтное, с моделью): backend ходит к ollama-local, api — без
     // подключения (ходит к дефолтной LLM). Адрес и модель фиксированы — это
-    // контейнер ollama dev-стенда (`ollama:11434/v1`, модель qwen3:0.6b):
+    // контейнер ollama dev-стенда (`ollama:11434/v1`, модель granite4:tiny-h):
     // seed запускается в контейнере ядра той же compose-сети и пишет
     // подключение прямо в БД (bootstrap через env убран; ядро LLM из env не
     // читает — всё живёт в БД). Локально `cargo run -- seed` адрес не поменяет:
@@ -106,7 +106,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             name: "ollama-local".into(),
             api_url: "http://ollama:11434/v1".into(),
             api_key: None,
-            model_name: "qwen3:0.6b".into(),
+            model_name: "granite4:tiny-h".into(),
             native_tools: true,
             max_tokens: None,
             temperature: None,

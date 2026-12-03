@@ -67,10 +67,10 @@ make dev-e2e     # пересобрать core/agent/ws-1/ws-2 и прогнат
 `40-agent-cycle` нужны `50`/`60`), поэтому отдельный файл гоняй вместе с
 предыдущими.
 
-Настоящая LLM — по желанию: `E2E_LLM_MODEL=qwen3:4b make dev-e2e`. Модель
-должна быть в ollama стенда (`docker exec aga-ollama ollama pull qwen3:4b`).
-Маленькая `qwen3:0.6b` с инструментами не справляется; на CPU модель 4b
-думает минуты, поэтому по умолчанию этот тест пропущен.
+Настоящая LLM — по желанию: `E2E_LLM_MODEL=granite4:tiny-h make dev-e2e`
+(модель стенда, уже в ollama; другую — `docker exec aga-ollama ollama pull
+<модель>`). Прогон агента с настоящей LLM локально идёт минуты, поэтому по
+умолчанию этот тест пропущен.
 
 Что делает `run.sh`:
 1. Ждёт ядро (`401` на `/users`, `127.0.0.1:${PORT}` — порты стенда только на
@@ -109,7 +109,7 @@ kubectl на кластер (minikube) и jq.
   пароли — `alice-pass` / `bob-pass`.
 - Проект `git@github.com:Andrey-Omelyanuk/mobx-model-ui.git` с набором
   `ui-kit`: агент `ui` привязан к alice и отвечает от её имени.
-- LLM-подключение `ollama-local` (`http://ollama:11434/v1`, `qwen3:0.6b`) —
+- LLM-подключение `ollama-local` (`http://ollama:11434/v1`, `granite4:tiny-h`) —
   дефолтное.
 - Станции `ws-1`/`ws-2` в состоянии ready: `ws-1` держит alice (описание про
   backend), bob — гость в `/work/project/docs`; `ws-2` свободна. Сессия alice
@@ -251,7 +251,7 @@ websocket браузера. Здесь нашлись две ошибки ран
 - Keycloak realm `aga`; ядро отклоняет анонима (`401`), `/auth/login`
   редиректит (`307`).
 - В `ws-1`/`ws-2` есть git-репозиторий `/work/project`.
-- В ollama загружена `qwen3:0.6b`.
+- В ollama загружена `granite4:tiny-h`.
 - Фронт отвечает на `${AGA_FRONT_PORT:-8081}`; прокси раздаёт
   `dev.localhost`, `api.localhost`, `auth.localhost` (порт —
   `AGA_PROXY_PORT`, по умолчанию 80).
