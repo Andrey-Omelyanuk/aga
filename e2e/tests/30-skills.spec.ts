@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { as, closestWith } from './lib/ui';
+import { as } from './lib/ui';
 
 // Каталог скиллов и его история: alice и bob по очереди меняют один скилл,
 // история показывает каждое действие с автором — и остаётся после удаления.
@@ -46,8 +46,9 @@ test('skill: create, edit, rename, delete — history shows who did what', async
   // bob удаляет — с подтверждением; скилл уходит в «Удалённые».
   await bob.reload();
   await row(bob, RENAMED).getByRole('button', { name: 'Удалить' }).click();
-  const dialog = closestWith(bob.locator('h3', { hasText: 'Удалить способность?' }), 'Удалить');
-  await dialog.getByRole('button', { name: 'Удалить' }).click();
+  // Попап подтверждения — dialog с именем из заголовка (тег заголовка не важен).
+  const dialog = bob.getByRole('dialog', { name: 'Удалить способность?' });
+  await dialog.getByRole('button', { name: 'Удалить', exact: true }).click();
   await expect(bob.getByText('Способность удалена')).toBeVisible();
   const deleted = bob.locator('span.line-through', { hasText: RENAMED });
   await expect(deleted).toBeVisible();
