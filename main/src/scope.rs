@@ -168,12 +168,23 @@ pub fn guest_sandbox_command(root: &str, folder: &str, command: &str) -> String 
         format!("mount --bind {q} {q}; mount -o remount,{mode},bind {q} {q}")
     };
     let f = shell_quote(folder);
+    let r = shell_quote(root);
     let steps = [
         "set -e".to_string(),
         // Точка монтирования должна существовать и принадлежать гостю.
         format!("mkdir -p -- {f}"),
         format!("chown {WORKSTATION_USER}:{WORKSTATION_USER} -- {f}"),
-        bind(root, "ro"),
+        // Рабочая область — рекурсивно (в dev /work/project — отдельный
+        // volume: простой bind его бы не взял, и папки гостя внутри не было
+        // бы) и только на чтение — каждая точка монтирования под ней. Список
+        // собирается присваиванием: сбой awk остановит `set -e`, пустой список
+        // — проверка; иначе область осталась бы на запись.
+        format!("mount --rbind {r} {r}"),
+        format!(
+            "mounts=$(awk -v r={r} '$5 == r || index($5, r \"/\") == 1 {{ print $5 }}' /proc/self/mountinfo)"
+        ),
+        "[ -n \"$mounts\" ]".to_string(),
+        "for m in $mounts; do mount -o remount,ro,bind \"$m\" \"$m\"; done".to_string(),
         bind(folder, "rw"),
         bind("/home", "ro"),
         "mount -t tmpfs -o mode=1777 aga-tmp /tmp".to_string(),
@@ -224,7 +235,14 @@ mod tests {
     fn guest_sandbox_mounts_work_read_only_and_folder_writable() {
         let script = guest_sandbox_command("/work", "/work/project/docs", "touch x");
         assert!(script.starts_with("unshare -m sh -c "));
-        let ro_work = "mount -o remount,ro,bind '\\''/work'\\'' ";
+        // /work — рекурсивно (вложенные volume'ы), каждая точка под ней — ro.
+        let rbind = "mount --rbind '\\''/work'\\'' '\\''/work'\\''";
+        let ro_work = "do mount -o remount,ro,bind \"$m\" \"$m\"; done";
+        assert!(script.contains("/proc/self/mountinfo)"), "{script}");
+        assert!(
+            script.find(rbind).unwrap() < script.find(ro_work).unwrap(),
+            "{script}"
+        );
         let rw_own = "mount -o remount,rw,bind '\\''/work/project/docs'\\'' ";
         let ro_home = "mount -o remount,ro,bind '\\''/home'\\'' ";
         let (a, b, c) = (
@@ -253,19 +271,19 @@ mod tests {
 
     /// Скрипт в контейнере образа станции (privileged — как под станции).
     fn run_in_station(script: &str) -> String {
+        run_in_station_with(&[], script)
+    }
+
+    /// То же с дополнительными аргументами `docker run` (тома и т. п.).
+    fn run_in_station_with(extra: &[&str], script: &str) -> String {
         let image =
             std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
+        let setup = format!("{STATION_SETUP}\nset +e\n{script}");
+        let mut args = vec!["run", "--rm", "--privileged"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--entrypoint", "sh", &image, "-c", &setup]);
         let out = std::process::Command::new("docker")
-            .args([
-                "run",
-                "--rm",
-                "--privileged",
-                "--entrypoint",
-                "sh",
-                &image,
-                "-c",
-                &format!("{STATION_SETUP}\nset +e\n{script}"),
-            ])
+            .args(&args)
             .output()
             .expect("docker недоступен");
         let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -371,6 +389,33 @@ mod tests {
                 "orig",
                 "tmp-untouched"
             ],
+            "{out}"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn station_live_guest_boundary_holds_when_project_is_separate_volume() {
+        // Как в dev-стенде: /work/project — отдельная точка монтирования
+        // (named volume). Папка гостя внутри неё видна и пишется, остальное
+        // проекта и /work — только чтение.
+        let guest = guest_sandbox_command(
+            STATION_ROOT,
+            "/work/project/docs",
+            "echo g > note.txt && echo docs-ok; \
+             echo y > /work/project/README.md 2>/dev/null || echo readme-denied; \
+             touch /work/x 2>/dev/null || echo work-denied",
+        );
+        let out = run_in_station_with(
+            &["--mount", "type=tmpfs,destination=/work/project"],
+            &format!(
+                "{}\ncat /work/project/docs/note.txt /work/project/README.md",
+                as_root(&guest)
+            ),
+        );
+        assert_eq!(
+            out.lines().collect::<Vec<_>>(),
+            vec!["docs-ok", "readme-denied", "work-denied", "g", "orig"],
             "{out}"
         );
     }
