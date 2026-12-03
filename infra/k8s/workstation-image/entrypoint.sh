@@ -6,6 +6,13 @@ set -e
 # Собственный Docker-демон воркстейшна (DinD). dockerd работает root'ом внутри
 # контейнера; команды агента ядро выполняет через `docker exec -u 1000`, поэтому
 # файлы проекта в bind-mount принадлежат хостовому пользователю (uid 1000).
+# Протухшие pid-файлы от прошлого запуска: контейнер переживает рестарт
+# (docker restart, перезагрузка хоста) со своей файловой системой, а dockerd
+# убивается без уборки (PID 1 — sh, SIGTERM не ловит). Увидев старый
+# containerd.pid, dockerd считает containerd запущенным и ждёт его до
+# таймаута — станция не поднимается. Образ docker:dind убирает их в своём
+# entrypoint, мы его обходим — убираем сами.
+rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
 dockerd >/var/log/dockerd.log 2>&1 &
 i=0
 until docker info >/dev/null 2>&1; do
