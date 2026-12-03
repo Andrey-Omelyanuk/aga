@@ -676,10 +676,14 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
-/// Станция в списке для агента: имя, состояние, держатель, гости, описание.
-fn station_line(ws: &Workstation) -> String {
+/// Станция в списке для агента `me`: имя, состояние, держатель, гости,
+/// описание. Своя станция и свободная готовая помечены — маленькие модели
+/// иначе пропускают `take_station` и зовут `shell` на чужой.
+fn station_line(ws: &Workstation, me: i64) -> String {
     let holder = match &ws.holder_name {
+        Some(_) if ws.holder_id == Some(me) => "держатель — ты".to_string(),
         Some(name) => format!("держатель @{name}"),
+        None if ws.state == "ready" => "свободна — можно занять (take_station)".to_string(),
         None => "свободна".to_string(),
     };
     let guests = if ws.guests.is_empty() {
@@ -751,7 +755,22 @@ impl RuntimeStations {
             if list.is_empty() {
                 return Ok("Станций нет: их поднимает человек.".to_string());
             }
-            return Ok(list.iter().map(station_line).collect::<Vec<_>>().join("\n"));
+            let me = self.user_id;
+            let mut text = list
+                .iter()
+                .map(|ws| station_line(ws, me))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mine = list.iter().any(|ws| {
+                ws.holder_id == Some(me) || ws.guests.iter().any(|g| g.user_id == me)
+            });
+            if !mine {
+                text.push_str(
+                    "\nСвоей станции у тебя нет: займи свободную готовую (take_station), \
+                     только потом выполняй на ней команды (shell).",
+                );
+            }
+            return Ok(text);
         }
         let handle = str_arg(args, "station").ok_or("нужен аргумент station (ws-<номер>)")?;
         let ws = self.station(handle).await?;
@@ -870,7 +889,15 @@ impl Stations for RuntimeStations {
                 .chat_store
                 .station_access(ws.id, this.user_id)
                 .await
-                .map_err(|e| format!("{name}: {e}"))?;
+                .map_err(|e| match e {
+                    // Модель часто зовёт shell до take_station — подсказка, как
+                    // исправиться, чтобы она не сдавалась после отказа.
+                    StationError::NotYours => format!(
+                        "{name}: {e} — займи её (take_station), если она свободна; \
+                         список станций — инструмент stations"
+                    ),
+                    e => format!("{name}: {e}"),
+                })?;
             Ok(Placement {
                 executor: executor_for_workstation(Some(ws.id), &this.cluster),
                 access,
@@ -2144,6 +2171,9 @@ mod tests {
         let bob = user_id(&chat, "bob").await;
         let build = ready_station(&chat, "build").await;
         let spare = ready_station(&chat, "spare").await;
+        // Без своей станции агент видит подсказку занять свободную.
+        let list = tool(&runtime, alice, chat_id, "stations", serde_json::json!({})).await;
+        assert!(list.ends_with("\nСвоей станции у тебя нет: займи свободную готовую (take_station), только потом выполняй на ней команды (shell)."), "{list}");
         tool(
             &runtime,
             alice,
@@ -2152,6 +2182,10 @@ mod tests {
             serde_json::json!({"station": st(build)}),
         )
         .await;
+        // Своя станция помечена, подсказки занять больше нет.
+        let list = tool(&runtime, alice, chat_id, "stations", serde_json::json!({})).await;
+        assert!(list.contains(&format!("{} «build» — ready, держатель — ты", st(build))), "{list}");
+        assert!(!list.contains("Своей станции у тебя нет"), "{list}");
         tool(
             &runtime,
             alice,
@@ -2178,11 +2212,13 @@ mod tests {
         );
         assert!(
             list.contains(&format!(
-                "{} «spare» — ready, свободна\n  описание: —",
+                "{} «spare» — ready, свободна — можно занять (take_station)\n  описание: —",
                 st(spare)
             )),
             "{list}"
         );
+        // Гость — тоже при станции: подсказки занять нет.
+        assert!(!list.contains("Своей станции у тебя нет"), "{list}");
         llm.abort();
         cleanup(&file).await;
     }
@@ -2394,7 +2430,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            format!("{}: на этой станции ты не держатель и не гость", st(ws))
+            format!(
+                "{}: на этой станции ты не держатель и не гость — займи её (take_station), \
+                 если она свободна; список станций — инструмент stations",
+                st(ws)
+            )
         );
         llm.abort();
         cleanup(&file).await;
