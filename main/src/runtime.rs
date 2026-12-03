@@ -489,13 +489,16 @@ impl AgentRuntime {
             }
         };
 
-        let runner = Agent::with_stations(
+        let mut runner = Agent::with_stations(
             role_config,
             self.llm_client.clone(),
             self.trace_store.clone(),
             Arc::new(self.stations_for(job.author_id, job.chat_id)),
         )
         .with_thread_starter(self.thread_starter(job));
+        if let Ok(Some(user)) = self.chat_store.get_user(job.author_id).await {
+            runner = runner.with_chat_name(&user.name);
+        }
 
         let _ = self
             .chat_store
@@ -761,9 +764,9 @@ impl RuntimeStations {
                 .map(|ws| station_line(ws, me))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let mine = list.iter().any(|ws| {
-                ws.holder_id == Some(me) || ws.guests.iter().any(|g| g.user_id == me)
-            });
+            let mine = list
+                .iter()
+                .any(|ws| ws.holder_id == Some(me) || ws.guests.iter().any(|g| g.user_id == me));
             if !mine {
                 text.push_str(
                     "\nСвоей станции у тебя нет: займи свободную готовую (take_station), \
@@ -2184,7 +2187,10 @@ mod tests {
         .await;
         // Своя станция помечена, подсказки занять больше нет.
         let list = tool(&runtime, alice, chat_id, "stations", serde_json::json!({})).await;
-        assert!(list.contains(&format!("{} «build» — ready, держатель — ты", st(build))), "{list}");
+        assert!(
+            list.contains(&format!("{} «build» — ready, держатель — ты", st(build))),
+            "{list}"
+        );
         assert!(!list.contains("Своей станции у тебя нет"), "{list}");
         tool(
             &runtime,

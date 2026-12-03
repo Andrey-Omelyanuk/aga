@@ -109,7 +109,9 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             model_name: "granite4:tiny-h".into(),
             native_tools: true,
             max_tokens: None,
-            temperature: None,
+            // Маленькая модель при 0.7 (дефолт клиента) то и дело пересылает
+            // вопрос людям (ask_human) вместо ответа; при 0.2 — отвечает сама.
+            temperature: Some(0.2),
         })
         .await?;
     trace.set_default_llm(ollama).await?;

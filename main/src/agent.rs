@@ -275,7 +275,9 @@ pub fn tool_specs(stations: bool) -> Vec<serde_json::Value> {
             "type": "function",
             "function": {
                 "name": "ask_human",
-                "description": "Задать вопрос людям в чате и остановиться до ответа.",
+                "description": "Задать вопрос людям в чате и остановиться до ответа — только \
+                    если без решения, доступа или данных человека не продолжить. Вопрос, \
+                    заданный тебе, не пересылай — ответь сам.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -682,6 +684,9 @@ pub struct Agent {
     thread_starter: Option<ThreadStarter>,
     /// Предел времени одной команды (`command_timeout`; тесты укорачивают).
     command_timeout: Duration,
+    /// Имя пользователя, от которого агент пишет в чате (без `@`): упоминание
+    /// этого имени — обращение к самому агенту.
+    chat_name: Option<String>,
 }
 
 /// Итог прогона агента: финальный ответ или вопрос человеку (задача ставится
@@ -763,6 +768,7 @@ impl Agent {
             station_root: scope::STATION_ROOT.to_string(),
             thread_starter: None,
             command_timeout: command_timeout(),
+            chat_name: None,
         }
     }
 
@@ -799,6 +805,13 @@ impl Agent {
         self
     }
 
+    /// Имя, от которого агент пишет в чате: без него маленькие модели считают
+    /// `@имя` в вопросе кем-то другим и пересылают вопрос людям (`ask_human`).
+    pub fn with_chat_name(mut self, name: &str) -> Self {
+        self.chat_name = Some(name.trim_start_matches('@').to_string());
+        self
+    }
+
     /// Системный промпт: правила агента (описание + скиллы), общая инструкция,
     /// протокол инструментов по режиму и список разрешённых инструментов.
     fn system_prompt(&self) -> String {
@@ -812,8 +825,15 @@ impl Agent {
         } else {
             self.role_config.tools.join(", ")
         };
+        let identity = match &self.chat_name {
+            Some(name) => format!(
+                "В чате ты — @{name}. Сообщение с @{name} — задача тебе: выполни её сам, \
+                 не пересылай и не переспрашивай.\n"
+            ),
+            None => String::new(),
+        };
         format!(
-            "{}\n\n{}\n{}\nРазрешённые инструменты: {tools}.",
+            "{}\n\n{identity}{}\n{}\nРазрешённые инструменты: {tools}.",
             self.role_config.prompt.trim(),
             COMMON_PROMPT.trim(),
             protocol.trim()
@@ -1498,6 +1518,31 @@ mod tests {
             command_allowed(&tools, "cat > f <<EOF\nx\nEOF\nrm f"),
             Err("rm".into())
         );
+    }
+
+    #[tokio::test]
+    async fn chat_name_tells_the_model_who_it_is() {
+        let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
+        let (store, file) = store().await;
+        let agent = Agent::with_executor(
+            role(&["echo"], Some(url), true),
+            LlmClient::new(),
+            store,
+            Executor::Sh,
+        )
+        .with_chat_name("@alice");
+        agent.run("t-name", task(), None).await.unwrap();
+        let bodies = bodies.lock().unwrap().clone();
+        let system = bodies[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            system.contains("В чате ты — @alice. Сообщение с @alice — задача тебе: выполни её сам"),
+            "{system}"
+        );
+        llm.abort();
+        cleanup(&file).await;
     }
 
     #[tokio::test]

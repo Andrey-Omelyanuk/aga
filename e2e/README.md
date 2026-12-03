@@ -109,8 +109,8 @@ kubectl на кластер (minikube) и jq.
   пароли — `alice-pass` / `bob-pass`.
 - Проект `git@github.com:Andrey-Omelyanuk/mobx-model-ui.git` с набором
   `ui-kit`: агент `ui` привязан к alice и отвечает от её имени.
-- LLM-подключение `ollama-local` (`http://ollama:11434/v1`, `granite4:tiny-h`) —
-  дефолтное.
+- LLM-подключение `ollama-local` (`http://ollama:11434/v1`, `granite4:tiny-h`,
+  температура 0.2) — дефолтное.
 - Станции `ws-1`/`ws-2` в состоянии ready: `ws-1` держит alice (описание про
   backend), bob — гость в `/work/project/docs`; `ws-2` свободна. Сессия alice
   «Сессия: backend» — чат проекта, станции у неё нет.
