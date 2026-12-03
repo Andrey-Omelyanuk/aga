@@ -19,7 +19,7 @@ test('workstation down: marked in the UI, the agent cannot take it', async ({ br
   const bob = await as(browser, 'bob');
   await openSessionChat(bob);
   await send(bob, '@alice займи станцию ws-2');
-  await expect(agentReply(bob, /Готово \(e2e mock\).*не готова \(состояние: down\)/)).toBeVisible({
+  await expect(agentReply(bob, /Готово \(e2e mock\).*не готова \(состояние: down\)/s)).toBeVisible({
     timeout: 2 * 60_000,
   });
 });

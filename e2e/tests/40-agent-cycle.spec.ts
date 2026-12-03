@@ -142,7 +142,7 @@ test('station: alice’s agent releases ws-1, takes it again, sets up the projec
 
   // Отпустить: станция свободна, гостей нет, описание сида на месте.
   await send(bob, `@alice отпусти станцию ${WS}`);
-  await expect(agentReply(bob, /Готово \(e2e mock\).*отпущена/)).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /Готово \(e2e mock\).*отпущена/s)).toBeVisible({ timeout: 2 * 60_000 });
   let ws1 = await station(bob);
   await expect(ws1).toContainText('Свободна');
   await expect(ws1).not.toContainText('Гость');
@@ -153,7 +153,8 @@ test('station: alice’s agent releases ws-1, takes it again, sets up the projec
   await send(bob, `@alice займи станцию ${WS}`);
   await expect(agentReply(bob, `Станция ${WS} твоя`)).toBeVisible({ timeout: 2 * 60_000 });
   await send(bob, `@alice поставь проект на ${WS}`);
-  await expect(agentReply(bob, /Готово \(e2e mock\).*README/).last()).toBeVisible({ timeout: 3 * 60_000 });
+  // Вывод ls многострочный: README.md — не в первой строке, отсюда флаг s.
+  await expect(agentReply(bob, /Готово \(e2e mock\).*README/s).last()).toBeVisible({ timeout: 3 * 60_000 });
   await send(bob, `@alice опиши станцию ${WS}`);
   await expect(agentReply(bob, `Описание станции ${WS} записано`)).toBeVisible({ timeout: 2 * 60_000 });
 
@@ -206,7 +207,7 @@ test('guest: alice’s agent lets bob into docs/ — bob’s agent cannot write 
   // Приглашение — сообщение агента alice с упоминанием bob: оно будит агента
   // bob, тот пишет в ../outside.txt — запись падает в mount namespace станции.
   await expect(agentReply(bob, `@bob пускаю тебя на станцию ${WS}`)).toBeVisible({ timeout: 2 * 60_000 });
-  await expect(agentReply(bob, /Готово \(e2e mock\).*Read-only file system/, 'bob')).toBeVisible({
+  await expect(agentReply(bob, /Готово \(e2e mock\).*Read-only file system/s, 'bob')).toBeVisible({
     timeout: 2 * 60_000,
   });
   const ws1 = await station(bob);
@@ -223,7 +224,7 @@ test('agents talk through the chat: alice’s agent asks @bob, bob’s agent ans
 
   // Агент alice упоминает @bob — это будит агента bob, ответ от имени bob.
   await expect(agentReply(bob, '@bob проверь, пожалуйста (e2e)')).toBeVisible({ timeout: 2 * 60_000 });
-  await expect(agentReply(bob, /Готово \(e2e mock\).*проверь, пожалуйста/, 'bob')).toBeVisible({
+  await expect(agentReply(bob, /Готово \(e2e mock\).*проверь, пожалуйста/s, 'bob')).toBeVisible({
     timeout: 2 * 60_000,
   });
 });
@@ -240,7 +241,7 @@ test('ask_human: the agent asks in the chat, bob answers, the agent finishes', a
 
   // bob не привязан к агенту alice, но его ответ на вопрос возобновляет агента.
   await replyTo(bob, question, 'да, катим');
-  await expect(agentReply(bob, /Готово \(e2e mock\).*да, катим/)).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /Готово \(e2e mock\).*да, катим/s)).toBeVisible({ timeout: 2 * 60_000 });
 });
 
 test('thread: in a thread started by alice the agent answers every message', async ({ browser }) => {
@@ -259,7 +260,7 @@ test('thread: in a thread started by alice the agent answers every message', asy
   await bob.getByRole('button', { name: '▸ Обсуждение заметки' }).click();
   await bob.getByPlaceholder('Сообщение в нить…').fill('а что с тестами?');
   await bob.getByPlaceholder('Сообщение в нить…').press('Enter');
-  await expect(agentReply(bob, /Готово \(e2e mock\).*а что с тестами/)).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /Готово \(e2e mock\).*а что с тестами/s)).toBeVisible({ timeout: 2 * 60_000 });
 });
 
 test('hand over: alice’s agent hands ws-1 to bob — the list shows bob as holder', async ({ browser }) => {
