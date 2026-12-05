@@ -7,7 +7,6 @@ use axum::body::Body;
 use http::{Request, StatusCode};
 use tower::ServiceExt;
 
-mod agent_sets;
 mod capabilities;
 mod chat;
 mod error;

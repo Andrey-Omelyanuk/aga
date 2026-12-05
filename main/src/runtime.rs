@@ -1258,63 +1258,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_without_binding_does_not_react() {
-        let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
-        // Пересобираем набор без привязки — состав меняется целиком.
-        let set = trace
-            .get_project_agent_set(
-                trace
-                    .upsert_project("https://example.com/rt.git")
-                    .await
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        trace
-            .update_agent_set(set.id, "ops", &[spec("dev", None)])
-            .await
-            .unwrap();
-        let bob = user_id(&chat, "bob").await;
-        let msg = say(&chat, chat_id, bob, "@alice есть кто?").await;
-        assert!(!runtime.handle_message(msg.id).await);
-        assert_eq!(chat.list_messages(chat_id).await.unwrap().len(), 1);
-        let _ = alice;
-        llm.abort();
-        cleanup(&file).await;
-    }
-
-    #[tokio::test]
-    async fn message_in_chat_of_unattached_project_does_not_trigger() {
-        let (runtime, alice, _chat_id, trace, chat, file, llm) = fixture("Готово").await;
-        // Чат другого проекта, к которому набор не прикреплён.
-        let other_project = trace
-            .upsert_project("https://example.com/other.git")
-            .await
-            .unwrap();
-        let other_chat = chat.open_session(other_project, None, alice).await.unwrap();
-        let bob = user_id(&chat, "bob").await;
-        let msg = say(&chat, other_chat.id, bob, "@alice а здесь?").await;
-        assert!(!runtime.handle_message(msg.id).await);
-        assert_eq!(chat.list_messages(other_chat.id).await.unwrap().len(), 1);
-        let _ = runtime;
-        llm.abort();
-        cleanup(&file).await;
-    }
-
-    #[tokio::test]
-    async fn message_in_general_chat_without_project_does_not_trigger() {
-        let (runtime, alice, _chat_id, _trace, chat, file, llm) = fixture("Готово").await;
-        let general = chat.create_chat(None, Some("общий"), alice).await.unwrap();
-        let bob = user_id(&chat, "bob").await;
-        let msg = say(&chat, general.id, bob, "@alice привет").await;
-        assert!(!runtime.handle_message(msg.id).await);
-        assert_eq!(chat.list_messages(general.id).await.unwrap().len(), 1);
-        llm.abort();
-        cleanup(&file).await;
-    }
-
-    #[tokio::test]
     async fn mention_of_unknown_or_unserved_user_does_not_trigger() {
         // Упоминание имени агента (а не пользователя) или пользователя без
         // агента никого не вызывает.

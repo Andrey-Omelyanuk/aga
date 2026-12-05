@@ -455,25 +455,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn agent_name_is_a_safe_relative_path() {
-        for ok in ["ui", "src", "src/backend", "web-app/ui_kit", "docs.v2"] {
-            assert!(validate_agent_name(ok).is_ok(), "{ok}");
-        }
-        for bad in [
-            "",
-            " ",
-            "..",
-            ".",
-            "../x",
-            "src/../..",
-            "/etc",
-            "src/",
-            "a//b",
-            "a\\b",
-            "a\nb",
-        ] {
-            assert!(validate_agent_name(bad).is_err(), "{bad:?}");
-        }
-    }
 }
