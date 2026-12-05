@@ -1,17 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { PROJECT_GIT_URL, api } from './lib/stand';
+import { PROJECT_GIT_URL } from './lib/stand';
 import { agentReply, as, card, messages, replyTo, send } from './lib/ui';
 
 // Рабочий цикл агентов через веб-клиент: alice и bob — два браузера на одном
-// стенде. Шаги идут по очереди и продолжают друг друга: сессия из первого
-// шага — чат для остальных. Станцию ws-1 сид отдаёт alice (bob — гость в
-// docs/), ws-2 свободна. Описание — e2e/README.md.
+// стенде. Шаги идут по очереди и продолжают друг друга: сессия — чат для
+// остальных. Проект ведёт команда ui (alice — админ); агент alice — её замена,
+// в сиде выключен. Станцию ws-1 сид отдаёт alice (bob — гость в docs/), ws-2
+// свободна. Описание — e2e/README.md.
 test.describe.configure({ mode: 'serial' });
 
 const WS = 'ws-1';
 const SESSION_TITLE = 'e2e: mobx-model-ui';
-const TEAM = `e2e-team-${Date.now()}`;
 
 let chatPath = '';
 
@@ -24,11 +24,46 @@ async function inSession(page: Page) {
   await page.goto(chatPath);
 }
 
+/** Карточка списка на странице «Команды»/«Агенты»: заголовок с тем же именем
+ *  есть и у редактора выбранной записи справа — берём первую, из списка. */
+function listCard(page: Page, title: RegExp) {
+  return card(page, title).first();
+}
+
 /** Карточка станции на странице станций. */
 async function station(page: Page, ws = WS) {
   await page.goto('/workstations');
   return card(page, new RegExp(`^${ws}\\b`));
 }
+
+test('team: alice, admin of team ui, adds bob on the Teams page', async ({ browser }) => {
+  const alice = await as(browser, 'alice');
+  await alice.goto('/config/teams');
+  await listCard(alice, /^ui$/).click();
+  await alice.getByLabel('— добавить пользователя —').selectOption({ label: '@bob' });
+  await alice.getByLabel('Роль нового члена').selectOption({ label: 'участник' });
+  await alice.getByRole('button', { name: 'Добавить', exact: true }).click();
+  await expect(alice.getByText('Пользователь добавлен')).toBeVisible();
+  // Состав команды в списке: bob — участник, проект команды на месте.
+  await expect(listCard(alice, /^ui$/)).toContainText('@bob · участник');
+  await expect(listCard(alice, /^ui$/)).toContainText(PROJECT_GIT_URL);
+});
+
+test('agents: alice turns on her stand-in agent; bob cannot switch it', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  const alice = await as(browser, 'alice');
+  await alice.goto('/config/agents');
+  const agent = listCard(alice, /^@alice/);
+  await expect(agent).toContainText('выключен');
+  // Привязывать агентов участник не может — формы привязки у alice нет.
+  await expect(alice.getByRole('button', { name: 'Привязать агента' })).toHaveCount(0);
+  await agent.getByRole('button', { name: 'Включить' }).click();
+  await expect(agent).toContainText('включён');
+  // Чужой агент: у агента coder выключателя для alice нет.
+  await expect(listCard(alice, /^@coder/).getByRole('button', { name: /Включить|Выключить/ })).toHaveCount(0);
+  await bob.goto('/config/agents');
+  await expect(listCard(bob, /^@alice/)).toContainText('включён');
+});
 
 test('session: alice opens a session by the project — no station to choose', async ({ browser }) => {
   const alice = await as(browser, 'alice');
@@ -79,7 +114,7 @@ test('agent: a message without @alice does not wake the agent', async ({ browser
   await expect(agentReply(bob)).toHaveCount(before);
 });
 
-test('team: bob adds a mock LLM and builds a two-agent set in the editor', async ({ browser }) => {
+test('agents: bob points alice’s agent at a mock LLM and binds an agent to bob', async ({ browser }) => {
   test.skip(!chatPath, 'нет сессии из первого шага');
   const bob = await as(browser, 'bob');
 
@@ -92,48 +127,36 @@ test('team: bob adds a mock LLM and builds a two-agent set in the editor', async
   await bob.getByRole('button', { name: 'Создать подключение' }).click();
   await expect(bob.getByText('Не удалось')).toHaveCount(0);
 
-  // Набор — в редакторе: корневой агент (слушает alice, держит станцию) и
-  // дочерний агент docs (слушает bob, гость станции).
-  await bob.goto('/config/agent-sets');
-  await bob.getByPlaceholder('Имя нового набора').fill(TEAM);
-  await bob.getByRole('button', { name: 'Создать набор' }).click();
-  await expect(bob.getByText('Набор создан')).toBeVisible();
-  await card(bob, new RegExp(`^${TEAM}`)).getByRole('button', { name: 'Редактировать' }).click();
+  // Агенты — на странице «Агенты»: агент alice уже есть (сид), агента bob
+  // админ привязывает к пользователю без агента.
+  await bob.goto('/config/agents');
+  await bob.getByLabel('— пользователь нового агента —').selectOption({ label: '@bob' });
+  await bob.getByRole('button', { name: 'Привязать агента' }).click();
+  await expect(bob.getByText('Агент привязан')).toBeVisible();
 
-  const team = fixture('team.json');
-  const folders = bob.getByPlaceholder('папка агента (путь в проекте)');
-  for (const [i, agent] of team.agents.entries()) {
-    await bob.getByRole('button', { name: '+ Агент' }).click();
-    await folders.nth(i).fill(agent.name);
-    // Карточка агента — ближайший предок с полем правил.
-    const form = folders.nth(i).locator('xpath=ancestor::*[.//textarea[@placeholder="Правила агента"]][1]');
-    if (agent.parent) {
-      await form.locator('select').filter({ hasText: '— нет родителя —' }).selectOption({ label: agent.parent });
-    }
-    await form.locator('select[title="Подключение к LLM"]').selectOption({ label: conn.name });
-    await form.locator('select[title^="Пользователь чата"]').selectOption({ label: `@${agent.listen}` });
-    await form.getByPlaceholder('Правила агента').fill(agent.rules);
+  const { agents } = fixture('agents.json');
+  for (const agent of agents) {
+    await listCard(bob, new RegExp(`^@${agent.user}`)).click();
+    await bob.getByLabel('Подключение к LLM').selectOption({ label: conn.name });
+    await bob.getByLabel('Правила агента').fill(agent.rules);
     for (const tool of agent.tools) {
-      await form.getByPlaceholder('имя инструмента').fill(tool);
-      await form.getByRole('button', { name: 'Добавить' }).click();
+      await bob.getByPlaceholder('имя инструмента').fill(tool);
+      await bob.getByRole('button', { name: 'Добавить', exact: true }).click();
       // Чип инструмента: имя и «×» (title «Удалить инструмент»).
-      const chip = form.locator('span', { has: bob.locator('button[title="Удалить инструмент"]'), hasText: tool });
-      await expect(chip).toBeVisible();
+      const chip = bob.locator('span', { has: bob.locator('button[title="Удалить инструмент"]'), hasText: tool });
+      await expect(chip.first()).toBeVisible();
     }
+    await bob.getByRole('button', { name: 'Сохранить агента' }).click();
+    await expect(bob.getByText('Агент сохранён').last()).toBeVisible();
   }
-  await bob.getByRole('button', { name: 'Сохранить набор' }).click();
-  await expect(bob.getByText('Набор сохранён')).toBeVisible();
 
-  // После перезагрузки набор на месте: два агента.
+  // После перезагрузки агенты на месте: пользователь, состояние, инструменты.
   await bob.reload();
-  const saved = card(bob, new RegExp(`^${TEAM}`));
-  await expect(saved).toContainText('Агентов: 2');
-  for (const agent of team.agents) await expect(saved).toContainText(agent.name);
-
-  // Привязки набора к проекту в веб-клиенте нет — через API.
-  const set = (await api<any[]>('bob', 'GET', '/agent-sets')).find((s) => s.name === TEAM);
-  const project = (await api<any[]>('bob', 'GET', '/projects')).find((p) => p.git_url === PROJECT_GIT_URL);
-  await api('bob', 'POST', `/projects/${project.id}/agent-set`, { agent_set_id: set.id });
+  for (const agent of agents) {
+    const saved = listCard(bob, new RegExp(`^@${agent.user}`));
+    await expect(saved).toContainText('включён');
+    for (const tool of agent.tools) await expect(saved).toContainText(tool);
+  }
 });
 
 test('station: alice’s agent releases ws-1, takes it again, sets up the project and describes it', async ({ browser }) => {

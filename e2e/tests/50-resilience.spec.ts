@@ -4,7 +4,7 @@ import { agentReply, as, messages, openChat, openSessionChat, send } from './lib
 
 // Устойчивость: перезапуски Centrifugo и агент-рантайма посреди работы.
 // Браузер и рантайм переподключаются сами, сообщения не теряются и не
-// дублируются. Нужен набор e2e-team из 40-agent-cycle (агент alice на mock).
+// дублируются. Нужен агент alice на mock из 40-agent-cycle (включён, bob в команде).
 test.describe.configure({ mode: 'serial' });
 const run = Date.now();
 

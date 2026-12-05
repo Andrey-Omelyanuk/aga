@@ -150,10 +150,13 @@ curl -sf -H "Authorization: Bearer $ALICE" "$SERVER/users" >/dev/null
 BOB=$(get_token bob bob-pass)
 [ -n "$BOB" ]
 
-echo "==> project registered by git url (2)"
+echo "==> project registered by git url with its team (2)"
+TEAM_ID=$(curl -sf -H "Authorization: Bearer $ALICE" -X POST "$SERVER/teams" \
+  -H 'content-type: application/json' \
+  -d "{\"name\": \"k8s-verify-$(date +%s)\"}" | jq -r '.id')
 PROJECT_ID=$(curl -sf -H "Authorization: Bearer $ALICE" -X POST "$SERVER/projects" \
   -H 'content-type: application/json' \
-  -d "{\"git_url\": \"$REPO\"}" | jq -r '.id')
+  -d "{\"git_url\": \"$REPO\", \"team_id\": $TEAM_ID}" | jq -r '.id')
 echo "project id=$PROJECT_ID"
 
 echo "==> workstation creates its own pod (2)"

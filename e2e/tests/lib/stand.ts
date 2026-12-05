@@ -1,19 +1,20 @@
 import { execFileSync } from 'node:child_process';
-// Доступ к стенду мимо браузера — только для подготовки, которой нет в
-// веб-клиенте (привязка набора агентов к проекту) или которая не является
-// предметом проверки. Всё, что проверяется, делается через UI.
+// Доступ к стенду мимо браузера — только для подготовки, которая не является
+// предметом проверки (агент на настоящей LLM, упавшая станция). Всё, что
+// проверяется, делается через UI.
 
 export const CORE = process.env.E2E_CORE ?? 'http://localhost:8080';
 export const KEYCLOAK = process.env.E2E_KEYCLOAK ?? 'http://localhost:8082';
 
-/** Учётки realm Keycloak стенда, совпадают с сидом (`aga seed`). */
+/** Учётки realm Keycloak стенда, совпадают с сидом (`aga seed`). Учётки
+ *  агентов (coder, reviewer) — без пароля, войти под ними нельзя. */
 export const USERS = {
   alice: { login: 'alice', password: 'alice-pass' }, // participant
   bob: { login: 'bob', password: 'bob-pass' }, // admin
 } as const;
 export type UserName = keyof typeof USERS;
 
-/** Проект сида с набором ui-kit: агент `ui` обслуживает alice. */
+/** Проект сида, который ведёт команда ui (alice — админ). */
 export const PROJECT_GIT_URL = 'git@github.com:Andrey-Omelyanuk/mobx-model-ui.git';
 
 export const authFile = (user: UserName) => `.auth/${user}.json`;

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { PROJECT_GIT_URL, api } from './lib/stand';
+import { api } from './lib/stand';
 import { agentReply, as, openSessionChat, send } from './lib/ui';
 
 // Настоящая LLM делает работу в станции: создаёт файл командой shell.
@@ -23,31 +23,33 @@ test(`real LLM (${MODEL}): the agent creates a file in the station`, async ({ br
     // стабильнее работают с инструментами.
     temperature: 0.2,
   });
-  const alice = await api('alice', 'GET', '/users/me');
-  const set = await api('bob', 'POST', '/agent-sets', {
-    name: `e2e-real-${Date.now()}`,
-    agents: [
-      {
-        name: 'worker',
-        description:
-          'Ты агент в git-проекте. Сначала займи станцию инструментом take_station, ' +
-          'потом выполняй просьбы командами через инструмент shell на этой станции. ' +
-          'Файл создавай командой echo с перенаправлением. Отвечай кратко.',
-        tools: ['ls', 'cat'],
-        max_iterations: 6,
-        llm_id: llm.id,
-        parent: null,
-        skills: [],
-        listen_user_id: alice.id,
-      },
-    ],
+  // Агент alice (сид; 40-agent-cycle включил его и перевёл на mock) — на
+  // время теста на настоящей LLM; после теста — прежние настройки.
+  const agent = (await api<any[]>('bob', 'GET', '/agents')).find((a) => a.user_name === 'alice');
+  const settings = (a: any) => ({
+    user_id: a.user_id,
+    description: a.description,
+    tools: a.tools,
+    max_iterations: a.max_iterations,
+    llm_id: a.llm_id,
+    skills: a.skills,
+    mcp: a.mcp,
+    enabled: a.enabled,
   });
-  const project = (await api<any[]>('bob', 'GET', '/projects')).find((p) => p.git_url === PROJECT_GIT_URL);
-  // После теста — как было: прежний набор проекта (e2e-team на mock из
-  // 40-agent-cycle) и свободная ws-2; на них работает 90-workstation-down.
+  const previous = settings(agent);
+  await api('bob', 'PATCH', `/agents/${agent.id}`, {
+    ...previous,
+    description:
+      'Ты агент в git-проекте. Сначала займи станцию инструментом take_station, ' +
+      'потом выполняй просьбы командами через инструмент shell на этой станции. ' +
+      'Файл создавай командой echo с перенаправлением. Отвечай кратко.',
+    tools: ['ls', 'cat'],
+    max_iterations: 6,
+    llm_id: llm.id,
+    enabled: true,
+  });
+  // После теста — свободная ws-2: на ней работает 90-workstation-down.
   const ws = (await api<any[]>('bob', 'GET', '/workstations')).find((w) => w.name === 'ws-2');
-  const previous = await api<any>('bob', 'GET', `/projects/${project.id}/agent-set`).catch(() => null);
-  await api('bob', 'POST', `/projects/${project.id}/agent-set`, { agent_set_id: set.id });
 
   try {
     const bob = await as(browser, 'bob');
@@ -64,8 +66,6 @@ test(`real LLM (${MODEL}): the agent creates a file in the station`, async ({ br
       .toContain(FILE);
   } finally {
     await api('bob', 'POST', `/workstations/${ws.id}/release`);
-    if (previous) {
-      await api('bob', 'POST', `/projects/${project.id}/agent-set`, { agent_set_id: previous.id });
-    }
+    await api('bob', 'PATCH', `/agents/${agent.id}`, previous);
   }
 });
