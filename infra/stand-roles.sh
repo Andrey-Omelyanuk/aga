@@ -40,4 +40,5 @@ sso:
   end_session_url: ${KC_PUBLIC}/realms/${REALM}/protocol/openid-connect/logout
   client_id: aga
   client_secret: $(q "$AGA_KC_CLIENT_SECRET")
+  users_url: http://keycloak:8080/admin/realms/${REALM}/users
 EOF

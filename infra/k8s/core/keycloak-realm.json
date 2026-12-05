@@ -21,6 +21,7 @@
       "secret": "${AGA_KC_CLIENT_SECRET}",
       "publicClient": false,
       "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
       "redirectUris": ["${AGA_KC_API_URL}/auth/callback"],
       "webOrigins": ["+"],
       "attributes": {
@@ -50,6 +51,32 @@
       "lastName": "Админ",
       "credentials": [{ "type": "password", "value": "bob-pass", "temporary": false }],
       "realmRoles": ["admin", "participant"]
+    },
+    {
+      "username": "coder",
+      "id": "3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c",
+      "enabled": true,
+      "email": "coder@aga.test",
+      "emailVerified": true,
+      "firstName": "Кодер",
+      "lastName": "Агент",
+      "realmRoles": ["participant"]
+    },
+    {
+      "username": "reviewer",
+      "id": "4d4d4d4d-4d4d-4d4d-8d4d-4d4d4d4d4d4d",
+      "enabled": true,
+      "email": "reviewer@aga.test",
+      "emailVerified": true,
+      "firstName": "Ревьюер",
+      "lastName": "Агент",
+      "realmRoles": ["participant"]
+    },
+    {
+      "username": "service-account-aga",
+      "enabled": true,
+      "serviceAccountClientId": "aga",
+      "clientRoles": { "realm-management": ["view-users"] }
     }
   ]
 }

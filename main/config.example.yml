@@ -1,7 +1,7 @@
 # Пример runtime-конфига для локального запуска.
 # Копируется в config/roles.yaml через `make init`.
-# Агентов больше не задают глобальные роли — их определяет AgentSet проекта
-# (см. /agent-sets), который живёт в БД и настраивается через API.
+# Агентов больше не задают глобальные роли: агент привязывается к
+# пользователю (см. /agents), проект ведёт команда (/teams) — всё в БД.
 #
 # Блоки до `sso:` попадают в dev-roles.yaml и стендовый roles.yaml
 # (infra/stand-roles.sh); centrifuge- и sso-блоки там стендовые — с секретами
@@ -29,3 +29,6 @@ sso:
   end_session_url: null   # .../protocol/openid-connect/logout (для /auth/logout)
   client_id: null
   client_secret: null
+  users_url: null         # .../admin/realms/<realm>/users — пользователи realm в aga без входа
+                          # (учётки агентов без пароля); токен — client credentials клиента
+                          # (сервисная учётка с ролью realm-management/view-users)

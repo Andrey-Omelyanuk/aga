@@ -12,7 +12,7 @@
   манифесты стенда
   (`k8s/core/`, `k8s/front/`), воркстейшны как поды Kubernetes (`k8s/`).
 - **Не делает:** не содержит логики приложения (это `main/src/` и `front/`),
-  не управляет наборами агентов (AgentSet — это `main/src/` и API).
+  не управляет командами и агентами (это `main/src/` и API).
 
 ## Architecture
 - `main/Dockerfile` — мультистейдж-сборка бинарника ядра; в финальном образе
@@ -81,6 +81,12 @@
   производных: `infra/dev-roles.yaml` (0600, в .gitignore), env контейнеров
   compose, k8s Secret'ы `aga-stand` / `aga-roles` / `aga-ssh-env`. Литералов в
   репо нет; тестовые учётки realm (`alice`/`bob`) — фикстура e2e, не секрет.
+- Realm aga (`k8s/core/keycloak-realm.json`): у клиента `aga` включена
+  сервисная учётка с ролью `realm-management/view-users` — ядро по
+  `sso.users_url` (`stand-roles.sh`: `/admin/realms/aga/users`) подтягивает
+  пользователей realm в aga без их входа. Учётки агентов (`coder`,
+  `reviewer`) заведены без пароля: войти под ними нельзя, агент к ним
+  привязывается в aga.
 - Адреса стенда сравниваются строкой: Keycloak пускает только redirect_uri
   `<api>/auth/callback` и post-logout `<front>`; при порте 80
   браузер пишет адрес без `:80`, поэтому makefile считает
@@ -134,8 +140,9 @@
 - `make dev-verify` проверяет и границы: порты только на loopback, Keycloak
   принимает redirect_uri ядра и отвергает чужой.
 - Вход в Keycloak — тестовые учётки `alice`/`alice-pass` (participant) и
-  `bob`/`bob-pass` (admin); фиксированные `sso_subject` заданы в
-  `k8s/core/keycloak-realm.json` и совпадают с участниками сида (`aga seed`).
+  `bob`/`bob-pass` (admin); учётки агентов `coder`/`reviewer` — без пароля;
+  фиксированные `sso_subject` заданы в `k8s/core/keycloak-realm.json` и
+  совпадают с пользователями сида (`aga seed`).
 - `make k8s-deploy` (сам ждёт rollout core/agent/front) — стенд поднят, API
   отвечает.
 - Критерий: ядро отвечает на HTTP, фронт раздаёт SPA, воркстейшн поднимается
