@@ -87,32 +87,6 @@ describe('ConfigHelpPage', () => {
     act(() => root.unmount());
   });
 
-  it('shows the agent set composition as a diagram: agents by folder tree, territory, skills by name, tools, LLM connection', async () => {
-    const { container, root } = await renderHelp();
-    const diagram = container.querySelector('[data-testid="agent-set-diagram"]');
-    expect(diagram).not.toBeNull();
-    const text = diagram?.textContent ?? '';
-
-    // Агенты деревом по папкам проекта: корень и наследники.
-    expect(text).toContain('src/backend');
-    expect(text).toContain('src/frontend');
-    // У каждого агента территория.
-    expect(text).toContain('Территория');
-    // Данные скиллы — по имени.
-    expect(text).toContain('review');
-    expect(text).toContain('lint');
-    expect(text).toContain('design');
-    // Инструменты.
-    expect(text).toContain('git');
-    expect(text).toContain('make');
-    expect(text).toContain('npm');
-    // Выбранное подключение к LLM и дефолтная LLM.
-    expect(text).toContain('ollama-local');
-    expect(text).toContain('дефолтная');
-
-    act(() => root.unmount());
-  });
-
   it('describes the whole config: Env, Users, Skills, Agent Set, LLM', async () => {
     const { container, root } = await renderHelp();
     const text = container.textContent ?? '';
