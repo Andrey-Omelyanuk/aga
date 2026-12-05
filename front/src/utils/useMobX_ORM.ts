@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { config } from 'mobx-model-ui';
-import { useLocation, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 // Синхронизация mobx-model-ui (Variable/Input с syncURL) с URL-строкой.
 // Вызывается один раз в корневом layout — до создания любых syncURL-входов.
@@ -8,12 +8,17 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 const url_changed_callbacks = new Set<(params: URLSearchParams) => void>();
 
 const useMobX_ORM = () => {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const location = useLocation();
+  const navigate = useNavigate();
 
+  // Параметры пишем в адрес, открытый сейчас (window.location), а не в адрес
+  // последней отрисовки layout: ответ запроса (autoReset активного проекта)
+  // может прийти между кликом по ссылке и перерисовкой — относительный
+  // `?project=` от старого адреса вернул бы пользователя на прошлую страницу.
   config.UPDATE_SEARCH_PARAMS = (search_params: URLSearchParams) => {
-    if (search_params.toString() === searchParams.toString()) return;
-    setSearchParams(search_params);
+    if (search_params.toString() === new URLSearchParams(window.location.search).toString()) return;
+    navigate({ pathname: window.location.pathname, search: `?${search_params.toString()}` });
   };
   config.WATCH_URL_CHANGES = (callback: (params: URLSearchParams) => void) => {
     url_changed_callbacks.add(callback);
