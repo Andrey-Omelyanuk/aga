@@ -1,79 +1,4 @@
-use serde::{Deserialize, Serialize};
-
 use crate::shell::quote as shell_quote;
-use crate::trace::AgentDef;
-
-/// Территория агента в дереве набора: папка его узла (имя агента как путь) и
-/// папки наследников. Справочно — для страницы набора: на станции она не
-/// действует (там хозяин — держатель, гости пишут в папку от держателя).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Territory {
-    /// Папка узла агента. Пустая строка — корень проекта.
-    pub folder: String,
-    /// Папки наследников: территория агента заканчивается перед ними.
-    pub excludes: Vec<String>,
-}
-
-/// Территория агента по его узлу в дереве набора: папка узла минус папки
-/// наследников (имена агентов — пути папок проекта).
-pub fn territory_for_list(agents: &[AgentDef], agent: &AgentDef) -> Territory {
-    // Корень дерева набора — корень проекта (папка ""), а не имя агента:
-    // дерево повторяет иерархию папок проекта, а у корня папки-родителя нет.
-    // Имя корня — метка слоя проекта (например, `ui` библиотеки), папкой в
-    // репозитории оно не является; у наследников папка — их имя.
-    let folder = if agent.parent_id.is_none() {
-        String::new()
-    } else {
-        agent.name.clone()
-    };
-    // Территория заканчивается перед папками наследников — только ближайших
-    // (у подпапок — свои наследники, их папка уже покрыта папкой ребёнка).
-    let excludes: Vec<String> = agents
-        .iter()
-        .filter(|a| a.id != agent.id)
-        .filter(|a| is_descendant(&folder, &a.name))
-        .filter(|a| {
-            !agents.iter().any(|other| {
-                other.id != agent.id
-                    && other.id != a.id
-                    && is_descendant(&folder, &other.name)
-                    && is_descendant(&other.name, &a.name)
-            })
-        })
-        .map(|a| a.name.clone())
-        .collect();
-    Territory { folder, excludes }
-}
-
-fn is_descendant(folder: &str, other: &str) -> bool {
-    folder.is_empty() || other.starts_with(&format!("{}/", folder))
-}
-
-/// Имя агента — путь его папки в проекте (у корня дерева — метка слоя):
-/// относительный, сегменты непустые и не `.`/`..`, без `\\` и управляющих
-/// символов — дерево набора повторяет иерархию папок проекта.
-pub fn validate_agent_name(name: &str) -> Result<(), String> {
-    if name.trim().is_empty() {
-        return Err("имя агента пустое".into());
-    }
-    if name.starts_with('/') || name.ends_with('/') {
-        return Err(format!(
-            "имя агента `{name}`: путь не должен начинаться или заканчиваться `/`"
-        ));
-    }
-    if name.chars().any(|c| c == '\\' || c.is_control()) {
-        return Err(format!("имя агента `{name}`: недопустимые символы"));
-    }
-    if name
-        .split('/')
-        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err(format!(
-            "имя агента `{name}`: пустой сегмент, `.` или `..` в пути"
-        ));
-    }
-    Ok(())
-}
 
 // === Станция: держатель и гости ===
 //
@@ -454,5 +379,4 @@ mod tests {
             "{out}"
         );
     }
-
 }

@@ -1,0 +1,65 @@
+//! Права пользователя: кто пишет в чат, кто правит команду. Общие для
+//! HTTP-сервера (хендлеры) и агент-рантайма: агент наследует права своего
+//! пользователя — отвечает только туда, куда тот может писать.
+//!
+//! Видимость открытая — читать любой чат может любой участник; права
+//! ограничивают только запись и правку.
+
+use crate::chat::ChatStore;
+use crate::trace::{TeamRole, TraceStore};
+
+/// Может ли пользователь писать в чат.
+/// - Суперпользователь (глобальный админ, аноним без SSO) — в любой чат.
+/// - Закрытый чат — никто, кроме суперпользователя.
+/// - Чат проекта (сессия и её нити) — член команды проекта, с любой ролью;
+///   участники чата здесь не важны: команда решает, кто в проекте работает.
+///   Проект без команды (старая БД) — только суперпользователь.
+/// - Общий чат без проекта — участник чата.
+pub async fn can_write(chat: &ChatStore, trace: &TraceStore, chat_id: i64, user_id: i64) -> bool {
+    if chat.is_super_user(user_id).await.unwrap_or(false) {
+        return true;
+    }
+    let is_open = chat
+        .get_chat(chat_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.state == "OPEN")
+        .unwrap_or(false);
+    if !is_open {
+        return false;
+    }
+    match chat.project_id_for_chat(chat_id).await {
+        Ok(Some(project_id)) => in_project_team(trace, project_id, user_id).await,
+        Ok(None) => chat.is_participant(chat_id, user_id).await.unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// Член ли пользователь команды проекта (с любой ролью).
+pub async fn in_project_team(trace: &TraceStore, project_id: i64, user_id: i64) -> bool {
+    let Ok(Some(project)) = trace.get_project(project_id).await else {
+        return false;
+    };
+    let Some(team_id) = project.team_id else {
+        return false;
+    };
+    matches!(trace.team_role(team_id, user_id).await, Ok(Some(_)))
+}
+
+/// Может ли пользователь править состав и роли команды: админ команды или
+/// глобальный админ.
+pub async fn can_manage_team(
+    chat: &ChatStore,
+    trace: &TraceStore,
+    team_id: i64,
+    user_id: i64,
+) -> bool {
+    if chat.is_super_user(user_id).await.unwrap_or(false) {
+        return true;
+    }
+    matches!(
+        trace.team_role(team_id, user_id).await,
+        Ok(Some(TeamRole::Admin))
+    )
+}

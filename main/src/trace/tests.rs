@@ -1,6 +1,14 @@
 use super::*;
 use uuid::Uuid;
 
+/// Команда для проектов теста (имя уникально).
+async fn team(store: &TraceStore) -> i64 {
+    store
+        .create_team(&format!("t-{}", Uuid::new_v4()), 1)
+        .await
+        .unwrap()
+}
+
 fn temp_db_path() -> (String, std::path::PathBuf) {
     let path = std::env::temp_dir().join(format!("aga_trace_test_{}.db", Uuid::new_v4()));
     (path.to_string_lossy().into_owned(), path)
@@ -11,10 +19,10 @@ async fn project_registered_by_git_url() {
     let (path, file) = temp_db_path();
     let store = TraceStore::new(&path).await.unwrap();
     let url = "git@github.com:acme/proj.git";
-    let id = store.upsert_project(url).await.unwrap();
+    let id = store.upsert_project(url, team(&store).await).await.unwrap();
     let project = store.get_project(id).await.unwrap().unwrap();
     assert_eq!(project.git_url, url);
-    let again = store.upsert_project(url).await.unwrap();
+    let again = store.upsert_project(url, team(&store).await).await.unwrap();
     assert_eq!(again, id);
     let _ = std::fs::remove_file(format!("{}-wal", file.display()));
     let _ = std::fs::remove_file(format!("{}-shm", file.display()));
@@ -50,7 +58,7 @@ async fn migrates_compose_path_to_git_url() {
     assert_eq!(old.git_url, "/old/host/path");
 
     let id = store
-        .upsert_project("https://example.com/r.git")
+        .upsert_project("https://example.com/r.git", team(&store).await)
         .await
         .unwrap();
     let project = store.get_project(id).await.unwrap().unwrap();
@@ -145,20 +153,16 @@ async fn migrate_removes_legacy_command_capabilities() {
     .await
     .unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "".to_string(),
-                tools: vec![],
-                max_iterations: 3,
-                llm_id: None,
-                parent: None,
-                skills: vec![cap("review")],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "".to_string(),
+            tools: vec![],
+            max_iterations: 3,
+            llm_id: None,
+            skills: vec![cap("review")],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
     sqlx::query("INSERT INTO agent_capabilities (agent_id, capability_id) VALUES (?, ?)")
@@ -259,11 +263,11 @@ async fn participant_sees_all_projects() {
     let (path, file) = temp_db_path();
     let store = TraceStore::new(&path).await.unwrap();
     store
-        .upsert_project("https://example.com/one.git")
+        .upsert_project("https://example.com/one.git", team(&store).await)
         .await
         .unwrap();
     store
-        .upsert_project("https://example.com/two.git")
+        .upsert_project("https://example.com/two.git", team(&store).await)
         .await
         .unwrap();
     let projects = store.get_all_projects().await.unwrap();
@@ -278,7 +282,7 @@ async fn created_project_visible_to_all_participants() {
     let (path, file) = temp_db_path();
     let store = TraceStore::new(&path).await.unwrap();
     let id = store
-        .upsert_project("https://example.com/new.git")
+        .upsert_project("https://example.com/new.git", team(&store).await)
         .await
         .unwrap();
     // Список проектов не фильтруется по пользователю: созданный проект
@@ -307,31 +311,29 @@ async fn each_agent_keeps_own_rules_and_llm() {
         .await
         .unwrap();
     let s1 = AgentSpec {
-        name: "dev".to_string(),
+        user_id: 1,
         description: "Правила разработчика".to_string(),
         tools: vec!["git".to_string(), "make".to_string()],
         max_iterations: 2,
         llm_id: Some(conn),
-        parent: None,
         skills: vec![],
-        listen_user_id: None,
+        enabled: true,
         mcp: vec![],
     };
     let s2 = AgentSpec {
-        name: "deploy".to_string(),
+        user_id: 2,
         description: "Правила деплоера".to_string(),
         tools: vec!["docker".to_string()],
         max_iterations: 9,
         llm_id: None,
-        parent: None,
         skills: vec![],
-        listen_user_id: None,
+        enabled: true,
         mcp: vec![],
     };
-    let set_id = store.create_agent_set("ops", &[s1, s2]).await.unwrap();
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
-    let deploy = set.agents.iter().find(|a| a.name == "deploy").unwrap();
+    let dev_id = store.create_agent(&s1).await.unwrap();
+    let deploy_id = store.create_agent(&s2).await.unwrap();
+    let dev = &store.get_agent(dev_id).await.unwrap().unwrap();
+    let deploy = &store.get_agent(deploy_id).await.unwrap().unwrap();
     assert_eq!(dev.description, "Правила разработчика");
     assert_eq!(dev.tools, vec!["git".to_string(), "make".to_string()]);
     assert_eq!(dev.max_iterations, 2);
@@ -361,24 +363,19 @@ async fn updated_connection_changes_url_and_key_for_agents() {
         .await
         .unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "Правила".to_string(),
-                tools: vec![],
-                max_iterations: 3,
-                llm_id: Some(conn),
-                parent: None,
-                skills: vec![],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "Правила".to_string(),
+            tools: vec![],
+            max_iterations: 3,
+            llm_id: Some(conn),
+            skills: vec![],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     let cfg = store.llm_config_for(dev).await.unwrap();
     assert_eq!(cfg.api_url.as_deref(), Some("http://old/v1"));
     assert_eq!(cfg.api_key.as_deref(), Some("old-key"));
@@ -399,8 +396,7 @@ async fn updated_connection_changes_url_and_key_for_agents() {
         )
         .await
         .unwrap();
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     assert_eq!(dev.llm_id, Some(conn));
     let cfg = store.llm_config_for(dev).await.unwrap();
     assert_eq!(cfg.api_url.as_deref(), Some("http://new/v1"));
@@ -429,20 +425,16 @@ async fn deleted_default_connection_clears_default_and_agent_has_no_llm() {
         .unwrap();
     store.set_default_llm(conn).await.unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "Правила".to_string(),
-                tools: vec![],
-                max_iterations: 3,
-                llm_id: Some(conn),
-                parent: None,
-                skills: vec![],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "Правила".to_string(),
+            tools: vec![],
+            max_iterations: 3,
+            llm_id: Some(conn),
+            skills: vec![],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
     store.delete_llm_connection(conn).await.unwrap();
@@ -455,8 +447,7 @@ async fn deleted_default_connection_clears_default_and_agent_has_no_llm() {
         .all(|c| c.id != conn));
     assert!(store.default_llm_connection().await.unwrap().is_none());
     // Агент, его использовавший, остаётся без подключения — LLM нет.
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     let cfg = store.llm_config_for(dev).await.unwrap();
     assert!(cfg.api_url.is_none());
     assert!(cfg.api_key.is_none());
@@ -483,25 +474,20 @@ async fn agent_without_connection_uses_default_llm() {
         .unwrap();
     store.set_default_llm(conn).await.unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "Правила".to_string(),
-                tools: vec![],
-                max_iterations: 3,
-                llm_id: Some(conn),
-                parent: None,
-                skills: vec![],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "Правила".to_string(),
+            tools: vec![],
+            max_iterations: 3,
+            llm_id: Some(conn),
+            skills: vec![],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
     // Агент без своего подключения ходит к дефолтной LLM: url, ключ и модель.
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     let cfg = store.llm_config_for(dev).await.unwrap();
     assert_eq!(cfg.api_url.as_deref(), Some("http://default/v1"));
     assert_eq!(cfg.api_key.as_deref(), Some("default-key"));
@@ -541,25 +527,20 @@ async fn own_connection_wins_over_default() {
         .await
         .unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "Правила".to_string(),
-                tools: vec![],
-                max_iterations: 3,
-                llm_id: Some(own),
-                parent: None,
-                skills: vec![],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "Правила".to_string(),
+            tools: vec![],
+            max_iterations: 3,
+            llm_id: Some(own),
+            skills: vec![],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
     // У агента со своим подключением дефолтная LLM не влияет.
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     let cfg = store.llm_config_for(dev).await.unwrap();
     assert_eq!(cfg.api_url.as_deref(), Some("http://own/v1"));
     assert_eq!(cfg.api_key.as_deref(), Some("own-key"));
@@ -637,10 +618,8 @@ async fn connection_keeps_model_and_default_flag() {
     let _ = std::fs::remove_file(&file);
 }
 
-fn cap(name: &str) -> AgentCapability {
-    AgentCapability {
-        name: name.to_string(),
-    }
+fn cap(name: &str) -> String {
+    name.to_string()
 }
 
 #[tokio::test]
@@ -652,28 +631,23 @@ async fn tools_are_plain_list_capabilities_have_single_content() {
         .await
         .unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "".to_string(),
-                tools: vec!["git".to_string(), "make".to_string()],
-                max_iterations: 3,
-                llm_id: None,
-                parent: None,
-                skills: vec![cap("review")],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "".to_string(),
+            tools: vec!["git".to_string(), "make".to_string()],
+            max_iterations: 3,
+            llm_id: None,
+            skills: vec![cap("review")],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     // Инструменты — плоский список без версий.
     assert_eq!(dev.tools, vec!["git".to_string(), "make".to_string()]);
     assert_eq!(dev.skills.len(), 1);
-    assert_eq!(dev.skills[0].name, "review");
+    assert_eq!(dev.skills[0], "review");
     // У записи каталога одно текущее содержимое — версий и фиксации нет.
     let skill_item = store.get_capability(skill).await.unwrap().unwrap();
     assert_eq!(skill_item.content, "v1");
@@ -708,24 +682,19 @@ async fn agent_uses_only_assigned_skills() {
         .await
         .unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "Правила".to_string(),
-                tools: vec![],
-                max_iterations: 3,
-                llm_id: None,
-                parent: None,
-                skills: vec![cap("review")],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "Правила".to_string(),
+            tools: vec![],
+            max_iterations: 3,
+            llm_id: None,
+            skills: vec![cap("review")],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     assert_eq!(dev.skills, vec![cap("review")]);
     let prompt = store.agent_prompt(dev).await.unwrap();
     // В промпте только данные агенту скиллы.
@@ -745,24 +714,19 @@ async fn agent_always_uses_latest_capability_content() {
         .await
         .unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "Правила".to_string(),
-                tools: vec![],
-                max_iterations: 3,
-                llm_id: None,
-                parent: None,
-                skills: vec![cap("review")],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "Правила".to_string(),
+            tools: vec![],
+            max_iterations: 3,
+            llm_id: None,
+            skills: vec![cap("review")],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     assert!(store
         .agent_prompt(dev)
         .await
@@ -875,20 +839,16 @@ async fn capability_renamed_and_deleted_with_history() {
         .await
         .unwrap();
     let set_id = store
-        .create_agent_set(
-            "ops",
-            &[AgentSpec {
-                name: "dev".to_string(),
-                description: "".to_string(),
-                tools: vec![],
-                max_iterations: 3,
-                llm_id: None,
-                parent: None,
-                skills: vec![cap("review")],
-                listen_user_id: None,
-                mcp: vec![],
-            }],
-        )
+        .create_agent(&AgentSpec {
+            user_id: 1,
+            description: "".to_string(),
+            tools: vec![],
+            max_iterations: 3,
+            llm_id: None,
+            skills: vec![cap("review")],
+            enabled: true,
+            mcp: vec![],
+        })
         .await
         .unwrap();
     // Переименование: данные агенту сохраняются, содержимое на месте.
@@ -900,9 +860,8 @@ async fn capability_renamed_and_deleted_with_history() {
     assert_eq!(item.name, "review2");
     assert_eq!(item.content, "v1");
     assert!(!item.deleted);
-    let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-    let dev = set.agents.iter().find(|a| a.name == "dev").unwrap();
-    assert_eq!(dev.skills[0].name, "review2");
+    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
+    assert_eq!(dev.skills[0], "review2");
     // Переименование несуществующей способности — false.
     assert!(!store.rename_capability(999, "x", 1, "alice").await.unwrap());
     // Мягкое удаление: запись остаётся в «Удалённых» с сохранённой историей.

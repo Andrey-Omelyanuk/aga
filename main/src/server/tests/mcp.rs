@@ -35,23 +35,17 @@ async fn mcp_servers_catalog_and_agent_links_via_api() {
         let (status, _) = post_json("/mcp-servers", &headers, state.clone(), spec).await;
         assert_eq!(status, code);
     }
-    let mut agent = agent_json("dev");
+    let me = user_id(&state, &headers).await;
+    let mut agent = agent_json(me);
     agent["mcp"] = serde_json::json!(["gh", "missing"]);
-    let (status, body) = post_json(
-        "/agent-sets",
-        &headers,
-        state.clone(),
-        serde_json::json!({ "name": "ops", "agents": [agent] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let set_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+    let (status, body) = post_json("/agents", &headers, state.clone(), agent).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let agent_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
         .as_i64()
         .unwrap();
-    let agent_mcp = |body: &str| {
-        serde_json::from_str::<serde_json::Value>(body).unwrap()["agents"][0]["mcp"].clone()
-    };
-    let (_, body) = get(&format!("/agent-sets/{set_id}"), &headers, state.clone()).await;
+    let agent_mcp =
+        |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap()["mcp"].clone();
+    let (_, body) = get(&format!("/agents/{agent_id}"), &headers, state.clone()).await;
     // Неизвестное имя пропущено.
     assert_eq!(agent_mcp(&body), serde_json::json!(["gh"]));
     // Переименование сервера не рвёт привязку агента.
@@ -63,12 +57,12 @@ async fn mcp_servers_catalog_and_agent_links_via_api() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, body) = get(&format!("/agent-sets/{set_id}"), &headers, state.clone()).await;
+    let (_, body) = get(&format!("/agents/{agent_id}"), &headers, state.clone()).await;
     assert_eq!(agent_mcp(&body), serde_json::json!(["github"]));
     // Удаление сервера отвязывает его от агентов.
     let (status, _) = delete_json(&format!("/mcp-servers/{id}"), &headers, state.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    let (_, body) = get(&format!("/agent-sets/{set_id}"), &headers, state.clone()).await;
+    let (_, body) = get(&format!("/agents/{agent_id}"), &headers, state.clone()).await;
     assert_eq!(agent_mcp(&body), serde_json::json!([]));
     let (_, body) = get("/mcp-servers", &headers, state.clone()).await;
     assert_eq!(body, "[]");

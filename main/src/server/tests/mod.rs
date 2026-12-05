@@ -7,6 +7,7 @@ use axum::body::Body;
 use http::{Request, StatusCode};
 use tower::ServiceExt;
 
+mod agents;
 mod capabilities;
 mod chat;
 mod error;
@@ -15,6 +16,8 @@ mod mcp;
 mod projects;
 mod router;
 mod sso;
+mod teams;
+mod users;
 mod workstations;
 
 async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
@@ -157,16 +160,38 @@ async fn patch_json(
     (status, String::from_utf8_lossy(&bytes).to_string())
 }
 
-fn agent_json(name: &str) -> serde_json::Value {
+/// Агент пользователя `user_id` в теле запроса `/agents`.
+fn agent_json(user_id: i64) -> serde_json::Value {
     serde_json::json!({
-        "name": name,
-        "description": format!("Правила {name}"),
+        "user_id": user_id,
+        "description": format!("Правила {user_id}"),
         "tools": ["git", "make"],
         "max_iterations": 3,
         "llm_id": null,
-        "parent": null,
-        "skills": []
+        "skills": [],
+        "mcp": []
     })
+}
+
+/// Создать команду через API от имени `headers` (создатель — её админ) и
+/// вернуть её id. Имя уникально.
+async fn create_team(headers: &HeaderMap, state: &AppState) -> i64 {
+    let (status, body) = post_json(
+        "/teams",
+        headers,
+        state.clone(),
+        serde_json::json!({"name": format!("team-{}", uuid::Uuid::new_v4())}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    json_get(&body, &["id"]).unwrap().as_i64().unwrap()
+}
+
+/// id пользователя по логину (пользователь заводится первым запросом с его
+/// токеном — см. `auth_headers`).
+async fn user_id(state: &AppState, headers: &HeaderMap) -> i64 {
+    let (_, body) = get("/users/me", headers, state.clone()).await;
+    json_get(&body, &["id"]).unwrap().as_i64().unwrap()
 }
 
 fn json_get(body: &str, path: &[&str]) -> Option<serde_json::Value> {

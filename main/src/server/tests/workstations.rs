@@ -251,11 +251,12 @@ async fn admin_frees_station_held_by_agent() {
 async fn person_opens_session_by_project_without_choosing_station() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);
+    let team = create_team(&alice, &state).await;
     let (_, body) = post_json(
         "/projects",
         &alice,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/s.git"}),
+        serde_json::json!({"git_url": "https://example.com/s.git", "team_id": team}),
     )
     .await;
     let project_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
@@ -295,11 +296,12 @@ async fn opening_session_neither_takes_station_nor_deploys_project() {
         .await
         .unwrap();
     let alice = auth_headers("alice", &["participant"]);
+    let team = create_team(&alice, &state).await;
     let (_, body) = post_json(
         "/projects",
         &alice,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/s.git"}),
+        serde_json::json!({"git_url": "https://example.com/s.git", "team_id": team}),
     )
     .await;
     let project_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();

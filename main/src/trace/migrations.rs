@@ -100,55 +100,43 @@ pub(super) async fn migrate_projects_git_url(pool: &SqlitePool) -> Result<(), sq
     Ok(())
 }
 
-/// Переименовать `agents.allowed_commands` в `agents.tools` у старых БД:
-/// «команды агента» стали «инструментами» — отдельным списком без версий.
-pub(super) async fn migrate_agents_tools_column(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    let cols: Vec<String> = sqlx::query("PRAGMA table_info(agents)")
+/// Миграция старых БД: проект ведёт команда (`projects.team_id`). Старые
+/// проекты остаются без команды — писать в их чаты может только админ.
+pub(super) async fn migrate_projects_team_column(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let cols: Vec<String> = sqlx::query("PRAGMA table_info(projects)")
         .fetch_all(pool)
         .await?
         .iter()
         .map(|r| r.get::<String, _>("name"))
         .collect();
-    let has_allowed = cols.iter().any(|c| c == "allowed_commands");
-    let has_tools = cols.iter().any(|c| c == "tools");
-    if has_allowed && !has_tools {
-        sqlx::query("ALTER TABLE agents RENAME COLUMN allowed_commands TO tools")
+    if !cols.iter().any(|c| c == "team_id") {
+        sqlx::query("ALTER TABLE projects ADD COLUMN team_id INTEGER REFERENCES teams(id)")
             .execute(pool)
             .await?;
     }
     Ok(())
 }
 
-/// Миграция старых БД: у агента набора появилось выбранное подключение к LLM
-/// (`llm_id`). Своей модели и температуры у агента больше нет — столбцы
-/// model/temperature старых БД остаются, но кодом не используются.
-pub(super) async fn migrate_agents_llm_column(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+/// Миграция старых БД: наборов агентов больше нет. Агенты наборов (дерево,
+/// `set_id`, `listen_user_id`) не переносятся — мы ещё ищем модель, данные
+/// тестовые: таблицы наборов и прежние агенты удаляются, агенты заводятся
+/// заново (сид или страница «Агенты»).
+pub(super) async fn migrate_drop_agent_sets(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let cols: Vec<String> = sqlx::query("PRAGMA table_info(agents)")
         .fetch_all(pool)
         .await?
         .iter()
         .map(|r| r.get::<String, _>("name"))
         .collect();
-    if !cols.iter().any(|c| c == "llm_id") {
-        sqlx::query("ALTER TABLE agents ADD COLUMN llm_id INTEGER")
-            .execute(pool)
-            .await?;
+    let old_agents = cols.iter().any(|c| c == "set_id");
+    // Дети раньше родителей: привязки агентов, сами агенты, наборы.
+    let mut tables = vec!["project_agent_set"];
+    if old_agents {
+        tables.extend(["agent_capabilities", "agent_mcp_servers", "agents"]);
     }
-    Ok(())
-}
-
-/// Миграция старых БД: привязка агента к пользователю чата (`listen_user_id`).
-pub(super) async fn migrate_agents_listen_user_column(
-    pool: &SqlitePool,
-) -> Result<(), sqlx::Error> {
-    let cols: Vec<String> = sqlx::query("PRAGMA table_info(agents)")
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(|r| r.get::<String, _>("name"))
-        .collect();
-    if !cols.iter().any(|c| c == "listen_user_id") {
-        sqlx::query("ALTER TABLE agents ADD COLUMN listen_user_id INTEGER")
+    tables.push("agent_sets");
+    for table in tables {
+        sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
             .execute(pool)
             .await?;
     }

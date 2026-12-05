@@ -34,6 +34,7 @@ async fn login_redirects_with_absolute_redirect_uri_from_host() {
         end_session_url: None,
         client_id: Some("aga".into()),
         client_secret: None,
+        users_url: None,
     });
     let router = create_router(state);
     let resp = router
@@ -75,6 +76,7 @@ fn sso_for_login() -> crate::config::SsoConfig {
         end_session_url: None,
         client_id: Some("aga".into()),
         client_secret: Some("aga-secret".into()),
+        users_url: None,
     }
 }
 
@@ -275,6 +277,7 @@ async fn callback_with_error_returns_bad_request() {
         end_session_url: None,
         client_id: Some("aga".into()),
         client_secret: None,
+        users_url: None,
     });
     let router = create_router(state);
     let resp = router
@@ -304,6 +307,7 @@ async fn logout_clears_cookie_and_redirects_to_keycloak_end_session() {
         ),
         client_id: Some("aga".into()),
         client_secret: None,
+        users_url: None,
     });
     let router = create_router(state);
     let resp = router
@@ -391,6 +395,7 @@ fn sso_with_token_url(token_url: String) -> crate::config::SsoConfig {
         end_session_url: None,
         client_id: Some("aga".into()),
         client_secret: Some("aga-secret".into()),
+        users_url: None,
     }
 }
 

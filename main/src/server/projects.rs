@@ -1,4 +1,8 @@
-//! Проекты (git-URL) и привязка к ним набора агентов.
+//! Проекты (git-URL) и их команда.
+//!
+//! Проект создаётся сразу с командой, в которой состоит его автор (или
+//! глобальным админом — с любой). Сменить команду проекта может админ
+//! текущей команды проекта или глобальный админ.
 
 use axum::{
     extract::{Path, State},
@@ -13,18 +17,31 @@ use super::{current_user, require_admin, AppError, AppState};
 pub struct ProjectInfo {
     pub id: i64,
     pub git_url: String,
-    /// Прикреплённый набор агентов (или null).
-    pub agent_set: Option<crate::trace::AgentSet>,
+    /// Команда проекта (или null у проектов старых БД).
+    pub team_id: Option<i64>,
+}
+
+impl From<crate::trace::Project> for ProjectInfo {
+    fn from(p: crate::trace::Project) -> Self {
+        Self {
+            id: p.id,
+            git_url: p.git_url,
+            team_id: p.team_id,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 pub struct CreateProjectRequest {
     pub git_url: String,
+    /// Команда проекта; нет или неизвестная — 400.
+    #[serde(default)]
+    pub team_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
-pub struct AttachAgentSetRequest {
-    pub agent_set_id: i64,
+pub struct SetTeamRequest {
+    pub team_id: i64,
 }
 
 // === API для управления проектами ===
@@ -36,42 +53,42 @@ pub(super) async fn list_projects(
     // Любой вошедший участник видит все проекты.
     current_user(&state, &headers).await?;
     let projects = state.trace_store.get_all_projects().await?;
-    let mut result = Vec::new();
-    for project in projects {
-        let agent_set = state
-            .trace_store
-            .get_project_agent_set(project.id)
-            .await
-            .unwrap_or(None);
-        result.push(ProjectInfo {
-            id: project.id,
-            git_url: project.git_url,
-            agent_set,
-        });
-    }
-    Ok(Json(result))
+    Ok(Json(projects.into_iter().map(ProjectInfo::from).collect()))
 }
 
+/// Создать проект с командой. Автор должен состоять в команде (глобальному
+/// админу — любая команда), иначе 403: иначе любой участник навешивал бы
+/// проекты на чужие команды.
 pub(super) async fn create_project(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<CreateProjectRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    current_user(&state, &headers).await?;
+    let user_id = current_user(&state, &headers).await?;
     // git_url уходит в git clone на воркстейшне — мусор отсекаем на входе.
     let git_url = payload.git_url.trim().to_string();
     crate::ws_ops::validate_git_url(&git_url).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let project_id = state.trace_store.upsert_project(&git_url).await?;
-    let agent_set = state
+    let team_id = payload.team_id.ok_or(StatusCode::BAD_REQUEST)?;
+    if state.trace_store.get_team(team_id).await?.is_none() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    let is_super = state.chat_store.is_super_user(user_id).await?;
+    if !is_super
+        && state
+            .trace_store
+            .team_role(team_id, user_id)
+            .await?
+            .is_none()
+    {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    let project_id = state.trace_store.upsert_project(&git_url, team_id).await?;
+    let project = state
         .trace_store
-        .get_project_agent_set(project_id)
-        .await
-        .unwrap_or(None);
-    Ok(Json(ProjectInfo {
-        id: project_id,
-        git_url,
-        agent_set,
-    }))
+        .get_project(project_id)
+        .await?
+        .ok_or_else(|| AppError::internal(format!("created project {project_id} not found")))?;
+    Ok(Json(project.into()))
 }
 
 pub(super) async fn get_project(
@@ -85,16 +102,7 @@ pub(super) async fn get_project(
         .get_project(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let agent_set = state
-        .trace_store
-        .get_project_agent_set(project.id)
-        .await
-        .unwrap_or(None);
-    Ok(Json(ProjectInfo {
-        id: project.id,
-        git_url: project.git_url,
-        agent_set,
-    }))
+    Ok(Json(project.into()))
 }
 
 pub(super) async fn delete_project(
@@ -110,41 +118,43 @@ pub(super) async fn delete_project(
     }
 }
 
-// === Набор агентов проекта ===
+// === Команда проекта ===
 
-pub(super) async fn attach_agent_set(
+/// Сменить команду проекта: админ текущей команды проекта или глобальный
+/// админ (403). Неизвестная команда — 400.
+pub(super) async fn set_project_team(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(payload): Json<AttachAgentSetRequest>,
-) -> Result<StatusCode, AppError> {
-    current_user(&state, &headers).await?;
-    if state
+    Json(payload): Json<SetTeamRequest>,
+) -> Result<Json<ProjectInfo>, AppError> {
+    let user_id = current_user(&state, &headers).await?;
+    let project = state
         .trace_store
         .get_project(id)
-        .await
-        .unwrap_or(None)
-        .is_none()
-    {
-        return Err(StatusCode::NOT_FOUND.into());
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let allowed = match project.team_id {
+        Some(team_id) => {
+            crate::access::can_manage_team(&state.chat_store, &state.trace_store, team_id, user_id)
+                .await
+        }
+        None => state.chat_store.is_super_user(user_id).await?,
+    };
+    if !allowed {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    if state.trace_store.get_team(payload.team_id).await?.is_none() {
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     state
         .trace_store
-        .attach_agent_set(id, payload.agent_set_id)
+        .set_project_team(id, payload.team_id)
         .await?;
-    Ok(StatusCode::OK)
-}
-
-pub(super) async fn get_project_agent_set(
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<crate::trace::AgentSet>, AppError> {
-    current_user(&state, &headers).await?;
-    let agent_set = state
+    let project = state
         .trace_store
-        .get_project_agent_set(id)
+        .get_project(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(agent_set))
+    Ok(Json(project.into()))
 }

@@ -1,5 +1,5 @@
 use crate::chat::ChatStore;
-use crate::trace::{AgentCapability, AgentSpec, CapabilityKind, TraceStore};
+use crate::trace::{AgentSpec, CapabilityKind, TeamRole, TraceStore};
 
 /// Тестовый набор: очищает БД и восстанавливает детерминированную фикстуру
 /// (фиксированные ID) для демо и отладки. Запуск — `aga seed` (см. main.rs),
@@ -12,12 +12,13 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     chat.clear_all().await?;
 
     // --- Юзеры: anonymous создаёт ChatStore, участники — фикстура.
-    // Агент-пользователей нет: агент-процесс отвечает от имени привязанного
-    // человека (origin='agent' на сообщении), «Agent.<роль>» больше не заводится.
-    // Участники alice/bob — те же учётки, что в Keycloak (см.
-    // infra/k8s/core/keycloak-realm.json): фиксированные sso_subject = id из
-    // realm, пароли alice-pass / bob-pass. Вход через SSO находит этих юзеров,
-    // поэтому сессии/чаты сида принадлежат реальным учёткам.
+    // Все — те же учётки, что в Keycloak (см. infra/k8s/core/keycloak-realm.json):
+    // фиксированные sso_subject = id из realm. alice/bob — люди (пароли
+    // alice-pass / bob-pass), вход через SSO находит этих юзеров, поэтому
+    // сессии/чаты сида принадлежат реальным учёткам. coder/reviewer — учётки
+    // агентов: в Keycloak без пароля, войти под ними нельзя; агент
+    // привязывается к пользователю и отвечает за него (пользователь про агента
+    // не знает).
     let anonymous = chat
         .insert_user("anonymous", "anonymous", true, None, None)
         .await?;
@@ -36,6 +37,24 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             "human",
             true, // admin в Keycloak (realmRoles: admin + participant)
             Some("2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b"),
+            Some("participant"),
+        )
+        .await?;
+    let coder = chat
+        .insert_user(
+            "coder",
+            "human",
+            false,
+            Some("3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c"),
+            Some("participant"),
+        )
+        .await?;
+    let reviewer = chat
+        .insert_user(
+            "reviewer",
+            "human",
+            false,
+            Some("4d4d4d4d-4d4d-4d4d-8d4d-4d4d4d4d4d4d"),
             Some("participant"),
         )
         .await?;
@@ -62,7 +81,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             "alice",
         )
         .await?;
-    // Скиллы набора ui-kit (UI-библиотека mobx-model-ui).
+    // Скилл UI-ревью (UI-библиотека mobx-model-ui).
     trace
         .create_capability(
             CapabilityKind::Skill,
@@ -93,14 +112,12 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
 
-    // --- Набор агентов: дерево backend → api. LLM — подключение, созданное
-    // ниже (дефолтное, с моделью): backend ходит к ollama-local, api — без
-    // подключения (ходит к дефолтной LLM). Адрес и модель фиксированы — это
-    // контейнер ollama dev-стенда (`ollama:11434/v1`, модель granite4:tiny-h):
-    // seed запускается в контейнере ядра той же compose-сети и пишет
-    // подключение прямо в БД (bootstrap через env убран; ядро LLM из env не
-    // читает — всё живёт в БД). Локально `cargo run -- seed` адрес не поменяет:
-    // для host-ollama подключение правится на странице «LLM».
+    // --- LLM: дефолтное подключение к контейнеру ollama dev-стенда
+    // (`ollama:11434/v1`, модель granite4:tiny-h): seed запускается в
+    // контейнере ядра той же compose-сети и пишет подключение прямо в БД
+    // (ядро LLM из env не читает — всё живёт в БД). Локально `cargo run --
+    // seed` адрес не поменяет: для host-ollama подключение правится на
+    // странице «LLM».
     let ollama = trace
         .create_llm_connection(&crate::trace::LlmConnectionSpec {
             name: "ollama-local".into(),
@@ -115,113 +132,95 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     trace.set_default_llm(ollama).await?;
-    let set_id = trace
-        .create_agent_set(
-            "dev-team",
-            &[
-                AgentSpec {
-                    name: "backend".into(), // слушает alice
-                    description: "Бэкенд-разработчик: API, БД, интеграции.".into(),
-                    tools: vec!["cat".into(), "ls".into(), "grep".into(), "find".into()],
-                    max_iterations: 5,
-                    llm_id: Some(ollama),
-                    parent: None,
-                    skills: vec![
-                        AgentCapability {
-                            name: "code-review".into(),
-                        },
-                        AgentCapability {
-                            name: "git-workflow".into(),
-                        },
-                    ],
-                    listen_user_id: Some(alice),
-                    mcp: vec![],
-                },
-                AgentSpec {
-                    name: "api".into(),
-                    description: "Агент API-слоя: эндпоинты и контракты.".into(),
-                    tools: vec!["cat".into(), "grep".into()],
-                    max_iterations: 3,
-                    llm_id: None,
-                    parent: Some("backend".into()),
-                    skills: Vec::new(),
-                    listen_user_id: None,
-                    mcp: vec![],
-                },
-            ],
-        )
-        .await?;
 
-    // --- Набор для UI-библиотеки (mobx-model-ui): корень ui + слой src/model.
-    // Корень дерева набора — корень проекта (территория ""), наследники —
-    // папки репозитория по своему имени. Оба агента без своего подключения —
-    // ходят к дефолтной LLM (ollama-local).
-    let ui_set_id = trace
-        .create_agent_set(
-            "ui-kit",
-            &[
-                AgentSpec {
-                    name: "ui".into(),
-                    description: "Разработчик UI-библиотеки: компоненты, стили.".into(),
-                    tools: vec!["cat".into(), "ls".into(), "grep".into(), "find".into()],
-                    max_iterations: 5,
-                    llm_id: None,
-                    parent: None,
-                    skills: vec![
-                        AgentCapability {
-                            name: "ui-review".into(),
-                        },
-                        AgentCapability {
-                            name: "git-workflow".into(),
-                        },
-                    ],
-                    listen_user_id: Some(alice),
-                    mcp: vec![],
-                },
-                AgentSpec {
-                    name: "src/model".into(),
-                    description: "Слой данных библиотеки: стори, сериализация.".into(),
-                    tools: vec!["cat".into(), "grep".into()],
-                    max_iterations: 3,
-                    llm_id: None,
-                    parent: Some("ui".into()),
-                    skills: Vec::new(),
-                    listen_user_id: None,
-                    mcp: vec![],
-                },
-            ],
-        )
-        .await?;
+    // --- Команды: core ведёт backend и mobile (alice — админ, bob, coder,
+    // reviewer — участники), ui — UI-библиотеку (alice — админ, coder).
+    let core = trace.create_team("core", alice).await?;
+    for user in [bob, coder, reviewer] {
+        trace
+            .add_team_member(core, user, TeamRole::Member)
+            .await
+            .map_err(|e| format!("team core: {e:?}"))?;
+    }
+    let ui = trace.create_team("ui", alice).await?;
+    trace
+        .add_team_member(ui, coder, TeamRole::Member)
+        .await
+        .map_err(|e| format!("team ui: {e:?}"))?;
 
-    // --- Проекты (git-URL) + привязка набора.
+    // --- Агенты: обычно — на отдельных пользователях (coder, reviewer);
+    // агент alice — её замена, пока её нет: выключен.
+    let agent = |user_id: i64, description: &str, tools: &[&str], skills: &[&str]| AgentSpec {
+        user_id,
+        description: description.into(),
+        tools: tools.iter().map(|t| t.to_string()).collect(),
+        max_iterations: 5,
+        llm_id: None,
+        skills: skills.iter().map(|s| s.to_string()).collect(),
+        mcp: vec![],
+        enabled: true,
+    };
+    trace
+        .create_agent(&AgentSpec {
+            llm_id: Some(ollama),
+            ..agent(
+                coder,
+                "Разработчик: API, БД, интеграции, UI-компоненты.",
+                &["cat", "ls", "grep", "find", "git"],
+                &["git-workflow", "ui-review"],
+            )
+        })
+        .await
+        .map_err(|e| format!("agent coder: {e:?}"))?;
+    trace
+        .create_agent(&agent(
+            reviewer,
+            "Ревьюер: читает дифф и код, замечания — списком.",
+            &["cat", "grep", "git"],
+            &["code-review"],
+        ))
+        .await
+        .map_err(|e| format!("agent reviewer: {e:?}"))?;
+    trace
+        .create_agent(&AgentSpec {
+            enabled: false,
+            ..agent(
+                alice,
+                "Замена alice, пока её нет: отвечает на вопросы о проекте по коду.",
+                &["cat", "ls", "grep"],
+                &[],
+            )
+        })
+        .await
+        .map_err(|e| format!("agent alice: {e:?}"))?;
+
+    // --- Проекты (git-URL) с командой.
     let p1 = trace
-        .upsert_project("https://example.com/backend.git")
+        .upsert_project("https://example.com/backend.git", core)
         .await?;
     let p2 = trace
-        .upsert_project("https://example.com/mobile.git")
+        .upsert_project("https://example.com/mobile.git", core)
         .await?;
     let p3 = trace
-        .upsert_project("git@github.com:Andrey-Omelyanuk/mobx-model-ui.git")
+        .upsert_project("git@github.com:Andrey-Omelyanuk/mobx-model-ui.git", ui)
         .await?;
-    trace.attach_agent_set(p1, set_id).await?;
-    trace.attach_agent_set(p3, ui_set_id).await?;
 
     // --- Станции: готовые (контейнеры ws-1/ws-2 dev-стенда). ws-1 держит
-    // alice (её агент занял станцию под backend) и пустила bob гостем в
+    // coder (его агент занял станцию под backend) и пустил reviewer гостем в
     // docs/; ws-2 свободна.
     let ws1 = chat.create_workstation("ws-1", None).await?;
     let ws2 = chat.create_workstation("ws-2", None).await?;
     chat.set_workstation_state(ws1.id, "ready").await?;
     chat.set_workstation_state(ws2.id, "ready").await?;
-    chat.take_workstation(ws1.id, alice).await?;
+    chat.take_workstation(ws1.id, coder).await?;
     chat.describe_workstation(
         ws1.id,
-        alice,
+        coder,
         "backend (example.com/backend.git) в /work/project, ветка feature/auth; \
          Docker для интеграционных тестов",
     )
     .await?;
-    chat.invite_guest(ws1.id, alice, bob, "/work/project/docs")
+    chat.invite_guest(ws1.id, coder, reviewer, "/work/project/docs")
         .await?;
 
     // --- Сессия проекта p1: чат проекта, станции у сессии нет.
@@ -239,19 +238,19 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .send_message(
             session.id,
             alice,
-            "Проверь пул-реквест #42 в ветке feature/auth /review",
+            "@reviewer проверь пул-реквест #42 в ветке feature/auth /review",
             &review_note,
             None,
             None,
         )
         .await?
         .ok_or("message failed")?;
-    // Ответ агента в фикстуре: от имени alice (она привязана к агенту backend),
+    // Ответ агента в фикстуре: от имени reviewer (к нему привязан агент),
     // origin='agent' — как это делает рантайм, а не человек.
     let review_msg = chat
         .send_message_with_origin(
             session.id,
-            alice,
+            reviewer,
             "Ревью сделал: конфликт в auth.rs, тесты проваливаются — см. артефакт.",
             "",
             Some(task_msg.id),
@@ -351,11 +350,11 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     tracing::info!(
-        "Тестовый набор восстановлен: users={}, sets={} (dev-team)/{} (ui-kit), \
+        "Тестовый набор восстановлен: users={}, teams={} (core)/{} (ui), \
          projects={}/{}/{} ws, chats={}; вход в Keycloak: alice/alice-pass, bob/bob-pass",
-        3,
-        set_id,
-        ui_set_id,
+        5,
+        core,
+        ui,
         p1,
         p2,
         p3,

@@ -478,11 +478,12 @@ async fn chat_lifecycle_events_reach_common_channel() {
     // Создание чата.
     let chat_id = create_chat(&alice, &state).await;
     // Сессия проекта (станцию сессия не выбирает).
+    let team = create_team(&alice, &state).await;
     let (status, body) = post_json(
         "/projects",
         &alice,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/lifecycle.git"}),
+        serde_json::json!({"git_url": "https://example.com/lifecycle.git", "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

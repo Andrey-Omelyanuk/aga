@@ -2,10 +2,12 @@
 //!
 //! Чат (HTTP-сервер `aga`) про агентов ничего не знает: он пишет сообщения
 //! в БД и публикует события в Centrifugo. Этот процесс подписан на общий канал
-//! и обслуживает пользователей, к которым привязаны агенты
-//! (`agents.listen_user_id`): агент отвечает от имени своего пользователя X.
+//! и обслуживает пользователей, к которым привязаны агенты (`agents.user_id`,
+//! у пользователя не больше одного агента): агент отвечает от имени своего
+//! пользователя X.
 //!
-//! Триггеры (чат-сессии проекта, чей набор содержит агента):
+//! Триггеры (в любом чате, куда X может писать — `access::can_write`: агент
+//! наследует права пользователя; выключенный агент не отвечает):
 //! - чужое сообщение упоминает `@X` — X спрашивают;
 //! - любое чужое сообщение в нити, которую начал X;
 //! - ответ (`parent_id`) на вопрос агента (`ask_human`) — от любого участника.
@@ -27,7 +29,7 @@
 //!
 //! Параллелизм: события диспатчатся асинхронно (spawn), запуск агента
 //! ограничивается семафором общего параллелизма; один и тот же агент —
-//! строго последовательно (FIFO-мьютекс на пару «пользователь+агент»),
+//! строго последовательно (FIFO-мьютекс на пользователя агента),
 //! разные агенты работают параллельно.
 //!
 //! Centrifugo — обязательная зависимость агентов: нет подписки — нет реакций
@@ -49,7 +51,7 @@ use crate::chat::{mentioned_names, ChatStore, StationError, Workstation, KIND_ST
 use crate::cluster::Cluster;
 use crate::config::{Config, RoleConfig};
 use crate::llm::LlmClient;
-use crate::trace::{AgentSet, TraceStore};
+use crate::trace::{AgentDef, TraceStore};
 use crate::workstation::{executor_for_workstation, BoxFuture, Placement, Stations};
 
 /// Пауза перед переподключением к Centrifugo после обрыва (сек).
@@ -70,27 +72,22 @@ const SEEN_WINDOW: i64 = 10_000;
 /// Как часто агент-рантайм обновляет heartbeat-файл (liveness-проба k8s).
 const HEARTBEAT_SECS: u64 = 10;
 
-/// Собрать конфиг агента из набора: промпт = правила + данные агенту скиллы
+/// Собрать конфиг агента: промпт = правила + данные агенту скиллы
 /// (единственное содержимое каталога), инструменты — отдельный список
 /// без версий; MCP-серверы — из каталога по именам; LLM — выбранное
-/// подключение (url и ключ), без подключения — дефолтная LLM.
+/// подключение (url и ключ), без подключения — дефолтная LLM. От проекта и
+/// чата конфиг не зависит: агент одинаков всюду, где отвечает.
 pub async fn resolve_agent(
     store: &TraceStore,
-    set: &AgentSet,
-    name: &str,
-) -> Result<Option<RoleConfig>, sqlx::Error> {
-    let Some(agent) = set.agents.iter().find(|a| a.name == name) else {
-        return Ok(None);
-    };
-    let prompt = store.agent_prompt(agent).await?;
-    let config = RoleConfig {
-        prompt,
+    agent: &AgentDef,
+) -> Result<RoleConfig, sqlx::Error> {
+    Ok(RoleConfig {
+        prompt: store.agent_prompt(agent).await?,
         tools: agent.tools.clone(),
         max_iterations: agent.max_iterations,
         llm: store.llm_config_for(agent).await?,
         mcp_servers: store.mcp_servers_by_names(&agent.mcp).await?,
-    };
-    Ok(Some(config))
+    })
 }
 
 /// Сериализующий мьютекс запуска/станции, доступный из нескольких задач.
@@ -100,9 +97,9 @@ type RunLock = Arc<AsyncMutex<()>>;
 /// сообщений (защита от redelivery Centrifugo).
 #[derive(Default)]
 struct RuntimeState {
-    /// FIFO на пару «пользователь + агент»: один агент никогда не работает в
-    /// двух экземплярах, сколько бы раз его ни позвали.
-    agent_locks: StdMutex<HashMap<(i64, String), RunLock>>,
+    /// FIFO на пользователя агента (агент у пользователя один): один агент
+    /// никогда не работает в двух экземплярах, сколько бы раз его ни позвали.
+    agent_locks: StdMutex<HashMap<i64, RunLock>>,
     /// message_id уже принятых событий — повторная доставка не запускает агента.
     seen: StdMutex<HashSet<i64>>,
     /// Наибольший id сообщения, которое рантайм уже принял (из события или
@@ -113,7 +110,7 @@ struct RuntimeState {
 }
 
 impl RuntimeState {
-    fn agent_lock(&self, key: (i64, String)) -> RunLock {
+    fn agent_lock(&self, key: i64) -> RunLock {
         let mut map = self.agent_locks.lock().unwrap();
         Arc::clone(
             map.entry(key)
@@ -147,8 +144,7 @@ struct Job {
     chat_id: i64,
     /// Пользователь, которого обслуживает агент: ответ — от его имени.
     author_id: i64,
-    agent_name: String,
-    set: AgentSet,
+    agent: AgentDef,
     /// Сообщение, на которое отвечает агент (последнее в контексте).
     trigger_id: i64,
 }
@@ -192,9 +188,10 @@ impl AgentRuntime {
 
     /// Каналы для подписки: общий канал (туда публикуется каждое сообщение
     /// любого чата и нити — упоминание `@X` может прийти откуда угодно). Нет ни
-    /// одного привязанного агента — слушать нечего.
+    /// одного агента — слушать нечего. Выключенные агенты считаются: иначе
+    /// после включения догрузка подняла бы всё, что накопилось с простоя.
     pub async fn listen_channels(&self) -> Result<Vec<String>, sqlx::Error> {
-        if self.trace_store.listen_user_ids().await?.is_empty() {
+        if !self.trace_store.has_agents().await? {
             return Ok(Vec::new());
         }
         Ok(vec![self.centrifuge.channel()])
@@ -321,8 +318,8 @@ impl AgentRuntime {
     }
 
     /// Обработка события сообщения: найти агентов, которых оно вызывает, и
-    /// запустить их параллельно; один агент сериализуется мьютексом пары
-    /// «пользователь+агент», общий параллелизм — семафором.
+    /// запустить их параллельно; один агент сериализуется мьютексом своего
+    /// пользователя, общий параллелизм — семафором.
     /// Порядок важен: сначала очередь агента, потом слот семафора — запуск,
     /// ждущий занятого агента, слот не держит (иначе несколько сообщений
     /// одному занятому агенту заняли бы все слоты и остановили остальных).
@@ -330,9 +327,7 @@ impl AgentRuntime {
     pub async fn handle_message(&self, message_id: i64) -> bool {
         let jobs = self.route(message_id).await;
         let runs = jobs.iter().map(|job| async move {
-            let lock = self
-                .state
-                .agent_lock((job.author_id, job.agent_name.clone()));
+            let lock = self.state.agent_lock(job.author_id);
             let _serial = lock.lock().await;
             let Ok(_permit) = self.permits.acquire().await else {
                 return false;
@@ -379,23 +374,9 @@ impl AgentRuntime {
                 return Vec::new();
             }
         }
-        let Ok(Some(project_id)) = self.chat_store.project_id_for_chat(msg.chat_id).await else {
-            return Vec::new(); // чат не сессия проекта — набору агентов неоткуда взяться
-        };
-        let Ok(Some(set)) = self.trace_store.get_project_agent_set(project_id).await else {
-            return Vec::new();
-        };
-        let job = |agent: &crate::trace::AgentDef, user_id: i64| Job {
-            chat_id: msg.chat_id,
-            author_id: user_id,
-            agent_name: agent.name.clone(),
-            set: set.clone(),
-            trigger_id: msg.id,
-        };
-
         let mut jobs: Vec<Job> = Vec::new();
         if let Some(parent) = msg.parent_id {
-            if let Some(answer) = self.route_answer(&set, &msg, parent).await {
+            if let Some(answer) = self.route_answer(&msg, parent).await {
                 jobs.push(answer);
             }
         }
@@ -417,28 +398,48 @@ impl AgentRuntime {
             if user_id == msg.author_id || jobs.iter().any(|j| j.author_id == user_id) {
                 continue; // своё сообщение не вызывает своего агента; один запуск на агента
             }
-            if let Some(agent) = self.trace_store.agent_listening_to(&set, user_id) {
-                jobs.push(job(&agent, user_id));
+            if let Some(agent) = self.answering_agent(user_id, msg.chat_id).await {
+                jobs.push(Job {
+                    chat_id: msg.chat_id,
+                    author_id: user_id,
+                    agent,
+                    trigger_id: msg.id,
+                });
             }
         }
         jobs
     }
 
+    /// Агент пользователя, который ответит в этом чате: он есть, включён, и
+    /// пользователь может писать в чат (агент наследует его права — в чат
+    /// проекта чужой команды или в общий чат, где пользователь не участник,
+    /// агент не пишет).
+    async fn answering_agent(&self, user_id: i64, chat_id: i64) -> Option<AgentDef> {
+        let agent = self.trace_store.agent_for_user(user_id).await.ok()??;
+        if !agent.enabled {
+            return None;
+        }
+        crate::access::can_write(&self.chat_store, &self.trace_store, chat_id, user_id)
+            .await
+            .then_some(agent)
+    }
+
     /// Сообщение — ответ на вопрос агента (parent указывает на сообщение-вопрос
     /// pending-запроса этого же чата)? Запрос закрывается, продолжается агент,
-    /// задавший вопрос; отвечать может любой участник.
-    async fn route_answer(
-        &self,
-        set: &AgentSet,
-        msg: &crate::chat::Message,
-        parent: i64,
-    ) -> Option<Job> {
+    /// задавший вопрос (агент автора сообщения-вопроса); отвечать может любой
+    /// участник. Агент выключен или писать в чат больше не может — запрос
+    /// остаётся открытым.
+    async fn route_answer(&self, msg: &crate::chat::Message, parent: i64) -> Option<Job> {
         let Ok(Some(req)) = self.trace_store.pending_for_question_message(parent).await else {
             return None;
         };
         if req.chat_id != msg.chat_id {
             return None;
         }
+        let question = self.chat_store.get_message(parent).await.ok()??;
+        let agent = self
+            .answering_agent(question.author_id, msg.chat_id)
+            .await?;
         let Ok(true) = self
             .trace_store
             .answer_human_request(&req.id, &msg.body)
@@ -450,26 +451,28 @@ impl AgentRuntime {
             .trace_store
             .complete_task(&req.task_id, "answered")
             .await;
-        let agent = set.agents.iter().find(|a| a.name == req.agent_name)?;
         Some(Job {
             chat_id: msg.chat_id,
             // Ответ агента — от его имени (связанного пользователя), реплику
             // мог написать любой участник.
-            author_id: agent.listen_user_id.unwrap_or(msg.author_id),
-            agent_name: agent.name.clone(),
-            set: set.clone(),
+            author_id: question.author_id,
+            agent,
             trigger_id: msg.id,
         })
     }
 
     /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
     async fn run_job(&self, job: &Job) -> bool {
-        let Some(role_config) = resolve_agent(&self.trace_store, &job.set, &job.agent_name)
-            .await
-            .unwrap_or(None)
-        else {
-            tracing::error!("runtime: агент {} не найден в наборе", job.agent_name);
-            return false;
+        let role_config = match resolve_agent(&self.trace_store, &job.agent).await {
+            Ok(config) => config,
+            Err(e) => {
+                tracing::error!("runtime: агент {} не собран: {e}", job.agent.id);
+                return false;
+            }
+        };
+        let user_name = match self.chat_store.get_user(job.author_id).await {
+            Ok(Some(user)) => user.name,
+            _ => format!("#{}", job.author_id),
         };
 
         let native = role_config.llm.native_tools;
@@ -489,16 +492,14 @@ impl AgentRuntime {
             }
         };
 
-        let mut runner = Agent::with_stations(
+        let runner = Agent::with_stations(
             role_config,
             self.llm_client.clone(),
             self.trace_store.clone(),
             Arc::new(self.stations_for(job.author_id, job.chat_id)),
         )
-        .with_thread_starter(self.thread_starter(job));
-        if let Ok(Some(user)) = self.chat_store.get_user(job.author_id).await {
-            runner = runner.with_chat_name(&user.name);
-        }
+        .with_thread_starter(self.thread_starter(job))
+        .with_chat_name(&user_name);
 
         let _ = self
             .chat_store
@@ -570,7 +571,7 @@ impl AgentRuntime {
                 };
                 let _ = self
                     .trace_store
-                    .link_human_request_chat(&request_id, job.chat_id, q.id, &job.agent_name)
+                    .link_human_request_chat(&request_id, job.chat_id, q.id, &user_name)
                     .await;
                 self.centrifuge
                     .publish_message(job.chat_id, q.id, job.author_id)
@@ -579,7 +580,7 @@ impl AgentRuntime {
             }
             Ok(AgentOutcome::Answer(text)) => text,
             Err(e) => {
-                tracing::error!("runtime: агент {name} упал: {e}", name = job.agent_name);
+                tracing::error!("runtime: агент {user_name} упал: {e}");
                 // Задача не должна остаться `running` навсегда.
                 let _ = self.trace_store.complete_task(&task_id, "failed").await;
                 format!("Ошибка: {e}")
@@ -1022,7 +1023,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::trace::{AgentCapability, AgentSpec, CapabilityKind};
+    use crate::trace::{AgentSpec, CapabilityKind, TeamRole};
 
     async fn temp_stores() -> (TraceStore, ChatStore, std::path::PathBuf) {
         let file =
@@ -1083,22 +1084,22 @@ mod tests {
     const ASK_PORT: &str = r#"{"role":"assistant","content":null,"tool_calls":[{"id":"q1","type":"function","function":{"name":"ask_human","arguments":"{\"question\":\"Какой порт открыть?\"}"}}]}"#;
     const ASK_PORT_SHORT: &str = r#"{"role":"assistant","content":null,"tool_calls":[{"id":"q1","type":"function","function":{"name":"ask_human","arguments":"{\"question\":\"Порт?\"}"}}]}"#;
 
-    fn spec(name: &str, listen_user_id: Option<i64>) -> AgentSpec {
+    /// Агент пользователя `user_id` (включён, без своего подключения к LLM).
+    fn spec(user_id: i64) -> AgentSpec {
         AgentSpec {
-            name: name.to_string(),
-            description: format!("Правила {name}"),
+            user_id,
+            description: format!("Правила агента {user_id}"),
             tools: vec!["git".to_string()],
             max_iterations: 3,
             llm_id: None,
-            parent: None,
             skills: vec![],
-            listen_user_id,
             mcp: vec![],
+            enabled: true,
         }
     }
 
-    /// Фикстура: проект с набором (агент bound слушает user), готовая станция,
-    /// сессия-чат проекта. Возвращает (рантайм, id слушателя, id чата).
+    /// Фикстура: агент alice, команда проекта (alice — админ, bob — участник),
+    /// сессия-чат проекта. Возвращает (рантайм, id alice, id чата).
     async fn fixture(
         answer: &'static str,
     ) -> (
@@ -1148,16 +1149,16 @@ mod tests {
             .insert_user("bob", "human", false, None, None)
             .await
             .unwrap();
-        let _ = other;
-        let set_id = trace
-            .create_agent_set("ops", &[spec("dev", Some(listener_user))])
+        trace.create_agent(&spec(listener_user)).await.unwrap();
+        let team = trace.create_team("rt", listener_user).await.unwrap();
+        trace
+            .add_team_member(team, other, TeamRole::Member)
             .await
             .unwrap();
         let project = trace
-            .upsert_project("https://example.com/rt.git")
+            .upsert_project("https://example.com/rt.git", team)
             .await
             .unwrap();
-        trace.attach_agent_set(project, set_id).await.unwrap();
         let session = chat
             .open_session(project, Some("сессия"), listener_user)
             .await
@@ -1291,7 +1292,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(req.agent_name, "dev");
+        assert_eq!(req.agent_name, "alice");
         assert_eq!(req.chat_id, chat_id);
         let t = trace.get_trace(&req.task_id).await.unwrap().unwrap();
         assert_eq!(t.status, "waiting_human");
@@ -1399,16 +1400,12 @@ mod tests {
             .insert_user("b", "human", false, None, None)
             .await
             .unwrap();
+        trace.create_agent(&spec(u1)).await.unwrap();
         trace
-            .create_agent_set(
-                "ops",
-                &[
-                    spec("dev", Some(u1)),
-                    spec("api", Some(u1)), // та же привязка — второй агент
-                    spec("docs", Some(u2)),
-                    spec("free", None),
-                ],
-            )
+            .create_agent(&AgentSpec {
+                enabled: false, // выключенный тоже держит подписку
+                ..spec(u2)
+            })
             .await
             .unwrap();
         let runtime = AgentRuntime::new(
@@ -1428,10 +1425,6 @@ mod tests {
     #[tokio::test]
     async fn without_served_users_there_is_nothing_to_listen() {
         let (trace, chat, file) = temp_stores().await;
-        trace
-            .create_agent_set("ops", &[spec("free", None)])
-            .await
-            .unwrap();
         let runtime = AgentRuntime::new(
             LlmClient::new(),
             trace,
@@ -1610,51 +1603,40 @@ mod tests {
             })
             .await
             .unwrap();
-        let set_id = store
-            .create_agent_set(
-                "ops",
-                &[
-                    AgentSpec {
-                        name: "dev".to_string(),
-                        description: "Правила разработчика".to_string(),
-                        tools: vec!["git".to_string(), "make".to_string()],
-                        max_iterations: 4,
-                        llm_id: Some(conn_a),
-                        parent: None,
-                        skills: vec![],
-                        listen_user_id: None,
-                        mcp: vec![],
-                    },
-                    AgentSpec {
-                        name: "deploy".to_string(),
-                        description: "Правила деплоера".to_string(),
-                        tools: vec!["docker".to_string()],
-                        max_iterations: 4,
-                        llm_id: Some(conn_b),
-                        parent: None,
-                        skills: vec![],
-                        listen_user_id: None,
-                        mcp: vec![],
-                    },
-                ],
-            )
+        let dev_id = store
+            .create_agent(&AgentSpec {
+                description: "Правила разработчика".to_string(),
+                tools: vec!["git".to_string(), "make".to_string()],
+                max_iterations: 4,
+                llm_id: Some(conn_a),
+                ..spec(1)
+            })
             .await
             .unwrap();
-        let set = store.get_agent_set(set_id).await.unwrap().unwrap();
+        let deploy_id = store
+            .create_agent(&AgentSpec {
+                description: "Правила деплоера".to_string(),
+                tools: vec!["docker".to_string()],
+                max_iterations: 4,
+                llm_id: Some(conn_b),
+                ..spec(2)
+            })
+            .await
+            .unwrap();
 
-        // Привязанный агент получает свои правила, инструменты и LLM своего
-        // подключения (url, ключ и модель).
-        let dev = resolve_agent(&store, &set, "dev").await.unwrap().unwrap();
+        // Агент получает свои правила, инструменты и LLM своего подключения
+        // (url, ключ и модель).
+        let dev = store.get_agent(dev_id).await.unwrap().unwrap();
+        let dev = resolve_agent(&store, &dev).await.unwrap();
         assert_eq!(dev.prompt, "Правила разработчика");
         assert_eq!(dev.tools, vec!["git".to_string(), "make".to_string()]);
+        assert_eq!(dev.max_iterations, 4);
         assert_eq!(dev.llm.api_url.as_deref(), Some("http://a/v1"));
         assert_eq!(dev.llm.api_key.as_deref(), Some("key-a"));
         assert_eq!(dev.llm.model.as_deref(), Some("qwen3:0.6b"));
 
-        let deploy = resolve_agent(&store, &set, "deploy")
-            .await
-            .unwrap()
-            .unwrap();
+        let deploy = store.get_agent(deploy_id).await.unwrap().unwrap();
+        let deploy = resolve_agent(&store, &deploy).await.unwrap();
         assert_eq!(deploy.prompt, "Правила деплоера");
         assert_eq!(deploy.tools, vec!["docker".to_string()]);
         assert_eq!(deploy.llm.api_url.as_deref(), Some("http://b/v1"));
@@ -1667,12 +1649,9 @@ mod tests {
     #[tokio::test]
     async fn agent_without_connection_and_default_has_no_llm() {
         let (store, _chat, file) = temp_stores().await;
-        let set_id = store
-            .create_agent_set("ops", &[spec("dev", None)])
-            .await
-            .unwrap();
-        let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-        let config = resolve_agent(&store, &set, "dev").await.unwrap().unwrap();
+        let id = store.create_agent(&spec(1)).await.unwrap();
+        let agent = store.get_agent(id).await.unwrap().unwrap();
+        let config = resolve_agent(&store, &agent).await.unwrap();
         assert!(config.llm.api_url.is_none());
         assert!(config.llm.api_key.is_none());
         assert!(config.llm.model.is_none());
@@ -1695,12 +1674,9 @@ mod tests {
             .await
             .unwrap();
         store.set_default_llm(default).await.unwrap();
-        let set_id = store
-            .create_agent_set("ops", &[spec("dev", None)])
-            .await
-            .unwrap();
-        let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-        let config = resolve_agent(&store, &set, "dev").await.unwrap().unwrap();
+        let id = store.create_agent(&spec(1)).await.unwrap();
+        let agent = store.get_agent(id).await.unwrap().unwrap();
+        let config = resolve_agent(&store, &agent).await.unwrap();
         assert_eq!(config.llm.api_url.as_deref(), Some("http://default/v1"));
         assert_eq!(config.llm.api_key.as_deref(), Some("default-key"));
         assert_eq!(config.llm.model.as_deref(), Some("qwen3:0.6b"));
@@ -1719,51 +1695,231 @@ mod tests {
             .await
             .unwrap();
 
-        let set_id = store
-            .create_agent_set(
-                "ops",
-                &[
-                    AgentSpec {
-                        name: "src".to_string(),
-                        description: "Корень проекта".to_string(),
-                        tools: vec!["git".to_string(), "make".to_string()],
-                        max_iterations: 3,
-                        llm_id: None,
-                        parent: None,
-                        skills: vec![AgentCapability {
-                            name: "review".to_string(),
-                        }],
-                        listen_user_id: None,
-                        mcp: vec![],
-                    },
-                    AgentSpec {
-                        name: "src/backend".to_string(),
-                        description: "Бэкенд".to_string(),
-                        tools: vec!["git".to_string(), "make".to_string()],
-                        max_iterations: 3,
-                        llm_id: None,
-                        parent: Some("src".to_string()),
-                        skills: vec![AgentCapability {
-                            name: "review".to_string(),
-                        }],
-                        listen_user_id: None,
-                        mcp: vec![],
-                    },
-                ],
-            )
+        let id = store
+            .create_agent(&AgentSpec {
+                description: "Бэкенд".to_string(),
+                tools: vec!["git".to_string(), "make".to_string()],
+                skills: vec!["review".to_string()],
+                ..spec(1)
+            })
             .await
             .unwrap();
-        let set = store.get_agent_set(set_id).await.unwrap().unwrap();
-
-        let config = resolve_agent(&store, &set, "src/backend")
-            .await
-            .unwrap()
-            .unwrap();
+        let agent = store.get_agent(id).await.unwrap().unwrap();
+        let config = resolve_agent(&store, &agent).await.unwrap();
         assert!(config.prompt.contains("Бэкенд"));
         assert!(config.prompt.contains("Прогон тестов и правки"));
         assert!(config.prompt.contains("review"));
         assert!(!config.prompt.contains("Формат диффов"));
         assert_eq!(config.tools, vec!["git".to_string(), "make".to_string()]);
+        cleanup(&file).await;
+    }
+
+    // === Агент наследует права пользователя; выключатель ===
+
+    #[tokio::test]
+    async fn agent_does_not_answer_where_its_user_cannot_write() {
+        let (runtime, _alice, _chat_id, trace, chat, file, llm) = fixture("Готово").await;
+        let carol = chat
+            .insert_user("carol", "human", false, None, None)
+            .await
+            .unwrap();
+        // Проект чужой команды (alice в ней нет): сессия carol.
+        let other = trace.create_team("other", carol).await.unwrap();
+        let project = trace
+            .upsert_project("https://example.com/other.git", other)
+            .await
+            .unwrap();
+        let session = chat
+            .open_session(project, Some("чужая"), carol)
+            .await
+            .unwrap();
+        let msg = say(&chat, session.id, carol, "@alice глянь").await;
+        assert!(!runtime.handle_message(msg.id).await);
+        assert_eq!(chat.list_messages(session.id).await.unwrap().len(), 1);
+        // Общий чат, где alice не участник, — тоже нет.
+        let general = chat.create_chat(None, Some("общий"), carol).await.unwrap();
+        let msg = say(&chat, general.id, carol, "@alice глянь").await;
+        assert!(!runtime.handle_message(msg.id).await);
+        assert_eq!(chat.list_messages(general.id).await.unwrap().len(), 1);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn agent_answers_in_general_chat_where_its_user_can_write() {
+        let (runtime, alice, _chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        let general = chat.create_chat(None, Some("общий"), bob).await.unwrap();
+        chat.add_participant(general.id, alice).await.unwrap();
+        let msg = say(&chat, general.id, bob, "@alice как дела?").await;
+        assert!(runtime.handle_message(msg.id).await);
+        let last = chat.list_messages(general.id).await.unwrap().pop().unwrap();
+        assert_eq!(last.author_id, alice);
+        assert_eq!(last.body, "Готово");
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn disabled_agent_does_not_answer_for_its_user() {
+        let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+        let agent = trace.agent_for_user(alice).await.unwrap().unwrap();
+        trace.set_agent_enabled(agent.id, false).await.unwrap();
+        let bob = user_id(&chat, "bob").await;
+        let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
+        assert!(!runtime.handle_message(msg.id).await);
+        assert_eq!(chat.list_messages(chat_id).await.unwrap().len(), 1);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn re_enabled_agent_answers_for_its_user() {
+        let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+        let agent = trace.agent_for_user(alice).await.unwrap().unwrap();
+        trace.set_agent_enabled(agent.id, false).await.unwrap();
+        trace.set_agent_enabled(agent.id, true).await.unwrap();
+        let bob = user_id(&chat, "bob").await;
+        let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
+        assert!(runtime.handle_message(msg.id).await);
+        let last = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
+        assert_eq!(last.author_id, alice);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    /// Мок LLM, записывающий тела запросов; отвечает текстом «Готово».
+    async fn recording_llm() -> (
+        String,
+        Arc<StdMutex<Vec<serde_json::Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen: Arc<StdMutex<Vec<serde_json::Value>>> = Default::default();
+        let rec = seen.clone();
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let rec = rec.clone();
+                async move {
+                    rec.lock().unwrap().push(body);
+                    axum::Json(serde_json::json!({
+                        "choices": [{"message": {"role": "assistant", "content": "Готово"}}]
+                    }))
+                }
+            }),
+        );
+        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}/v1"), seen, handle)
+    }
+
+    #[tokio::test]
+    async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
+        let (trace, chat, file) = temp_stores().await;
+        let (api_url, seen, llm) = recording_llm().await;
+        let conn = trace
+            .create_llm_connection(&crate::trace::LlmConnectionSpec {
+                name: "own".into(),
+                api_url,
+                api_key: None,
+                model_name: "own-model".into(),
+                native_tools: true,
+                max_tokens: None,
+                temperature: None,
+            })
+            .await
+            .unwrap();
+        let (mcp_url, mcp, _mcp_seen) = crate::mcp::tests::http_server().await;
+        trace
+            .create_mcp_server(&crate::trace::McpServerSpec {
+                name: "gh".into(),
+                transport: "http".into(),
+                url: mcp_url,
+                command: String::new(),
+                api_key: None,
+            })
+            .await
+            .unwrap();
+        trace
+            .create_capability(CapabilityKind::Skill, "review", "Чеклист ревью", 1, "x")
+            .await
+            .unwrap();
+        let coder = chat
+            .insert_user("coder", "human", false, None, None)
+            .await
+            .unwrap();
+        trace
+            .create_agent(&AgentSpec {
+                tools: vec!["git".into(), "make".into()],
+                skills: vec!["review".into()],
+                mcp: vec!["gh".into()],
+                llm_id: Some(conn),
+                ..spec(coder)
+            })
+            .await
+            .unwrap();
+        // Два проекта двух разных команд, coder — в обеих.
+        let mut sessions = Vec::new();
+        for (team_name, owner_name) in [("a", "alice"), ("b", "bob")] {
+            let owner = chat
+                .insert_user(owner_name, "human", false, None, None)
+                .await
+                .unwrap();
+            let team = trace.create_team(team_name, owner).await.unwrap();
+            trace
+                .add_team_member(team, coder, TeamRole::Member)
+                .await
+                .unwrap();
+            let project = trace
+                .upsert_project(&format!("https://example.com/{team_name}.git"), team)
+                .await
+                .unwrap();
+            let session = chat
+                .open_session(project, Some("сессия"), owner)
+                .await
+                .unwrap();
+            sessions.push((session.id, owner));
+        }
+        let runtime = AgentRuntime::new(
+            LlmClient::new(),
+            trace.clone(),
+            chat.clone(),
+            cluster(),
+            CentrifugeClient::disabled(),
+        );
+        for (session, owner) in &sessions {
+            let msg = say(&chat, *session, *owner, "@coder посмотри").await;
+            assert!(runtime.handle_message(msg.id).await);
+        }
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        let system =
+            |r: &serde_json::Value| r["messages"][0]["content"].as_str().unwrap().to_string();
+        let tool_names = |r: &serde_json::Value| -> Vec<String> {
+            r["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // Тот же промпт со скиллом, те же инструменты (с MCP), та же модель.
+        assert_eq!(system(&requests[0]), system(&requests[1]));
+        assert!(system(&requests[0]).contains("Чеклист ревью"));
+        assert!(system(&requests[0]).contains("git"));
+        assert_eq!(tool_names(&requests[0]), tool_names(&requests[1]));
+        assert!(
+            tool_names(&requests[0])
+                .iter()
+                .any(|n| n.starts_with("gh__")),
+            "{:?}",
+            tool_names(&requests[0])
+        );
+        assert_eq!(requests[0]["model"], "own-model");
+        assert_eq!(requests[1]["model"], "own-model");
+        llm.abort();
+        mcp.abort();
         cleanup(&file).await;
     }
 
@@ -1848,35 +2004,37 @@ mod tests {
             .await
             .unwrap();
         trace.set_default_llm(conn).await.unwrap();
+        // Агент у пользователя один: имя агента — только метка в тестах.
         let mut users: HashMap<String, i64> = HashMap::new();
-        let mut specs = Vec::new();
+        let mut order = Vec::new();
         for (agent_name, user_name) in agents {
-            if !users.contains_key(*user_name) {
-                let uid = chat
-                    .insert_user(user_name, "human", false, None, None)
-                    .await
-                    .unwrap();
-                users.insert((*user_name).to_string(), uid);
-            }
-            specs.push(AgentSpec {
-                name: (*agent_name).to_string(),
-                description: format!("Правила {agent_name}"),
-                tools: vec!["git".to_string()],
-                max_iterations: 1,
-                llm_id: None,
-                parent: None,
-                skills: vec![],
-                listen_user_id: users.get(*user_name).copied(),
-                mcp: vec![],
-            });
+            let uid = chat
+                .insert_user(user_name, "human", false, None, None)
+                .await
+                .unwrap();
+            users.insert((*user_name).to_string(), uid);
+            order.push(uid);
+            trace
+                .create_agent(&AgentSpec {
+                    description: format!("Правила {agent_name}"),
+                    max_iterations: 1,
+                    ..spec(uid)
+                })
+                .await
+                .unwrap();
         }
-        let set_id = trace.create_agent_set("ops", &specs).await.unwrap();
+        let owner = order[0];
+        let team = trace.create_team("par", owner).await.unwrap();
+        for uid in &order[1..] {
+            trace
+                .add_team_member(team, *uid, TeamRole::Member)
+                .await
+                .unwrap();
+        }
         let project = trace
-            .upsert_project("https://example.com/par.git")
+            .upsert_project("https://example.com/par.git", team)
             .await
             .unwrap();
-        trace.attach_agent_set(project, set_id).await.unwrap();
-        let owner = *users.values().next().unwrap();
         let session = chat
             .open_session(project, Some("сессия"), owner)
             .await

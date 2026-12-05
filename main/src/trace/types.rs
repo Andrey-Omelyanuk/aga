@@ -44,70 +44,137 @@ pub struct HumanRequest {
 pub struct Project {
     pub id: i64,
     pub git_url: String,
+    /// Команда проекта: её члены открывают сессии и пишут в чатах проекта.
+    pub team_id: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-/// Скилл из каталога, данный агенту набора: ссылка
-/// по имени на запись целиком. Версий нет — агент всегда берёт её последнее
-/// содержимое.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentCapability {
-    pub name: String,
-}
-
-/// Агент из AgentSet-а. Способности — скиллы из общего каталога
-/// (имя записи; агент всегда использует последнее содержимое); инструменты —
-/// отдельный список исполняемого в консоли воркстейшна, без версий. LLM —
-/// выбранное подключение (llm_id); своей модели и температуры у агента нет.
+/// Агент — привязан к пользователю чата и отвечает на сообщения для него от
+/// его имени. Пользователь про агента ничего не знает: связь живёт у агента
+/// (`user_id`, у пользователя не больше одного агента). Способности — скиллы
+/// из общего каталога (имя записи; агент всегда берёт последнее содержимое);
+/// инструменты — список исполняемого в консоли станции, без версий; LLM —
+/// выбранное подключение (llm_id), своей модели и температуры у агента нет.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentDef {
     pub id: i64,
-    pub name: String,
+    /// Пользователь, за которого отвечает агент.
+    pub user_id: i64,
     pub description: String,
     pub tools: Vec<String>,
     pub max_iterations: u32,
-    /// Подключение к LLM (см. llm_connections). Нет — дефолтная LLM из env.
+    /// Подключение к LLM (см. llm_connections). Нет — дефолтная LLM.
     pub llm_id: Option<i64>,
-    /// Указание на родителя в дереве набора: агент наследует под-уровень папки.
-    pub parent_id: Option<i64>,
-    /// Данные агенту скиллы (имя из каталога).
-    pub skills: Vec<AgentCapability>,
-    /// Территория по узлу в дереве набора: папка узла минус папки наследников.
-    pub territory: crate::scope::Territory,
-    /// Привязка к пользователю чата: агент слушает его сообщения и отвечает от
-    /// его имени. Нет — агент ни на что не реагирует (настройка на странице
-    /// агента; использует `runtime.rs`).
-    pub listen_user_id: Option<i64>,
+    /// Данные агенту скиллы (имена записей каталога).
+    pub skills: Vec<String>,
     /// MCP-серверы каталога, данные агенту (имена).
     pub mcp: Vec<String>,
+    /// Выключенный агент не отвечает (замена человека, пока тот на месте).
+    pub enabled: bool,
 }
 
-/// Набор агентов с их деревом. Прикрепляется к одному или нескольким проектам.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentSet {
-    pub id: i64,
-    pub name: String,
-    pub agents: Vec<AgentDef>,
-}
-
-/// Спек агента при создании/обновлении набора: parent — имя родителя в дереве.
+/// Спек агента при создании/правке: всё, кроме id. Неизвестные имена скиллов
+/// и MCP-серверов пропускаются.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSpec {
-    pub name: String,
-    pub description: String,
-    pub tools: Vec<String>,
-    pub max_iterations: u32,
-    /// Подключение к LLM (llm_connections). Нет — дефолтная LLM из env.
-    pub llm_id: Option<i64>,
-    pub parent: Option<String>,
-    pub skills: Vec<AgentCapability>,
-    /// Привязка к пользователю чата (слушать и отвечать от его имени).
+    pub user_id: i64,
     #[serde(default)]
-    pub listen_user_id: Option<i64>,
-    /// MCP-серверы каталога по имени; неизвестные имена пропускаются.
+    pub description: String,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default = "default_max_iterations")]
+    pub max_iterations: u32,
+    #[serde(default)]
+    pub llm_id: Option<i64>,
+    #[serde(default)]
+    pub skills: Vec<String>,
     #[serde(default)]
     pub mcp: Vec<String>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_max_iterations() -> u32 {
+    3
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Отказ в сохранении агента.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AgentError {
+    /// У пользователя уже есть агент (у пользователя не больше одного).
+    UserTaken,
+    Db(String),
+}
+
+impl From<sqlx::Error> for AgentError {
+    fn from(e: sqlx::Error) -> Self {
+        AgentError::Db(e.to_string())
+    }
+}
+
+/// Роль в команде: админ меняет состав и роли, участник работает в проектах
+/// команды. Глобальные роли (participant/admin) — отдельно, из Keycloak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamRole {
+    Admin,
+    Member,
+}
+
+impl TeamRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TeamRole::Admin => "admin",
+            TeamRole::Member => "member",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "admin" => Some(TeamRole::Admin),
+            "member" => Some(TeamRole::Member),
+            _ => None,
+        }
+    }
+}
+
+/// Член команды: пользователь чата и его роль.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub user_id: i64,
+    pub role: TeamRole,
+}
+
+/// Команда: пользователи с ролями. У проекта одна команда, команда ведёт
+/// много проектов.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Team {
+    pub id: i64,
+    pub name: String,
+    pub members: Vec<TeamMember>,
+}
+
+/// Отказ в правке состава команды.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TeamError {
+    /// Команды или члена команды нет.
+    NotFound,
+    /// Пользователь уже в команде.
+    AlreadyMember,
+    /// Действие оставило бы команду без админа.
+    LastAdmin,
+    Db(String),
+}
+
+impl From<sqlx::Error> for TeamError {
+    fn from(e: sqlx::Error) -> Self {
+        TeamError::Db(e.to_string())
+    }
 }
 
 /// Подключение к LLM: название, url API, ключ доступа и модель. Агент набора

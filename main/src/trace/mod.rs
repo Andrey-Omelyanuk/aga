@@ -1,13 +1,14 @@
 //! Хранилище ядра (`TraceStore`): трассировка задач и всё, что живёт рядом
 //! в той же БД. Разбито по доменам:
-//! - `types` — публичные типы (задачи, трасса, проекты, наборы агентов,
+//! - `types` — публичные типы (задачи, трасса, проекты, команды, агенты,
 //!   каталог способностей, подключения к LLM, MCP-серверы);
 //! - `migrations` — миграции старых БД (`migrate_*`);
 //! - `tasks` — задачи, трасса, токены LLM, прерванные задачи;
 //! - `human` — human-запросы (`ask_human`);
 //! - `projects` — проекты (git-URL);
-//! - `agent_sets` — наборы агентов, дерево, привязка к проектам, промпт и
-//!   LLM-конфиг агента, привязки к пользователям чата;
+//! - `teams` — команды: состав с ролями, команда проекта;
+//! - `agents` — агенты, привязанные к пользователям: настройки, промпт и
+//!   LLM-конфиг агента, выключатель;
 //! - `capabilities` — каталог способностей (скиллы и сокращения) и история;
 //! - `llm` — подключения к LLM и дефолтная LLM;
 //! - `mcp` — каталог MCP-серверов.
@@ -17,7 +18,7 @@
 
 use sqlx::SqlitePool;
 
-mod agent_sets;
+mod agents;
 mod capabilities;
 mod human;
 mod llm;
@@ -25,6 +26,7 @@ mod mcp;
 mod migrations;
 mod projects;
 mod tasks;
+mod teams;
 mod types;
 
 use migrations::*;
@@ -51,6 +53,11 @@ impl TraceStore {
         use std::str::FromStr;
         let options = SqliteConnectOptions::from_str(db_path)?.create_if_missing(true);
         let pool = SqlitePoolOptions::new().connect_with(options).await?;
+
+        // Агенты наборов (set_id, дерево, listen_user_id) старых БД не
+        // переносятся: таблицы наборов и прежних агентов удаляются до создания
+        // таблиц — agent_capabilities/agent_mcp_servers пересоздаются ниже.
+        migrate_drop_agent_sets(&pool).await?;
 
         // Создаём таблицы
         sqlx::query(
@@ -122,12 +129,38 @@ impl TraceStore {
         // теперь он задаётся git-URL, который воркстейшн клонирует в свой под.
         migrate_projects_git_url(&pool).await?;
 
-        // Миграция: «команды агента» переименованы в «инструменты» — отдельный
-        // список исполняемого в консоли воркстейшна, версий у них нет.
-        migrate_agents_tools_column(&pool).await?;
+        // Команды: пользователи чата с ролями (admin/member). У проекта одна
+        // команда (projects.team_id), команда ведёт много проектов. user_id —
+        // id chat_users (таблица ChatStore в той же БД, без FK: TraceStore
+        // создаётся и без ChatStore).
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS teams (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS team_members (
+                team_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                PRIMARY KEY (team_id, user_id),
+                FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+        migrate_projects_team_column(&pool).await?;
 
         // === Каталог способностей (скиллы и сокращения) ===
-        // Общий на всю систему: агенты набора ссылаются на записи по имени.
+        // Общий на всю систему: агенты ссылаются на записи по имени.
         // У записи одно текущее содержимое (content); версий нет — агент всегда
         // использует последнее содержимое. Удаление — мягкое (deleted=1), чтобы
         // история изменений пережила удаление записи (запись остаётся в списке
@@ -199,24 +232,8 @@ impl TraceStore {
         .execute(&pool)
         .await?;
 
-        // === AgentSet (набор агентов на проект) ===
-        // Роли заменены наборами: у набора свои агенты (дерево через parent_id),
-        // проект хранит прикреплённый набор. Один набор — на несколько проектов.
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS agent_sets (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-            "#,
-        )
-        .execute(&pool)
-        .await?;
-
         // === Подключения к LLM ===
-        // Имя, url API, ключ доступа и модель. Агент набора ссылается на
+        // Имя, url API, ключ доступа и модель. Агент ссылается на
         // подключение; одно подключение — дефолтное (is_default): к нему ходят
         // агенты без своего подключения. Дефолтной LLM из env больше нет.
         sqlx::query(
@@ -245,21 +262,18 @@ impl TraceStore {
         .execute(&pool)
         .await?;
 
+        // Агент привязан к пользователю чата (user_id уникален — у
+        // пользователя не больше одного агента) и отвечает за него.
         sqlx::query(
             r#"
             CREATE TABLE IF NOT EXISTS agents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                set_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL,
+                user_id INTEGER NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
                 tools TEXT NOT NULL DEFAULT '[]',
                 max_iterations INTEGER NOT NULL DEFAULT 3,
                 llm_id INTEGER,
-                parent_id INTEGER,
-                listen_user_id INTEGER,
-                UNIQUE (set_id, name),
-                FOREIGN KEY (set_id) REFERENCES agent_sets(id) ON DELETE CASCADE,
-                FOREIGN KEY (parent_id) REFERENCES agents(id) ON DELETE CASCADE,
+                enabled INTEGER NOT NULL DEFAULT 1,
                 FOREIGN KEY (llm_id) REFERENCES llm_connections(id) ON DELETE SET NULL
             )
             "#,
@@ -297,11 +311,6 @@ impl TraceStore {
         .execute(&pool)
         .await?;
 
-        // Миграция старых БД: у агента появилось подключение к LLM (llm_id).
-        migrate_agents_llm_column(&pool).await?;
-        // Миграция старых БД: привязка агента к пользователю чата
-        // (listen_user_id — слушает его и отвечает от его имени).
-        migrate_agents_listen_user_column(&pool).await?;
         // Миграция старых БД: human-запрос живёт в чате — привязка к сообщению
         // вопроса (ответ — «ответ на это сообщение») и имени агента.
         migrate_human_request_chat_columns(&pool).await?;
@@ -311,41 +320,18 @@ impl TraceStore {
         // на несуществующей таблице (FK агента ссылается на agents).
         migrate_remove_command_capabilities(&pool).await?;
 
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS project_agent_set (
-                project_id INTEGER PRIMARY KEY,
-                agent_set_id INTEGER NOT NULL,
-                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-                FOREIGN KEY (agent_set_id) REFERENCES agent_sets(id) ON DELETE CASCADE
-            )
-            "#,
-        )
-        .execute(&pool)
-        .await?;
-
-        // Индексы для поиска агентов набора
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_agents_set ON agents(set_id)")
-            .execute(&pool)
-            .await?;
-        sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_project_agent_set ON project_agent_set(agent_set_id)",
-        )
-        .execute(&pool)
-        .await?;
-
         // WAL режим для лучшей производительности
         sqlx::query("PRAGMA journal_mode=WAL")
             .execute(&pool)
             .await?;
 
-        // Внешние ключи обязательны для каскадного удаления наборов/агентов.
+        // Внешние ключи обязательны для каскадного удаления агентов и команд.
         sqlx::query("PRAGMA foreign_keys=ON").execute(&pool).await?;
 
         Ok(Self { pool })
     }
 
-    /// Полностью очистить таблицы трассировки/проектов/наборов и сбросить
+    /// Полностью очистить таблицы трассировки/проектов/команд/агентов и сбросить
     /// автоинкрементные счётчики (детерминированные ID после пересоздания).
     /// Используется тестовым набором (`aga seed`) — восстанавливает «чистую»
     /// БД с фиксированными идентификаторами.
@@ -355,14 +341,14 @@ impl TraceStore {
             "trace_entries",
             "human_requests",
             "tasks",
-            "project_agent_set",
             "agent_capabilities",
             "agent_mcp_servers",
             "capability_history",
             "agents",
-            "agent_sets",
             "capabilities",
             "projects",
+            "team_members",
+            "teams",
             "llm_connections",
             "mcp_servers",
         ] {

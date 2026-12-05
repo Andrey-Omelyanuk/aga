@@ -1,6 +1,7 @@
 //! HTTP API ядра (Axum). Хендлеры разбиты по доменам:
-//! - `projects` — проекты и привязка набора агентов;
-//! - `agent_sets` — наборы агентов;
+//! - `projects` — проекты и их команда;
+//! - `teams` — команды: состав с ролями;
+//! - `agents` — агенты пользователей: привязка, настройки, выключатель;
 //! - `llm` — подключения к LLM и дефолтная LLM;
 //! - `mcp` — каталог MCP-серверов и проверка их инструментов;
 //! - `capabilities` — каталог способностей: скиллы, сокращения, история;
@@ -34,7 +35,7 @@ use crate::cluster::Cluster;
 use crate::config::Config;
 use crate::trace::TraceStore;
 
-mod agent_sets;
+mod agents;
 mod capabilities;
 mod chat;
 mod error;
@@ -42,14 +43,13 @@ mod llm;
 mod mcp;
 mod projects;
 mod sso;
+mod teams;
 mod workstations;
 
 #[cfg(test)]
 mod tests;
 
-use agent_sets::{
-    create_agent_set, delete_agent_set, get_agent_set, list_agent_sets, update_agent_set,
-};
+use agents::{create_agent, delete_agent, get_agent, list_agents, set_agent_enabled, update_agent};
 use capabilities::{
     capability_history, create_shortcut, create_skill, delete_shortcut, delete_skill, get_shortcut,
     get_skill, list_shortcuts, list_skills, update_shortcut, update_skill,
@@ -68,11 +68,11 @@ use mcp::{
     create_mcp_server, delete_mcp_server, get_mcp_server, list_mcp_servers, mcp_server_tools,
     update_mcp_server,
 };
-use projects::{
-    attach_agent_set, create_project, delete_project, get_project, get_project_agent_set,
-    list_projects,
-};
+use projects::{create_project, delete_project, get_project, list_projects, set_project_team};
 use sso::{auth_callback, auth_login, auth_logout, auth_refresh};
+use teams::{
+    add_team_member, create_team, get_team, list_teams, remove_team_member, set_team_member_role,
+};
 use workstations::{
     create_workstation, delete_workstation, get_ssh_key, get_trace, list_workstations,
     mark_workstation_down, release_workstation, workstation_changes, workstation_file,
@@ -173,19 +173,24 @@ pub fn create_router(state: AppState) -> Router {
         .route("/trace/:task_id", get(get_trace))
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/:id", get(get_project).delete(delete_project))
+        .route("/projects/:id/team", post(set_project_team))
+        // === Команды: состав с ролями ===
+        .route("/teams", get(list_teams).post(create_team))
+        .route("/teams/:id", get(get_team))
+        .route("/teams/:id/members", post(add_team_member))
         .route(
-            "/projects/:id/agent-set",
-            get(get_project_agent_set).post(attach_agent_set),
+            "/teams/:id/members/:user_id",
+            axum::routing::patch(set_team_member_role).delete(remove_team_member),
         )
-        .route("/agent-sets", get(list_agent_sets).post(create_agent_set))
+        // === Агенты: привязаны к пользователю, отвечают за него ===
+        .route("/agents", get(list_agents).post(create_agent))
         .route(
-            "/agent-sets/:id",
-            get(get_agent_set)
-                .delete(delete_agent_set)
-                .patch(update_agent_set),
+            "/agents/:id",
+            get(get_agent).delete(delete_agent).patch(update_agent),
         )
+        .route("/agents/:id/enabled", post(set_agent_enabled))
         // === Подключения к LLM ===
-        // Имя, url API, ключ и модель. Агент набора ссылается на подключение;
+        // Имя, url API, ключ и модель. Агент ссылается на подключение;
         // без него агент ходит к дефолтной LLM (одно из подключений отмечается
         // на странице «LLM»; env-дефолта больше нет).
         .route(
@@ -311,30 +316,11 @@ async fn can_read(_state: &AppState, _chat_id: i64, _user_id: i64) -> bool {
     true
 }
 
-/// Писать в открытый чат можно участникам и суперпользователю.
+/// Писать в чат: суперпользователь — всюду; в чат проекта — член команды
+/// проекта; в общий чат — участник; закрытый — никто (см. `access`). Тем же
+/// правилом рантайм решает, отвечать ли агенту за пользователя.
 async fn can_write(state: &AppState, chat_id: i64, user_id: i64) -> bool {
-    if state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    let is_open = state
-        .chat_store
-        .get_chat(chat_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.state == "OPEN")
-        .unwrap_or(false);
-    is_open
-        && state
-            .chat_store
-            .is_participant(chat_id, user_id)
-            .await
-            .unwrap_or(false)
+    crate::access::can_write(&state.chat_store, &state.trace_store, chat_id, user_id).await
 }
 
 /// Событие жизненного цикла чата (создание чата, открытие/закрытие сессии) —

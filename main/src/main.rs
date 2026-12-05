@@ -1,3 +1,4 @@
+mod access;
 mod agent;
 mod auth;
 mod centrifuge;
@@ -15,6 +16,7 @@ mod seed;
 mod server;
 mod shell;
 mod ssh_key;
+mod sso_users;
 mod trace;
 mod workstation;
 mod ws_ops;

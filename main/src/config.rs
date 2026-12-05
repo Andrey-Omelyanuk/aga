@@ -35,6 +35,12 @@ pub struct SsoConfig {
     /// Секрет клиента aga в Keycloak.
     #[serde(default)]
     pub client_secret: Option<String>,
+    /// Список пользователей realm (Admin API Keycloak,
+    /// `/admin/realms/<realm>/users`). Задан — ядро подтягивает пользователей
+    /// realm в aga, даже ни разу не входивших (учётки агентов без пароля);
+    /// токен — client credentials клиента aga (роль `view-users`).
+    #[serde(default)]
+    pub users_url: Option<String>,
 }
 
 /// Centrifugo-сервер (реальное время для чата). Подключение ядра к его
@@ -153,6 +159,7 @@ sso:
                 end_session_url: None,
                 client_id: None,
                 client_secret: None,
+                users_url: None,
             }),
             centrifuge: None,
         }

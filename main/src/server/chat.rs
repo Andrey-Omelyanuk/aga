@@ -13,11 +13,19 @@ use crate::chat::{parse_command, Chat, ChatCommand, Message, SessionError};
 
 // === Модель чата ===
 
+/// Пользователи aga. С SSO сначала подтягиваются пользователи realm
+/// Keycloak (`sso_users`): виден и тот, кто ни разу не входил, — например,
+/// учётка агента без пароля. Сбой Keycloak список не ломает.
 pub(super) async fn list_users(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat::ChatUser>>, AppError> {
     current_user(&state, &headers).await?;
+    if let Some(sso) = state.config.sso.as_ref().filter(|s| s.enabled) {
+        if let Err(e) = crate::sso_users::sync(sso, &state.chat_store).await {
+            tracing::warn!("пользователи Keycloak не подтянуты: {e}");
+        }
+    }
     Ok(Json(state.chat_store.list_users().await?))
 }
 
@@ -176,8 +184,9 @@ pub struct OpenSessionRequest {
     pub title: Option<String>,
 }
 
-/// Открыть сессию проекта: любой участник, станцию не выбирает. Станцию под
-/// работу займёт агент и сам поставит на неё проект.
+/// Открыть сессию проекта: член команды проекта (или глобальный админ),
+/// иначе 403. Станцию не выбирает: станцию под работу займёт агент и сам
+/// поставит на неё проект.
 pub(super) async fn open_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -191,6 +200,11 @@ pub(super) async fn open_session(
         .is_none()
     {
         return Err(StatusCode::NOT_FOUND.into());
+    }
+    if !state.chat_store.is_super_user(user_id).await?
+        && !crate::access::in_project_team(&state.trace_store, payload.project_id, user_id).await
+    {
+        return Err(StatusCode::FORBIDDEN.into());
     }
     let chat = state
         .chat_store
