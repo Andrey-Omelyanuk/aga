@@ -1,8 +1,9 @@
 import http from '@/services/http';
-import type { Agent, AgentSet } from './AgentSet';
+import type { AgentPayload } from './Agent';
+import type { TeamRole } from './Team';
 import type { CapabilityHistoryEntry } from './Capability';
 
-/** Операции API конфигурации платформы (LLM, MCP, наборы агентов, каталог
+/** Операции API конфигурации платформы (LLM, MCP, команды, агенты, каталог
  *  способностей), которых нет в CRUD `@api`-моделей: компоненты ходят сюда, а
  *  не в `http` напрямую. */
 
@@ -47,12 +48,30 @@ export const mcpApi = {
   tools: async (id: number) => (await http.get<McpToolInfo[]>(`/mcp-servers/${id}/tools`)).data,
 };
 
-export const agentSetApi = {
-  create: (name: string) => http.post('/agent-sets', { name, agents: [] }),
-  /** Состав набора заменяется целиком (PATCH). */
-  update: (id: number, name: string, agents: Partial<Agent>[]) =>
-    http.patch(`/agent-sets/${id}`, { name, agents }),
-  remove: (set: Pick<AgentSet, 'id'>) => http.delete(`/agent-sets/${set.id}`),
+export const teamApi = {
+  /** Создатель становится админом команды. */
+  create: (name: string) => http.post('/teams', { name }),
+  addMember: (teamId: number, userId: number, role: TeamRole) =>
+    http.post(`/teams/${teamId}/members`, { user_id: userId, role }),
+  setRole: (teamId: number, userId: number, role: TeamRole) =>
+    http.patch(`/teams/${teamId}/members/${userId}`, { role }),
+  removeMember: (teamId: number, userId: number) =>
+    http.delete(`/teams/${teamId}/members/${userId}`),
+};
+
+export const agentApi = {
+  /** Привязать агента к пользователю — только админ. */
+  create: (payload: AgentPayload) => http.post('/agents', payload),
+  /** Настройки заменяются целиком (PATCH). */
+  update: (id: number, payload: AgentPayload) => http.patch(`/agents/${id}`, payload),
+  remove: (id: number) => http.delete(`/agents/${id}`),
+  /** Выключатель: пользователь агента или админ. */
+  setEnabled: (id: number, enabled: boolean) => http.post(`/agents/${id}/enabled`, { enabled }),
+};
+
+export const projectApi = {
+  /** Сменить команду проекта: админ команды проекта или глобальный админ. */
+  setTeam: (id: number, teamId: number) => http.post(`/projects/${id}/team`, { team_id: teamId }),
 };
 
 /** Вид каталога: скиллы или сокращения (и путь API, и путь страницы). */

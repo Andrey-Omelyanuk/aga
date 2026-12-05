@@ -7,7 +7,8 @@ import './i18n/config';
 
 const AppLayout = lazy(() => import('./pages/app/layout'));
 const ProjectsPage = lazy(() => import('./pages/app/projects'));
-const AgentSetsPage = lazy(() => import('./pages/app/agentSets'));
+const TeamsPage = lazy(() => import('./pages/app/teams'));
+const AgentsPage = lazy(() => import('./pages/app/agents'));
 const ConfigCapabilitiesPage = lazy(() => import('./pages/app/configCapabilities'));
 const ConfigEnvPage = lazy(() => import('./pages/app/configEnv'));
 const ConfigUsersPage = lazy(() => import('./pages/app/configUsers'));
@@ -39,7 +40,8 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
           <Route path="config/users" element={<ConfigUsersPage />} />
           <Route path="config/skills" element={<ConfigCapabilitiesPage />} />
           <Route path="config/shortcuts" element={<ConfigCapabilitiesPage />} />
-          <Route path="config/agent-sets" element={<AgentSetsPage />} />
+          <Route path="config/teams" element={<TeamsPage />} />
+          <Route path="config/agents" element={<AgentsPage />} />
           <Route path="config/llms" element={<ConfigLlmPage />} />
           <Route path="config/mcp" element={<ConfigMcpPage />} />
           <Route path="config/help" element={<ConfigHelpPage />} />
@@ -54,7 +56,6 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
           <Route path="profile" element={<ProfilePage />} />
           <Route path="settings" element={<Navigate to="/config/env" replace />} />
           <Route path="projects" element={<Navigate to="/config/projects" replace />} />
-          <Route path="agent-sets" element={<Navigate to="/config/agent-sets" replace />} />
           <Route path="capabilities" element={<Navigate to="/config/skills" replace />} />
           <Route path="*" element={<Navigate to="/config/projects" replace />} />
         </Route>

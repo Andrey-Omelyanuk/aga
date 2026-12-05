@@ -64,13 +64,13 @@ const CapabilityHistoryPage = observer(() => {
         ← {KIND_LABEL[kind] ?? kind}
       </Link>
       <Card>
-        <CardTitle>{t('agentSets.historyTitle')}</CardTitle>
+        <CardTitle>{t('history.historyTitle')}</CardTitle>
         {error ? (
-          <EmptyState>{t('agentSets.historyNotFound')}</EmptyState>
+          <EmptyState>{t('history.historyNotFound')}</EmptyState>
         ) : history === null ? (
-          <EmptyState>{t('agentSets.historyLoading')}</EmptyState>
+          <EmptyState>{t('history.historyLoading')}</EmptyState>
         ) : history.length === 0 ? (
-          <EmptyState>{t('agentSets.noChangesYet')}</EmptyState>
+          <EmptyState>{t('history.noChangesYet')}</EmptyState>
         ) : (
           <div className="space-y-2">
             {history.map((entry, index) => (
@@ -80,7 +80,7 @@ const CapabilityHistoryPage = observer(() => {
                 className="rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
               >
                 <div className="flex items-center gap-2">
-                  <Badge variant="info">{t(`agentSets.${ACTION_KEYS[entry.action]}`)}</Badge>
+                  <Badge variant="info">{t(`history.${ACTION_KEYS[entry.action]}`)}</Badge>
                   <span className="font-semibold text-foreground">{entry.actor_name}</span>
                   <span className="text-muted-foreground">
                     {formatTime(entry.created_at)}

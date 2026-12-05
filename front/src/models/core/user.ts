@@ -8,8 +8,4 @@ export class User extends Model {
   @field(STRING()) name!: string;
   @field(STRING()) kind!: string;
   @field() is_super_user: boolean = false;
-
-  get isAgent(): boolean {
-    return this.kind === 'agent';
-  }
 }

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { HelpContent } from '@/components/settings/HelpContent';
-import type { HelpLang } from '@/components/settings/AgentSetDiagram';
+import type { HelpLang } from '@/components/settings/TeamDiagram';
 import { cn } from '@/lib/utils';
 
 // Выбранный язык справки храним в localStorage: при первом открытии — русский,

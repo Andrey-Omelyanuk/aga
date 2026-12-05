@@ -79,21 +79,67 @@ describe('ConfigHelpPage', () => {
     act(() => root.unmount());
   });
 
+  it('agent sets are gone from the interface: Config menu has Teams and Agents, no Agent Set', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <AppContext.Provider value={{ activeProject: stubProjectInput() }}>
+          <MemoryRouter initialEntries={['/config/env']}>
+            <AppHeader />
+          </MemoryRouter>
+        </AppContext.Provider>,
+      );
+    });
+
+    expect(container.querySelector('a[href="/config/teams"]')?.textContent).toBe('navigation.teams');
+    expect(container.querySelector('a[href="/config/agents"]')?.textContent).toBe('navigation.agents');
+    expect(container.querySelector('a[href="/config/agent-sets"]')).toBeNull();
+    expect(container.textContent).not.toContain('navigation.agentSets');
+
+    act(() => root.unmount());
+  });
+
   it('route /config/help opens the help page', async () => {
     const { container, root } = await renderHelp();
     const text = container.textContent ?? '';
     expect(text).toContain('Help');
-    expect(text).toContain('Что такое набор агентов');
+    expect(text).toContain('Команда и агенты');
     act(() => root.unmount());
   });
 
-  it('describes the whole config: Env, Users, Skills, Agent Set, LLM', async () => {
+  it('describes the whole config: Env, Users, Skills, Teams, Agents, LLM', async () => {
     const { container, root } = await renderHelp();
     const text = container.textContent ?? '';
-    for (const name of ['Env', 'Users', 'Skills', 'Agent Set', 'LLM']) {
+    for (const name of ['Env', 'Users', 'Skills', 'Teams', 'Agents', 'LLM']) {
       expect(text).toContain(name);
     }
     expect(text).toContain('Из чего состоит конфиг');
+    // Наборов агентов в справке больше нет.
+    expect(text).not.toContain('Agent Set');
+    expect(text).not.toContain('набор агентов');
+    act(() => root.unmount());
+  });
+
+  it('shows team composition as a diagram: members with roles, agents of users, team projects', async () => {
+    const { container, root } = await renderHelp();
+    const diagram = container.querySelector('[data-testid="team-diagram"]');
+    expect(diagram).not.toBeNull();
+    const text = diagram?.textContent ?? '';
+    // Члены команды с ролями: люди и пользователи агентов.
+    expect(text).toContain('@alice · админ');
+    expect(text).toContain('@bob · участник');
+    expect(text).toContain('@coder · участник');
+    expect(text).toContain('пользователи агентов (без пароля)');
+    // Агент у пользователя: замена человека выключена; свои скиллы,
+    // инструменты и подключение к LLM.
+    expect(text).toContain('замена, пока человека нет, выключен');
+    expect(text).toContain('git-workflow');
+    expect(text).toContain('ollama-local');
+    expect(text).toContain('дефолтная');
+    // Проекты команды.
+    expect(text).toContain('backend.git');
     act(() => root.unmount());
   });
 
@@ -103,16 +149,17 @@ describe('ConfigHelpPage', () => {
     expect(diagram).not.toBeNull();
     const text = diagram?.textContent ?? '';
 
-    // Набор содержит агентов; агент получает скиллы и команды по имени.
-    expect(text).toContain('содержит агентов');
+    // Команда: члены и проекты; агент привязан к пользователю.
+    expect(text).toContain('члены команды');
+    expect(text).toContain('ведёт проекты');
+    expect(text).toContain('привязан к пользователю, отвечает за него');
+    expect(text).toContain('про агентов не знает');
+    // Агент получает скиллы по имени, выбирает подключение к LLM.
     expect(text).toContain('выдаётся по имени из каталога');
-    // Агент выбирает подключение к LLM; без выбора — дефолтная.
     expect(text).toContain('выбор подключения; без выбора — дефолтная');
-    expect(text).toContain('дефолтная');
-    // Env и Users — отдельные разделы.
-    expect(text).toContain('участники из SSO');
+    // Env — отдельный раздел.
     expect(text).toContain('SSH-ключ');
-    expect(text).toContain('отдельные разделы');
+    expect(text).toContain('отдельный раздел');
 
     act(() => root.unmount());
   });
@@ -120,7 +167,7 @@ describe('ConfigHelpPage', () => {
   it('shows Russian on the first open', async () => {
     const { container, root } = await renderHelp();
     const text = container.textContent ?? '';
-    expect(text).toContain('Что такое набор агентов');
+    expect(text).toContain('Команда и агенты');
     expect(text).toContain('Из чего состоит конфиг');
     act(() => root.unmount());
   });
@@ -134,14 +181,14 @@ describe('ConfigHelpPage', () => {
 
     act(() => enBtn!.click());
 
-    expect(first.container.textContent).toContain('What is an Agent Set');
-    expect(first.container.textContent).not.toContain('Что такое набор агентов');
+    expect(first.container.textContent).toContain('Teams and agents');
+    expect(first.container.textContent).not.toContain('Команда и агенты');
     expect(localStorage.getItem(HELP_LANG_KEY)).toBe('en');
 
     act(() => first.root.unmount());
 
     const second = await renderHelp();
-    expect(second.container.textContent).toContain('What is an Agent Set');
+    expect(second.container.textContent).toContain('Teams and agents');
     act(() => second.root.unmount());
   });
 
@@ -150,7 +197,7 @@ describe('ConfigHelpPage', () => {
     const text = container.textContent ?? '';
     // Страница не ждёт никаких данных: контент есть сразу, спиннера нет.
     expect(text).not.toContain('Загрузка…');
-    expect(text).toContain('Что такое набор агентов');
+    expect(text).toContain('Команда и агенты');
     expect(text).toContain('Из чего состоит конфиг');
     act(() => root.unmount());
   });

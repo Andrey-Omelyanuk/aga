@@ -17,7 +17,7 @@ export const PersonnelPanel = observer(() => {
       {users.items.map((u) => (
         <Card key={u.id}>
           <CardTitle>
-            {u.name} <Badge variant={u.isAgent ? 'info' : 'ok'}>{u.kind}</Badge>
+            {u.name} <Badge variant="ok">{u.kind}</Badge>
             {u.is_super_user && <Badge variant="warn">super</Badge>}
           </CardTitle>
           <CardMeta>#{u.id}</CardMeta>

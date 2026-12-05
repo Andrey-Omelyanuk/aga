@@ -1,4 +1,4 @@
-import { AgentSetDiagram, type HelpLang } from './AgentSetDiagram';
+import { TeamDiagram, type HelpLang } from './TeamDiagram';
 import { ErDiagram } from './ErDiagram';
 
 // Статическая справка: текст одинаков при любой настройке платформы, к данным
@@ -6,22 +6,26 @@ import { ErDiagram } from './ErDiagram';
 const CONTENT: Record<
   HelpLang,
   {
-    agentSetTitle: string;
-    agentSetIntro: string;
+    teamTitle: string;
+    teamIntro: string;
     configTitle: string;
     configIntro: string;
     sections: Array<{ name: string; text: string }>;
   }
 > = {
   ru: {
-    agentSetTitle: 'Что такое набор агентов (Agent Set)',
-    agentSetIntro:
-      'Набор агентов — команда агентов для проекта: агенты образуют дерево по ' +
-      'иерархии папок проекта, у каждой папки — свой агент, у подпапок — его ' +
-      'наследники. У каждого агента своя территория, правила, данные скиллы ' +
-      '(по имени из каталога), инструменты и выбранное подключение к LLM.',
+    teamTitle: 'Команда и агенты',
+    teamIntro:
+      'Команда — пользователи с ролями: админ меняет состав и роли, участник ' +
+      'работает в проектах команды. У проекта одна команда, команда ведёт много ' +
+      'проектов; открывают сессии и пишут в чатах проекта только её члены. ' +
+      'Агент привязывается к пользователю и отвечает на сообщения для него — ' +
+      'обычно под агента заводят отдельного пользователя без пароля, а агента ' +
+      'человека включают вместо него, пока тот недоступен. Агент наследует права ' +
+      'своего пользователя и сверх них имеет свои: правила, скиллы (по имени из ' +
+      'каталога), инструменты, MCP-серверы и подключение к LLM.',
     configTitle: 'Из чего состоит конфиг',
-    configIntro: 'Раздел Config веб-клиента состоит из пяти частей:',
+    configIntro: 'Раздел Config веб-клиента состоит из таких частей:',
     sections: [
       {
         name: 'Env',
@@ -29,32 +33,39 @@ const CONTENT: Record<
       },
       {
         name: 'Users',
-        text: 'персонал: участники приходят из SSO (Keycloak), внутри aga учётки не редактируются',
+        text: 'персонал: пользователи приходят из SSO (Keycloak), в том числе учётки агентов, ни разу не входившие; внутри aga учётки не редактируются',
       },
       {
         name: 'Skills',
         text: 'каталог скиллов: у записи одно текущее содержимое, правки пишутся в историю',
       },
       {
-        name: 'Agent Set',
-        text: 'наборы агентов: создание набора и прикрепление его к проекту',
+        name: 'Teams',
+        text: 'команды: состав с ролями и проекты команды; создать команду может любой участник',
+      },
+      {
+        name: 'Agents',
+        text: 'агенты: к какому пользователю привязан, включён ли и его настройки; привязывает и настраивает админ, включает и выключает ещё и сам пользователь',
       },
       {
         name: 'LLM',
-        text: 'подключения к LLM: название, url, ключ и модель; у агента набора выбирается подключение, одно из подключений — дефолтная LLM',
+        text: 'подключения к LLM: название, url, ключ и модель; у агента выбирается подключение, одно из подключений — дефолтная LLM',
       },
     ],
   },
   en: {
-    agentSetTitle: 'What is an Agent Set',
-    agentSetIntro:
-      'An Agent Set is a team of agents for a project: agents form a tree that ' +
-      'follows the project folder hierarchy, each folder has its own agent and ' +
-      'subfolders are its successors. Every agent has its own territory, rules, ' +
-      'given skills (by name from the catalog), tools and a chosen ' +
-      'LLM connection.',
+    teamTitle: 'Teams and agents',
+    teamIntro:
+      'A team is a set of users with roles: an admin changes members and roles, ' +
+      'a member works in the team projects. A project has one team, a team runs ' +
+      'many projects; only its members open sessions and write in project chats. ' +
+      'An agent is bound to a user and answers messages for them — usually a ' +
+      'dedicated user without a password is created for the agent, and a ' +
+      'person\'s agent is turned on to stand in while they are away. The agent ' +
+      'inherits its user\'s rights and has its own on top: rules, skills (by ' +
+      'name from the catalog), tools, MCP servers and an LLM connection.',
     configTitle: 'What the config consists of',
-    configIntro: 'The Config section of the web client has five parts:',
+    configIntro: 'The Config section of the web client has these parts:',
     sections: [
       {
         name: 'Env',
@@ -62,19 +73,23 @@ const CONTENT: Record<
       },
       {
         name: 'Users',
-        text: 'the personnel: members come from SSO (Keycloak), accounts are not edited inside aga',
+        text: 'the personnel: users come from SSO (Keycloak), including agent accounts that never logged in; accounts are not edited inside aga',
       },
       {
         name: 'Skills',
         text: 'the skills catalog: a record has one current content, edits are written to history',
       },
       {
-        name: 'Agent Set',
-        text: 'agent sets: creating a set and attaching it to a project',
+        name: 'Teams',
+        text: 'teams: members with roles and the team projects; any member can create a team',
+      },
+      {
+        name: 'Agents',
+        text: 'agents: which user an agent is bound to, whether it is on, and its settings; the admin binds and configures, the user can also turn it on and off',
       },
       {
         name: 'LLM',
-        text: 'LLM connections: name, url, key and model; each agent of a set picks a connection, one connection is the default LLM',
+        text: 'LLM connections: name, url, key and model; each agent picks a connection, one connection is the default LLM',
       },
     ],
   },
@@ -85,9 +100,9 @@ export const HelpContent = ({ lang }: { lang: HelpLang }) => {
   return (
     <div className="space-y-8">
       <section>
-        <h2 className="text-base font-semibold text-foreground">{t.agentSetTitle}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">{t.agentSetIntro}</p>
-        <AgentSetDiagram lang={lang} />
+        <h2 className="text-base font-semibold text-foreground">{t.teamTitle}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">{t.teamIntro}</p>
+        <TeamDiagram lang={lang} />
       </section>
       <section>
         <h2 className="text-base font-semibold text-foreground">{t.configTitle}</h2>

@@ -14,6 +14,14 @@ export interface CapabilityHistoryEntry {
   content?: string;
 }
 
+/** Запись каталога (скилл или сокращение) в редакторе каталога. */
+export interface CatalogItem {
+  id: number;
+  name: string;
+  content: string;
+  deleted: boolean;
+}
+
 /** Каталог способностей: скилл с единственным текущим содержимым. */
 abstract class Capability extends Model {
   abstract id: number;

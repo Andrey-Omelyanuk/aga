@@ -8,7 +8,7 @@ import { EmptyState } from '@/components/ui/tabs';
 import { ChatList } from '@/components/chat/ChatList';
 import { MessageList } from '@/components/chat/MessageList';
 import { Chat, collectThreadIds, loadChatDetail } from '@/models/chat';
-import { AgentSet, Shortcut } from '@/models/project';
+import { Agent, Shortcut } from '@/models/project';
 import { User } from '@/models/core';
 import { useQuery } from '@/utils/mobx';
 import pub_sub from '@/services/pub-sub';
@@ -52,18 +52,11 @@ const ChatPage = observer(() => {
   chatIdRef.current = chatId;
 
   const [chats] = useQuery(Chat, { autoupdate: true });
-  const [agentSets] = useQuery(AgentSet, { autoupdate: true });
+  const [agentList] = useQuery(Agent, { autoupdate: true });
   const [shortcuts] = useQuery(Shortcut, { autoupdate: true });
   const [users] = useQuery(User, { autoupdate: true });
-  const seen = new Set<string>();
-  const agents: string[] = [];
-  for (const set of agentSets.items) {
-    for (const agent of set.agents) {
-      if (seen.has(agent.name)) continue;
-      seen.add(agent.name);
-      agents.push(agent.name);
-    }
-  }
+  // Агент отвечает за своего пользователя: спросить агента — упомянуть `@имя`.
+  const agents: string[] = agentList.items.filter((a) => a.enabled).map((a) => `@${a.user_name}`);
 
   const loadDetail = useCallback(
     (id: number, onDone?: (c: Chat) => void) => {

@@ -1,18 +1,21 @@
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SaveObjectForm, STRING, Variable } from 'mobx-model-ui';
+import { NUMBER, SaveObjectForm, STRING, Variable } from 'mobx-model-ui';
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
 import { StringInput } from '@/components/core/inputs';
-import { Project } from '@/models/project';
+import { Project, type Team } from '@/models/project';
 import { useForm } from '@/utils/mobx';
 import { toaster } from '@/utils/toaster';
 
 export interface ProjectCreateProps {
   onCreated?: (project: Project) => void;
+  /** Команды, которым можно дать проект: те, где состоит автор (админу — все). */
+  teams: Team[];
 }
 
-const CreateForm = observer(({ onCreated }: ProjectCreateProps) => {
+const CreateForm = observer(({ onCreated, teams }: ProjectCreateProps) => {
   const { t } = useTranslation();
   const obj = useState(() => new Project())[0];
   const form = useForm(
@@ -21,6 +24,10 @@ const CreateForm = observer(({ onCreated }: ProjectCreateProps) => {
         obj,
         {
           git_url: new Variable(STRING({ required: true }), { value: '' }),
+          // Проект создаётся сразу с командой: её члены в нём работают.
+          team_id: new Variable(NUMBER({ required: true }), {
+            value: teams.length === 1 ? teams[0].id : undefined,
+          }),
         },
         (project) => {
           toaster.show({ message: t('projects.added'), intent: 'success' });
@@ -41,6 +48,19 @@ const CreateForm = observer(({ onCreated }: ProjectCreateProps) => {
         placeholder={t('projects.gitUrlPlaceholder')}
         onPressEnter={submit}
       />
+      <Select
+        className="max-w-48"
+        aria-label={t('projects.team')}
+        value={form.inputs.team_id.value != null ? String(form.inputs.team_id.value) : ''}
+        onChange={(e) => form.inputs.team_id.set(e.target.value ? Number(e.target.value) : undefined)}
+      >
+        <option value="">{t('projects.selectTeam')}</option>
+        {teams.map((team) => (
+          <option key={team.id} value={String(team.id)}>
+            {team.name}
+          </option>
+        ))}
+      </Select>
       <Button onClick={submit} disabled={form.isLoading}>
         {t('projects.addProject')}
       </Button>
@@ -56,6 +76,7 @@ export const ProjectCreate = observer((props: ProjectCreateProps) => {
   return (
     <CreateForm
       key={nonce}
+      teams={props.teams}
       onCreated={(project) => {
         setNonce((n) => n + 1);
         props.onCreated?.(project);
