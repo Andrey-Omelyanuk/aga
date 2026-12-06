@@ -7,7 +7,7 @@ use super::rows::*;
 use super::*;
 
 const WORKSTATION_SELECT: &str = "SELECT w.id, w.name, w.state, w.secret, w.description, \
-     w.holder_id, u.name AS holder_name, w.created_at \
+     w.holder_id, u.name AS holder_name, u.kind AS holder_kind, w.created_at \
      FROM workstations w LEFT JOIN chat_users u ON u.id = w.holder_id";
 
 impl ChatStore {
@@ -69,7 +69,7 @@ impl ChatStore {
 
     async fn with_guests(&self, mut ws: Workstation) -> Result<Workstation, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT g.user_id, u.name, g.folder FROM workstation_guests g \
+            "SELECT g.user_id, u.name, u.kind, g.folder FROM workstation_guests g \
              JOIN chat_users u ON u.id = g.user_id WHERE g.workstation_id = ? ORDER BY g.folder",
         )
         .bind(ws.id)
@@ -80,6 +80,7 @@ impl ChatStore {
             .map(|r| StationGuest {
                 user_id: r.get("user_id"),
                 name: r.get("name"),
+                kind: r.get("kind"),
                 folder: r.get("folder"),
             })
             .collect();

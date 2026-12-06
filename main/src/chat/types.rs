@@ -175,6 +175,8 @@ pub struct Workstation {
     /// станция свободна.
     pub holder_id: Option<i64>,
     pub holder_name: Option<String>,
+    /// Вид держателя (`human`/`bot`): интерфейс помечает ботов значком.
+    pub holder_kind: Option<String>,
     /// Гости держателя: пишут только в свою папку, остальное читают.
     pub guests: Vec<StationGuest>,
     pub created_at: DateTime<Utc>,
@@ -186,6 +188,8 @@ pub struct Workstation {
 pub struct StationGuest {
     pub user_id: i64,
     pub name: String,
+    /// Вид гостя (`human`/`bot`).
+    pub kind: String,
     pub folder: String,
 }
 
