@@ -1,4 +1,4 @@
-use crate::chat::ChatStore;
+use crate::chat::{ChatStore, USER_HUMAN};
 use crate::trace::{Actor, AgentSpec, CapabilityKind, TraceStore};
 
 /// Тестовый набор: очищает БД и восстанавливает детерминированную фикстуру
@@ -12,20 +12,19 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     chat.clear_all().await?;
 
     // --- Юзеры: anonymous создаёт ChatStore, участники — фикстура.
-    // Все — те же учётки, что в Keycloak (см. infra/k8s/core/keycloak-realm.json):
-    // фиксированные sso_subject = id из realm. alice/bob — люди (пароли
-    // alice-pass / bob-pass), вход через SSO находит этих юзеров, поэтому
-    // сессии/чаты сида принадлежат реальным учёткам. coder/reviewer — учётки
-    // агентов: в Keycloak без пароля, войти под ними нельзя; агент
-    // привязывается к пользователю и отвечает за него (пользователь про агента
-    // не знает).
+    // alice/bob — люди, те же учётки, что в Keycloak (см.
+    // infra/k8s/core/keycloak-realm.json): фиксированные sso_subject = id из
+    // realm, пароли alice-pass / bob-pass; вход через SSO находит этих юзеров,
+    // поэтому сессии/чаты сида принадлежат реальным учёткам. coder/reviewer —
+    // боты: их заводит админ прямо в aga, в Keycloak их нет и входа у них нет;
+    // агента на боте настраивает админ.
     let anonymous = chat
         .insert_user("anonymous", "anonymous", true, None, None)
         .await?;
     let alice = chat
         .insert_user(
             "alice",
-            "human",
+            USER_HUMAN,
             false,
             Some("1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a"),
             Some("participant"),
@@ -34,30 +33,14 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let bob = chat
         .insert_user(
             "bob",
-            "human",
+            USER_HUMAN,
             true, // admin в Keycloak (realmRoles: admin + participant)
             Some("2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b"),
             Some("participant"),
         )
         .await?;
-    let coder = chat
-        .insert_user(
-            "coder",
-            "human",
-            false,
-            Some("3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c"),
-            Some("participant"),
-        )
-        .await?;
-    let reviewer = chat
-        .insert_user(
-            "reviewer",
-            "human",
-            false,
-            Some("4d4d4d4d-4d4d-4d4d-8d4d-4d4d4d4d4d4d"),
-            Some("participant"),
-        )
-        .await?;
+    let coder = chat.create_bot("coder").await?;
+    let reviewer = chat.create_bot("reviewer").await?;
     let _ = anonymous;
 
     // --- Каталог способностей: скиллы и сокращения с одним текущим содержимым.
@@ -156,8 +139,8 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("team ui: {e:?}"))?;
     }
 
-    // --- Агенты: обычно — на отдельных пользователях (coder, reviewer);
-    // агент alice — её замена, пока её нет: выключен.
+    // --- Агенты: на ботах (coder, reviewer) — настраивает админ; агент alice
+    // — её замена, пока её нет (настроила сама): выключен.
     let agent = |user_id: i64, description: &str, tools: &[&str], skills: &[&str]| AgentSpec {
         user_id,
         description: description.into(),

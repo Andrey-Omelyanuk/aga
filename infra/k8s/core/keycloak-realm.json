@@ -53,26 +53,6 @@
       "realmRoles": ["admin", "participant"]
     },
     {
-      "username": "coder",
-      "id": "3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c",
-      "enabled": true,
-      "email": "coder@aga.test",
-      "emailVerified": true,
-      "firstName": "Кодер",
-      "lastName": "Агент",
-      "realmRoles": ["participant"]
-    },
-    {
-      "username": "reviewer",
-      "id": "4d4d4d4d-4d4d-4d4d-8d4d-4d4d4d4d4d4d",
-      "enabled": true,
-      "email": "reviewer@aga.test",
-      "emailVerified": true,
-      "firstName": "Ревьюер",
-      "lastName": "Агент",
-      "realmRoles": ["participant"]
-    },
-    {
       "username": "service-account-aga",
       "enabled": true,
       "serviceAccountClientId": "aga",
