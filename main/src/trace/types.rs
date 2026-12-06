@@ -117,41 +117,14 @@ impl From<sqlx::Error> for AgentError {
     }
 }
 
-/// Роль в команде: админ меняет состав и роли, участник работает в проектах
-/// команды. Глобальные роли (participant/admin) — отдельно, из Keycloak.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TeamRole {
-    Admin,
-    Member,
-}
-
-impl TeamRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TeamRole::Admin => "admin",
-            TeamRole::Member => "member",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "admin" => Some(TeamRole::Admin),
-            "member" => Some(TeamRole::Member),
-            _ => None,
-        }
-    }
-}
-
-/// Член команды: пользователь чата и его роль.
+/// Член команды: пользователь чата. Ролей внутри команды нет — только
+/// членство; состав ведёт глобальный админ.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamMember {
     pub user_id: i64,
-    pub role: TeamRole,
 }
 
-/// Команда: пользователи с ролями. У проекта одна команда, команда ведёт
-/// много проектов.
+/// Команда: её члены. У проекта одна команда, команда ведёт много проектов.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Team {
     pub id: i64,
@@ -166,8 +139,6 @@ pub enum TeamError {
     NotFound,
     /// Пользователь уже в команде.
     AlreadyMember,
-    /// Действие оставило бы команду без админа.
-    LastAdmin,
     Db(String),
 }
 
@@ -175,6 +146,45 @@ impl From<sqlx::Error> for TeamError {
     fn from(e: sqlx::Error) -> Self {
         TeamError::Db(e.to_string())
     }
+}
+
+/// Движение в составе команды: пользователя добавили или убрали.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamAction {
+    Added,
+    Removed,
+}
+
+impl TeamAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TeamAction::Added => "added",
+            TeamAction::Removed => "removed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "added" => Some(TeamAction::Added),
+            "removed" => Some(TeamAction::Removed),
+            _ => None,
+        }
+    }
+}
+
+/// Запись истории команды: кто (`actor`), когда и кого (`user`) добавил или
+/// убрал. Имена фиксируются в момент правки — переименование учётки историю
+/// не искажает.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamHistoryEntry {
+    pub id: i64,
+    pub action: TeamAction,
+    pub user_id: i64,
+    pub user_name: String,
+    pub actor_id: i64,
+    pub actor_name: String,
+    pub created_at: DateTime<Utc>,
 }
 
 /// Подключение к LLM: название, url API, ключ доступа и модель. Агент набора

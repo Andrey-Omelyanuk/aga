@@ -1,5 +1,5 @@
 use crate::chat::ChatStore;
-use crate::trace::{AgentSpec, CapabilityKind, TeamRole, TraceStore};
+use crate::trace::{Actor, AgentSpec, CapabilityKind, TraceStore};
 
 /// Тестовый набор: очищает БД и восстанавливает детерминированную фикстуру
 /// (фиксированные ID) для демо и отладки. Запуск — `aga seed` (см. main.rs),
@@ -133,20 +133,28 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     trace.set_default_llm(ollama).await?;
 
-    // --- Команды: core ведёт backend и mobile (alice — админ, bob, coder,
-    // reviewer — участники), ui — UI-библиотеку (alice — админ, coder).
-    let core = trace.create_team("core", alice).await?;
-    for user in [bob, coder, reviewer] {
+    // --- Команды: ролей внутри нет, состав ведёт глобальный админ (bob),
+    // создатель — член команды. core ведёт backend и mobile (bob, alice,
+    // coder, reviewer), ui — UI-библиотеку (bob, alice, coder). Каждое
+    // добавление пишется в историю команды.
+    let by_bob = || Actor {
+        id: bob,
+        name: "bob",
+    };
+    let core = trace.create_team("core", by_bob()).await?;
+    for (user, name) in [(alice, "alice"), (coder, "coder"), (reviewer, "reviewer")] {
         trace
-            .add_team_member(core, user, TeamRole::Member)
+            .add_team_member(core, user, name, by_bob())
             .await
             .map_err(|e| format!("team core: {e:?}"))?;
     }
-    let ui = trace.create_team("ui", alice).await?;
-    trace
-        .add_team_member(ui, coder, TeamRole::Member)
-        .await
-        .map_err(|e| format!("team ui: {e:?}"))?;
+    let ui = trace.create_team("ui", by_bob()).await?;
+    for (user, name) in [(alice, "alice"), (coder, "coder")] {
+        trace
+            .add_team_member(ui, user, name, by_bob())
+            .await
+            .map_err(|e| format!("team ui: {e:?}"))?;
+    }
 
     // --- Агенты: обычно — на отдельных пользователях (coder, reviewer);
     // агент alice — её замена, пока её нет: выключен.

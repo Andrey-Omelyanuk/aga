@@ -173,18 +173,37 @@ fn agent_json(user_id: i64) -> serde_json::Value {
     })
 }
 
-/// Создать команду через API от имени `headers` (создатель — её админ) и
-/// вернуть её id. Имя уникально.
+/// Команда, в которой состоит пользователь `headers`: создаёт её глобальный
+/// админ (`root`, он становится её членом) и добавляет пользователя. Имя
+/// уникально. Возвращает id команды.
 async fn create_team(headers: &HeaderMap, state: &AppState) -> i64 {
+    let admin = auth_headers("root", &["admin"]);
     let (status, body) = post_json(
         "/teams",
-        headers,
+        &admin,
         state.clone(),
         serde_json::json!({"name": format!("team-{}", uuid::Uuid::new_v4())}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    json_get(&body, &["id"]).unwrap().as_i64().unwrap()
+    let team = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let user = user_id(state, headers).await;
+    if user != user_id(state, &admin).await {
+        join_team(state, team, user).await;
+    }
+    team
+}
+
+/// Глобальный админ добавляет пользователя в команду.
+async fn join_team(state: &AppState, team: i64, user: i64) {
+    let (status, body) = post_json(
+        &format!("/teams/{team}/members"),
+        &auth_headers("root", &["admin"]),
+        state.clone(),
+        serde_json::json!({ "user_id": user }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// id пользователя по логину (пользователь заводится первым запросом с его

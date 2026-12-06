@@ -6,7 +6,7 @@
 //! - `tasks` — задачи, трасса, токены LLM, прерванные задачи;
 //! - `human` — human-запросы (`ask_human`);
 //! - `projects` — проекты (git-URL);
-//! - `teams` — команды: состав с ролями, команда проекта;
+//! - `teams` — команды: члены, история состава, команда проекта;
 //! - `agents` — агенты, привязанные к пользователям: настройки, промпт и
 //!   LLM-конфиг агента, выключатель;
 //! - `capabilities` — каталог способностей (скиллы и сокращения) и история;
@@ -30,6 +30,7 @@ mod teams;
 mod types;
 
 use migrations::*;
+pub use teams::Actor;
 pub use types::*;
 
 #[cfg(test)]
@@ -129,9 +130,10 @@ impl TraceStore {
         // теперь он задаётся git-URL, который воркстейшн клонирует в свой под.
         migrate_projects_git_url(&pool).await?;
 
-        // Команды: пользователи чата с ролями (admin/member). У проекта одна
-        // команда (projects.team_id), команда ведёт много проектов. user_id —
-        // id chat_users (таблица ChatStore в той же БД, без FK: TraceStore
+        // Команды: пользователи чата, только членство — ролей внутри команды
+        // нет, состав ведёт глобальный админ. У проекта одна команда
+        // (projects.team_id), команда ведёт много проектов. user_id — id
+        // chat_users (таблица ChatStore в той же БД, без FK: TraceStore
         // создаётся и без ChatStore).
         sqlx::query(
             r#"
@@ -149,7 +151,6 @@ impl TraceStore {
             CREATE TABLE IF NOT EXISTS team_members (
                 team_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL,
-                role TEXT NOT NULL,
                 PRIMARY KEY (team_id, user_id),
                 FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
             )
@@ -157,7 +158,28 @@ impl TraceStore {
         )
         .execute(&pool)
         .await?;
+        migrate_drop_team_roles(&pool).await?;
         migrate_projects_team_column(&pool).await?;
+        // История состава команды: кто, когда и кого добавил или убрал. Имена
+        // — снимок на момент правки (переименование учётки историю не
+        // искажает). Проекты команды в историю не пишутся.
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS team_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                team_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                user_name TEXT NOT NULL,
+                actor_id INTEGER NOT NULL,
+                actor_name TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
 
         // === Каталог способностей (скиллы и сокращения) ===
         // Общий на всю систему: агенты ссылаются на записи по имени.
@@ -347,6 +369,7 @@ impl TraceStore {
             "agents",
             "capabilities",
             "projects",
+            "team_history",
             "team_members",
             "teams",
             "llm_connections",

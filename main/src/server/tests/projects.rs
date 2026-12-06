@@ -95,14 +95,7 @@ async fn post_project(
 async fn team_project(state: &AppState, alice: &HeaderMap, bob_id: Option<i64>) -> (i64, i64) {
     let team = create_team(alice, state).await;
     if let Some(bob_id) = bob_id {
-        let (status, _) = post_json(
-            &format!("/teams/{team}/members"),
-            alice,
-            state.clone(),
-            serde_json::json!({"user_id": bob_id, "role": "member"}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
+        join_team(state, team, bob_id).await;
     }
     let (status, body) = post_project(state, alice, "https://example.com/p.git", Some(team)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -166,6 +159,63 @@ async fn one_team_runs_several_projects() {
     let (_, body) = get(&format!("/teams/{team}"), &alice, state.clone()).await;
     let projects = json_get(&body, &["projects"]).unwrap();
     assert_eq!(projects.as_array().unwrap().len(), 2);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn participant_cannot_change_project_team() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let (team, project) = team_project(&state, &alice, None).await;
+    let other = create_team(&alice, &state).await;
+    // Член команды проекта (и член новой команды) — всё равно нет.
+    let (status, _) = post_json(
+        &format!("/projects/{project}/team"),
+        &alice,
+        state.clone(),
+        serde_json::json!({ "team_id": other }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, body) = get(&format!("/projects/{project}"), &alice, state.clone()).await;
+    assert_eq!(json_get(&body, &["team_id"]).unwrap(), team);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn admin_changes_project_team() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let admin = auth_headers("root", &["admin"]);
+    let (_, project) = team_project(&state, &alice, None).await;
+    let bob = auth_headers("bob", &["participant"]);
+    let other = create_team(&bob, &state).await;
+    // Неизвестная команда — 400, неизвестный проект — 404.
+    let (status, _) = post_json(
+        &format!("/projects/{project}/team"),
+        &admin,
+        state.clone(),
+        serde_json::json!({ "team_id": 999 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post_json(
+        "/projects/999/team",
+        &admin,
+        state.clone(),
+        serde_json::json!({ "team_id": other }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = post_json(
+        &format!("/projects/{project}/team"),
+        &admin,
+        state.clone(),
+        serde_json::json!({ "team_id": other }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_get(&body, &["team_id"]).unwrap(), other);
     cleanup(&file).await;
 }
 

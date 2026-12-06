@@ -1,6 +1,6 @@
 //! HTTP API ядра (Axum). Хендлеры разбиты по доменам:
 //! - `projects` — проекты и их команда;
-//! - `teams` — команды: состав с ролями;
+//! - `teams` — команды: члены, история состава;
 //! - `agents` — агенты пользователей: привязка, настройки, выключатель;
 //! - `llm` — подключения к LLM и дефолтная LLM;
 //! - `mcp` — каталог MCP-серверов и проверка их инструментов;
@@ -70,9 +70,7 @@ use mcp::{
 };
 use projects::{create_project, delete_project, get_project, list_projects, set_project_team};
 use sso::{auth_callback, auth_login, auth_logout, auth_refresh};
-use teams::{
-    add_team_member, create_team, get_team, list_teams, remove_team_member, set_team_member_role,
-};
+use teams::{add_team_member, create_team, get_team, list_teams, remove_team_member, team_history};
 use workstations::{
     create_workstation, delete_workstation, get_ssh_key, get_trace, list_workstations,
     mark_workstation_down, release_workstation, workstation_changes, workstation_file,
@@ -174,13 +172,14 @@ pub fn create_router(state: AppState) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/:id", get(get_project).delete(delete_project))
         .route("/projects/:id/team", post(set_project_team))
-        // === Команды: состав с ролями ===
+        // === Команды: члены без ролей, история состава (правит админ) ===
         .route("/teams", get(list_teams).post(create_team))
         .route("/teams/:id", get(get_team))
+        .route("/teams/:id/history", get(team_history))
         .route("/teams/:id/members", post(add_team_member))
         .route(
             "/teams/:id/members/:user_id",
-            axum::routing::patch(set_team_member_role).delete(remove_team_member),
+            axum::routing::delete(remove_team_member),
         )
         // === Агенты: привязаны к пользователю, отвечают за него ===
         .route("/agents", get(list_agents).post(create_agent))

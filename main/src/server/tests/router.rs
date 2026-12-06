@@ -46,7 +46,17 @@ async fn participant_cannot_change_platform_settings() {
     let mcp_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
         .as_i64()
         .unwrap();
-    let team = state.trace_store.create_team("t", 1).await.unwrap();
+    let team = state
+        .trace_store
+        .create_team(
+            "t",
+            crate::trace::Actor {
+                id: 1,
+                name: "anonymous",
+            },
+        )
+        .await
+        .unwrap();
     let project_id = state
         .trace_store
         .upsert_project("https://example.com/a.git", team)

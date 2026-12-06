@@ -1023,7 +1023,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::trace::{AgentSpec, CapabilityKind, TeamRole};
+    use crate::trace::{Actor, AgentSpec, CapabilityKind};
+
+    /// Актор правок команды в тестах (имя для истории не важно).
+    fn by(id: i64) -> Actor<'static> {
+        Actor { id, name: "test" }
+    }
 
     async fn temp_stores() -> (TraceStore, ChatStore, std::path::PathBuf) {
         let file =
@@ -1150,9 +1155,9 @@ mod tests {
             .await
             .unwrap();
         trace.create_agent(&spec(listener_user)).await.unwrap();
-        let team = trace.create_team("rt", listener_user).await.unwrap();
+        let team = trace.create_team("rt", by(listener_user)).await.unwrap();
         trace
-            .add_team_member(team, other, TeamRole::Member)
+            .add_team_member(team, other, "member", by(1))
             .await
             .unwrap();
         let project = trace
@@ -1724,7 +1729,7 @@ mod tests {
             .await
             .unwrap();
         // Проект чужой команды (alice в ней нет): сессия carol.
-        let other = trace.create_team("other", carol).await.unwrap();
+        let other = trace.create_team("other", by(carol)).await.unwrap();
         let project = trace
             .upsert_project("https://example.com/other.git", other)
             .await
@@ -1866,9 +1871,9 @@ mod tests {
                 .insert_user(owner_name, "human", false, None, None)
                 .await
                 .unwrap();
-            let team = trace.create_team(team_name, owner).await.unwrap();
+            let team = trace.create_team(team_name, by(owner)).await.unwrap();
             trace
-                .add_team_member(team, coder, TeamRole::Member)
+                .add_team_member(team, coder, "member", by(1))
                 .await
                 .unwrap();
             let project = trace
@@ -2024,10 +2029,10 @@ mod tests {
                 .unwrap();
         }
         let owner = order[0];
-        let team = trace.create_team("par", owner).await.unwrap();
+        let team = trace.create_team("par", by(owner)).await.unwrap();
         for uid in &order[1..] {
             trace
-                .add_team_member(team, *uid, TeamRole::Member)
+                .add_team_member(team, *uid, "member", by(1))
                 .await
                 .unwrap();
         }

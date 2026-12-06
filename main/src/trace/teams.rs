@@ -1,23 +1,38 @@
 use super::*;
 use sqlx::Row;
 
-impl TraceStore {
-    // === Команды: пользователи с ролями, команда проекта ===
+/// Кто правит состав команды (имя — снимок для истории).
+pub struct Actor<'a> {
+    pub id: i64,
+    pub name: &'a str,
+}
 
-    /// Создать команду; создатель становится её админом.
-    pub async fn create_team(&self, name: &str, creator_id: i64) -> Result<i64, sqlx::Error> {
+impl TraceStore {
+    // === Команды: члены без ролей, история состава, команда проекта ===
+
+    /// Создать команду; создатель становится её членом (и первой записью
+    /// истории — «добавил себя»).
+    pub async fn create_team(&self, name: &str, creator: Actor<'_>) -> Result<i64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query("INSERT INTO teams (name) VALUES (?)")
             .bind(name)
             .execute(&mut *tx)
             .await?;
         let id = result.last_insert_rowid();
-        sqlx::query("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, ?)")
+        sqlx::query("INSERT INTO team_members (team_id, user_id) VALUES (?, ?)")
             .bind(id)
-            .bind(creator_id)
-            .bind(TeamRole::Admin.as_str())
+            .bind(creator.id)
             .execute(&mut *tx)
             .await?;
+        Self::log_team(
+            &mut tx,
+            id,
+            TeamAction::Added,
+            creator.id,
+            creator.name,
+            &creator,
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -31,22 +46,17 @@ impl TraceStore {
         Ok(row.get::<bool, _>("taken"))
     }
 
-    /// Состав команды: сначала админы, дальше по порядку появления в aga.
+    /// Состав команды по порядку появления пользователей в aga.
     async fn team_members(&self, team_id: i64) -> Result<Vec<TeamMember>, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT user_id, role FROM team_members WHERE team_id = ?
-             ORDER BY role = 'admin' DESC, user_id",
-        )
-        .bind(team_id)
-        .fetch_all(&self.pool)
-        .await?;
+        let rows =
+            sqlx::query("SELECT user_id FROM team_members WHERE team_id = ? ORDER BY user_id")
+                .bind(team_id)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(rows
             .iter()
-            .filter_map(|r| {
-                Some(TeamMember {
-                    user_id: r.get("user_id"),
-                    role: TeamRole::parse(&r.get::<String, _>("role"))?,
-                })
+            .map(|r| TeamMember {
+                user_id: r.get("user_id"),
             })
             .collect())
     }
@@ -79,115 +89,128 @@ impl TraceStore {
         Ok(teams)
     }
 
-    /// Роль пользователя в команде; не член — None.
-    pub async fn team_role(
-        &self,
-        team_id: i64,
-        user_id: i64,
-    ) -> Result<Option<TeamRole>, sqlx::Error> {
-        let row = sqlx::query("SELECT role FROM team_members WHERE team_id = ? AND user_id = ?")
-            .bind(team_id)
-            .bind(user_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.and_then(|r| TeamRole::parse(&r.get::<String, _>("role"))))
+    /// Член ли пользователь команды.
+    pub async fn is_team_member(&self, team_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT EXISTS (SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?) AS m",
+        )
+        .bind(team_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.get::<bool, _>("m"))
     }
 
-    /// Добавить пользователя в команду с ролью.
+    /// Добавить пользователя `user_name` в команду; движение — в историю.
     pub async fn add_team_member(
         &self,
         team_id: i64,
         user_id: i64,
-        role: TeamRole,
+        user_name: &str,
+        actor: Actor<'_>,
     ) -> Result<(), TeamError> {
         if self.get_team(team_id).await?.is_none() {
             return Err(TeamError::NotFound);
         }
-        let result = sqlx::query(
-            "INSERT OR IGNORE INTO team_members (team_id, user_id, role) VALUES (?, ?, ?)",
-        )
-        .bind(team_id)
-        .bind(user_id)
-        .bind(role.as_str())
-        .execute(&self.pool)
-        .await?;
+        let mut tx = self.pool.begin().await?;
+        let result =
+            sqlx::query("INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?, ?)")
+                .bind(team_id)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await?;
         if result.rows_affected() == 0 {
             return Err(TeamError::AlreadyMember);
         }
+        Self::log_team(
+            &mut tx,
+            team_id,
+            TeamAction::Added,
+            user_id,
+            user_name,
+            &actor,
+        )
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
-    /// Сменить роль члена команды. Разжаловать последнего админа нельзя —
-    /// команда без админа некому было бы править.
-    pub async fn set_team_member_role(
+    /// Убрать пользователя `user_name` из команды; движение — в историю.
+    pub async fn remove_team_member(
         &self,
         team_id: i64,
         user_id: i64,
-        role: TeamRole,
+        user_name: &str,
+        actor: Actor<'_>,
     ) -> Result<(), TeamError> {
         let mut tx = self.pool.begin().await?;
-        let current = Self::role_in(&mut tx, team_id, user_id).await?;
-        let Some(current) = current else {
-            return Err(TeamError::NotFound);
-        };
-        if current == TeamRole::Admin
-            && role != TeamRole::Admin
-            && Self::admin_count(&mut tx, team_id).await? <= 1
-        {
-            return Err(TeamError::LastAdmin);
-        }
-        sqlx::query("UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?")
-            .bind(role.as_str())
+        let result = sqlx::query("DELETE FROM team_members WHERE team_id = ? AND user_id = ?")
             .bind(team_id)
             .bind(user_id)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Убрать пользователя из команды. Последнего админа убрать нельзя.
-    pub async fn remove_team_member(&self, team_id: i64, user_id: i64) -> Result<(), TeamError> {
-        let mut tx = self.pool.begin().await?;
-        let Some(current) = Self::role_in(&mut tx, team_id, user_id).await? else {
+        if result.rows_affected() == 0 {
             return Err(TeamError::NotFound);
-        };
-        if current == TeamRole::Admin && Self::admin_count(&mut tx, team_id).await? <= 1 {
-            return Err(TeamError::LastAdmin);
         }
-        sqlx::query("DELETE FROM team_members WHERE team_id = ? AND user_id = ?")
-            .bind(team_id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?;
+        Self::log_team(
+            &mut tx,
+            team_id,
+            TeamAction::Removed,
+            user_id,
+            user_name,
+            &actor,
+        )
+        .await?;
         tx.commit().await?;
         Ok(())
     }
 
-    async fn role_in(
+    async fn log_team(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         team_id: i64,
+        action: TeamAction,
         user_id: i64,
-    ) -> Result<Option<TeamRole>, sqlx::Error> {
-        let row = sqlx::query("SELECT role FROM team_members WHERE team_id = ? AND user_id = ?")
-            .bind(team_id)
-            .bind(user_id)
-            .fetch_optional(&mut **tx)
-            .await?;
-        Ok(row.and_then(|r| TeamRole::parse(&r.get::<String, _>("role"))))
-    }
-
-    async fn admin_count(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        team_id: i64,
-    ) -> Result<i64, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT COUNT(*) AS n FROM team_members WHERE team_id = ? AND role = 'admin'",
+        user_name: &str,
+        actor: &Actor<'_>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO team_history (team_id, action, user_id, user_name, actor_id, actor_name)
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(team_id)
-        .fetch_one(&mut **tx)
+        .bind(action.as_str())
+        .bind(user_id)
+        .bind(user_name)
+        .bind(actor.id)
+        .bind(actor.name)
+        .execute(&mut **tx)
         .await?;
-        Ok(row.get("n"))
+        Ok(())
+    }
+
+    /// История состава команды по порядку: кто, когда и кого добавил или убрал.
+    pub async fn team_history(&self, team_id: i64) -> Result<Vec<TeamHistoryEntry>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT id, action, user_id, user_name, actor_id, actor_name, created_at
+             FROM team_history WHERE team_id = ? ORDER BY id",
+        )
+        .bind(team_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                Some(TeamHistoryEntry {
+                    id: r.get("id"),
+                    action: TeamAction::parse(&r.get::<String, _>("action"))?,
+                    user_id: r.get("user_id"),
+                    user_name: r.get("user_name"),
+                    actor_id: r.get("actor_id"),
+                    actor_name: r.get("actor_name"),
+                    created_at: r.get("created_at"),
+                })
+            })
+            .collect())
     }
 
     /// Проекты, которые ведёт команда.

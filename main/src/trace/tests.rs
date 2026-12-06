@@ -4,7 +4,13 @@ use uuid::Uuid;
 /// Команда для проектов теста (имя уникально).
 async fn team(store: &TraceStore) -> i64 {
     store
-        .create_team(&format!("t-{}", Uuid::new_v4()), 1)
+        .create_team(
+            &format!("t-{}", Uuid::new_v4()),
+            Actor {
+                id: 1,
+                name: "test",
+            },
+        )
         .await
         .unwrap()
 }
@@ -1010,5 +1016,60 @@ async fn task_accumulates_llm_token_usage() {
     store.add_task_usage("t", 50, 5).await.unwrap();
     let trace = store.get_trace("t").await.unwrap().unwrap();
     assert_eq!((trace.prompt_tokens, trace.completion_tokens), (150, 25));
+    let _ = std::fs::remove_file(&file);
+}
+
+/// Старая БД с ролями в команде: колонка `role` уходит, члены остаются, новых
+/// добавляют без роли.
+#[tokio::test]
+async fn migrates_team_members_without_roles() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::str::FromStr;
+    let (path, file) = temp_db_path();
+    let options = SqliteConnectOptions::from_str(&path)
+        .unwrap()
+        .create_if_missing(true);
+    let pool = SqlitePoolOptions::new()
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE teams (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE team_members (team_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role TEXT NOT NULL, PRIMARY KEY (team_id, user_id), FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO teams (name) VALUES ('core')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO team_members (team_id, user_id, role) VALUES (1, 2, 'admin')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let store = TraceStore::new(&path).await.unwrap();
+    assert!(store.is_team_member(1, 2).await.unwrap());
+    store
+        .add_team_member(
+            1,
+            3,
+            "bob",
+            Actor {
+                id: 2,
+                name: "root",
+            },
+        )
+        .await
+        .unwrap();
+    let team = store.get_team(1).await.unwrap().unwrap();
+    let ids: Vec<i64> = team.members.iter().map(|m| m.user_id).collect();
+    assert_eq!(ids, vec![2, 3]);
+
+    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
     let _ = std::fs::remove_file(&file);
 }

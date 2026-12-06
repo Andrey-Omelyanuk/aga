@@ -117,6 +117,23 @@ pub(super) async fn migrate_projects_team_column(pool: &SqlitePool) -> Result<()
     Ok(())
 }
 
+/// Миграция старых БД: ролей внутри команды (admin/member) больше нет —
+/// только членство, состав ведёт глобальный админ. Колонка `role` удаляется
+/// (у неё не было дефолта — вставка члена без роли иначе падала бы).
+pub(super) async fn migrate_drop_team_roles(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let has_role = sqlx::query("PRAGMA table_info(team_members)")
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .any(|r| r.get::<String, _>("name") == "role");
+    if has_role {
+        sqlx::query("ALTER TABLE team_members DROP COLUMN role")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Миграция старых БД: наборов агентов больше нет. Агенты наборов (дерево,
 /// `set_id`, `listen_user_id`) не переносятся — мы ещё ищем модель, данные
 /// тестовые: таблицы наборов и прежние агенты удаляются, агенты заводятся

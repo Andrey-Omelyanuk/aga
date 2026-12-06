@@ -73,13 +73,7 @@ pub(super) async fn create_project(
         return Err(StatusCode::BAD_REQUEST.into());
     }
     let is_super = state.chat_store.is_super_user(user_id).await?;
-    if !is_super
-        && state
-            .trace_store
-            .team_role(team_id, user_id)
-            .await?
-            .is_none()
-    {
+    if !is_super && !state.trace_store.is_team_member(team_id, user_id).await? {
         return Err(StatusCode::FORBIDDEN.into());
     }
     let project_id = state.trace_store.upsert_project(&git_url, team_id).await?;
@@ -120,29 +114,17 @@ pub(super) async fn delete_project(
 
 // === Команда проекта ===
 
-/// Сменить команду проекта: админ текущей команды проекта или глобальный
-/// админ (403). Неизвестная команда — 400.
+/// Сменить команду проекта: только глобальный админ (403) — ролей внутри
+/// команды нет. Неизвестная команда — 400.
 pub(super) async fn set_project_team(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<SetTeamRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    let project = state
-        .trace_store
-        .get_project(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let allowed = match project.team_id {
-        Some(team_id) => {
-            crate::access::can_manage_team(&state.chat_store, &state.trace_store, team_id, user_id)
-                .await
-        }
-        None => state.chat_store.is_super_user(user_id).await?,
-    };
-    if !allowed {
-        return Err(StatusCode::FORBIDDEN.into());
+    require_admin(&state, &headers).await?;
+    if state.trace_store.get_project(id).await?.is_none() {
+        return Err(StatusCode::NOT_FOUND.into());
     }
     if state.trace_store.get_team(payload.team_id).await?.is_none() {
         return Err(StatusCode::BAD_REQUEST.into());
