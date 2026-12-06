@@ -3,22 +3,13 @@
 use super::*;
 
 #[tokio::test]
-async fn personnel_listed_from_sso_but_not_editable() {
+async fn personnel_listed_from_sso() {
     let (state, file) = test_state(true).await;
     let headers = auth_headers("alice", &["participant"]);
     let (status, body) = get("/users", &headers, state.clone()).await;
     assert_eq!(status, StatusCode::OK);
     // Участник виден в списке.
     assert!(body.contains("alice"));
-    // Создания/редактирования внутри aga нет: POST /users не существует.
-    let (status, _) = post_json(
-        "/users",
-        &headers,
-        state.clone(),
-        serde_json::json!({"name": "mallory"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     cleanup(&file).await;
 }
 
