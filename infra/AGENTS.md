@@ -60,8 +60,9 @@
   Конфиг ядра — `infra/dev-roles.yaml` (0600, генерируется `make dev-roles`
   через `stand-roles.sh` из `main/config/roles.yaml`: centrifuge- и sso-блоки —
   стендовые, секреты из `.env`, Keycloak этого compose).
-  SSH-ключ aga (`AGA_SSH_PRIVATE_KEY`) пробрасывается ядру из `.env` и
-  инжектится в контейнеры ws при подъёме станции.
+  SSH-ключа aga нет: git проектов хранит ядро (`/var/lib/aga/git` на томе
+  `aga-data`), станции ходят туда по HTTP — рантайм знает адрес ядра для
+  станций (`AGA_STATION_CORE_URL=http://core:8080`, общая сеть compose).
   Управление — `make dev-*`.
 - `k8s/core/` — стенд ядра: манифесты ядра, агент-рантайма, Keycloak,
   Centrifugo, RBAC, PVC, сервисы, ingress, NetworkPolicy воркстейшнов;
@@ -75,11 +76,11 @@
   cargo run в `main/`), `make run-front` (vite dev, `front/`), `make dev-*`
   (dev-стенд в compose), `make k8s-*` (стенд в кластере).
 - Dev-стенд — опциональный, только для разработки; стенд поднимается в k8s.
-  Compose-команды идут с `--env-file .env` (ssh-ключ, порты, секреты стенда);
+  Compose-команды идут с `--env-file .env` (порты, секреты стенда);
   без секретов (`${VAR:?}`) compose падает с подсказкой `run make init`.
 - Секреты стенда живут только в `.env` (генерирует `make init`) и в
   производных: `infra/dev-roles.yaml` (0600, в .gitignore), env контейнеров
-  compose, k8s Secret'ы `aga-stand` / `aga-roles` / `aga-ssh-env`. Литералов в
+  compose, k8s Secret'ы `aga-stand` / `aga-roles`. Литералов в
   репо нет; тестовые учётки realm (`alice`/`bob`) — фикстура e2e, не секрет.
 - Realm aga (`k8s/core/keycloak-realm.json`): у клиента `aga` включена
   сервисная учётка с ролью `realm-management/view-users` — ядро по

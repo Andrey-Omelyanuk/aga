@@ -44,6 +44,7 @@ src/
 ├── main.rs       # Точка входа: env, RunMode (aga / aga agent / aga seed); сервер: init Config, stores, Cluster, JwtVerifier→AppState
 ├── config.rs     # Config, RoleConfig, LlmConfig, SsoConfig (JWKS/authorize/token/клиент), CentrifugeConfig — загрузка из YAML
 ├── git_changes.rs# Изменения проекта воркстейшна от начала ветки (git diff, страница Changes)
+├── git_host.rs   # GitHost — bare-репозитории проектов в ядре: завести, отправить во внешний, подтянуть оттуда
 ├── scope.rs      # Станция: команда участника станции — держатель и гость равны (root, cwd /work, без песочницы)
 ├── access.rs     # Права: кто пишет в чат (активный пользователь: суперпользователь / член команды проекта / участник общего чата) — общие для сервера и рантайма
 ├── sso_users.rs  # Пользователи realm Keycloak → chat_users без входа (Admin API, `sso.users_url`, client credentials); логин бота — привязка к боту
@@ -56,7 +57,7 @@ src/
 │   ├── migrations.rs# migrate_* — миграции старых БД
 │   ├── tasks.rs  #   задачи, трасса, usage, interrupted
 │   ├── human.rs  #   human_requests
-│   ├── projects.rs#  проекты (git-URL)
+│   ├── projects.rs#  проекты: имя, команда, git в ядре (has_git), внешний репозиторий
 │   ├── teams.rs  #   команды: члены без ролей, история состава (Actor — кто правит), проекты команды
 │   ├── agents.rs #   агенты пользователей: настройки, выключатель, agent_for_user, agent_prompt, llm_config_for
 │   ├── capabilities.rs# каталог способностей + история
@@ -88,7 +89,8 @@ src/
     ├── projects.rs, teams.rs, agents.rs, llm.rs, mcp.rs, capabilities.rs # хендлеры по доменам
     ├── sso.rs    #   /auth/login, /auth/callback (state + PKCE), /auth/refresh, /auth/logout
     ├── chat.rs   #   users (боты, активность), /users/me, chats (деталь с нитями и артефактами), сессии (/sessions), messages, нити, share, /connection-jwt/
-    ├── workstations.rs # станции (список, подъём, освобождение админом, down), tree/file/changes, ssh-key, trace
+    ├── workstations.rs # станции (список, подъём, освобождение админом, down), tree/file/changes, trace
+    ├── git.rs    #   git проектов по smart HTTP для станций (`git http-backend`, доступ команды агента)
     └── tests/    #   тесты роутера по тем же доменам (mod.rs — общие помощники)
 ```
 
@@ -187,8 +189,40 @@ src/
   `team_members` и `agents` (`user_id` — id `chat_users` без FK: TraceStore
   создаётся и без ChatStore). ChatStore — отдельный модуль с таблицами
   модели чата, БД одна (тот же файл).
-- **Проект = git-URL:** воркстейшн-под клонирует репозиторий; `compose_path` из старых БД мигрируется в `git_url` (см. `migrate_projects_git_url`). `POST /projects` проверяет `git_url` (`ws_ops::validate_git_url`: `https://`/`http://`/`ssh://`/`git://`/`file://`, `user@host:path` или абсолютный путь; без пробелов и не с `-`) — иначе 400.
-- **Значения в shell-командах — только через `shell::quote`:** git-URL, ветки,
+- **Проект — имя, git в ядре (`git_host.rs`, `server/projects.rs`, `server/git.rs`):**
+  проект создаётся с именем (уникально — 409, пустое — 400) и командой, без
+  git: проект может состоять только из файлов и чатов. git-репозиторий
+  заводит только админ (`POST /projects/:id/git`, иначе 403, уже есть —
+  409): bare `<AGA_GIT_ROOT или git/ рядом с БД>/<id>.git`, ветка по
+  умолчанию main. Станции ходят в него по smart HTTP: `GET/POST
+  /git/<id>.git/...` — CGI `git http-backend` (тело — потоком, лимита тела
+  нет), мимо гейта SSO: вход — доступ команды агента (`Authorization:
+  Bearer`, таблица `station_tokens`): рантайм выдаёт его в `place()` на
+  время команды (не дольше предела команды + 60 с) от имени пользователя
+  агента и отзывает, когда место команды отброшено (`Placement.revoke`,
+  `OnDrop`); при старте `aga agent` отзывает все. Без доступа — 401.
+  Клонировать и тянуть может любой (видимость открытая), пушить — активный
+  член команды проекта или глобальный админ; отказ — `403 text/plain`, git
+  показывает его агенту строкой `remote: …`. В команду доступ попадает
+  окружением (`scope::station_command` c `CoreAccess`): `AGA_URL`,
+  `AGA_TOKEN` и `http.<AGA_URL>/git/.extraHeader` — во внешние репозитории
+  токен не уходит; адрес ядра для станций — env рантайма
+  `AGA_STATION_CORE_URL` (нет — доступа нет). Агент узнаёт git проекта чата
+  из заметки рантайма в системном промпте (`Agent::with_note`). Внешний
+  репозиторий — `projects.external_url`/`external_key` (ключ write-only:
+  наружу только `has_external_key`, в PATCH нет поля — оставить, `""` —
+  удалить): `PATCH /projects/:id/external`, `POST .../external/push` и
+  `.../external/pull` `{branch}` — только админ; адрес проверяет
+  `ws_ops::validate_git_url` (мусор — 400), ветку — `git_host::valid_branch`.
+  Подтягивание — только перемоткой вперёд (разошлись — 409 с причиной),
+  в пустой репозиторий — ветка целиком и становится веткой по умолчанию;
+  сбой git — 502 с причиной текстом (`AppError::Text`). SSH-ключ проекта —
+  временным файлом 0600 на операцию, токен http(s) — basic-авторизацией.
+  Инструмента отправки во внешний у агентов нет. Старые БД: проект с
+  `git_url` (или `compose_path`) получает имя — последний сегмент URL
+  (тёзкам `#id`), прежний URL становится внешним адресом
+  (`migrate_projects_to_names`).
+- **Значения в shell-командах — только через `shell::quote`:** адреса, ветки,
   пути проекта приходят из API и подставляются в `sh -c` (exec в
   воркстейшн) только экранированными; `git clone -- <url>`
   — чтобы URL не стал опцией git.
@@ -199,26 +233,17 @@ src/
   привилегированный (DinD) и без доступа к k8s API (`automountServiceAccountToken: false`).
   В docker-режиме `create_workstation` переиспользует уже существующий контейнер
   `ws-<id>` (compose-стенд поднимает их заранее), иначе запускает `docker run`
-  (локальный путь в git_url — бинд-маунт, git-URL — клонирование как в k8s).
+  (локальный путь — бинд-маунт, git-URL — клонирование как в k8s).
 - **Жизненный цикл воркстейшна:** при подъёме в ws может монтироваться именованный
   k8s-Secret (секреты для сторонних CLI, `secret` у воркстейшна) — хранится только
   имя, в pod рендерится volume+volumeMount; docker-бэкенд секрет игнорирует.
-  SSH-ключ aga (git+ssh-доступ воркстейшнов) задаёт админ в env
-  `AGA_SSH_PRIVATE_KEY` (OpenSSH-формат); ядро само проставляет
-  `secret=aga-ssh` (если в запросе не задан явный): в k8s создаёт Secret
-  `kubectl apply` (`ensure_ssh_secret`) и монтирует в под, в docker —
-  инжектит в `/home/aga/.ssh` контейнера после создания (`inject_ssh_key`):
-  команды агента в docker идут от uid 1000, а в образе воркстейшна uid 1000 —
-  пользователь `aga` с home `/home/aga` (иначе ssh агента ключ бы не увидел).
-  Entrypoint воркстейшна раскладывает ключ из `/etc/secrets/*/id_ed25519` в
-  `~/.ssh` до git-клона. Публичный ключ отдаётся на `GET /settings/ssh-key`
-  (см. `ssh_key.rs`).
+  SSH-ключа aga на станциях нет (ни Secret'а, ни `/settings/ssh-key`): git
+  проектов станции берут из ядра.
   Станция создаётся ПУСТОЙ (`POST /workstations` без проекта): `create_pod` со
   пустым `GIT_URL`, entrypoint инициализирует пустое git-репо в `/work/project`.
   Проект на станцию ставит агент, занявший её (клон в `/work/project` — там
-  его показывают файлы и изменения станции). В dev (docker) контейнеры
-  станций поднимает compose мимо `POST /workstations`, поэтому SSH-ключ aga
-  кладётся при занятии станции (`take_station`), а не при подъёме.
+  его показывают файлы и изменения станции); изменения считаются от ветки
+  по умолчанию репозитория проекта в ядре — `origin` клона.
   Упавшую станцию админ отмечает `POST /workstations/:id/down` (state=`down`):
   занять её нельзя. Восстановления сессии с упавшей станции нет — связи сессии
   и станции нет.
@@ -251,8 +276,8 @@ src/
   Текст отказа уходит агенту результатом инструмента.
   `shell` требует `station`; рантайм проверяет доступ
   (`ChatStore::station_access`: станция `ready`, агент — держатель или гость)
-  и даёт `Placement` (executor пода + доступ); в dev SSH-ключ кладётся и в
-  `/root/.ssh`. Держатель и гости одной
+  и даёт `Placement` (executor пода, доступ, доступ команды к ядру).
+  Держатель и гости одной
   станции работают одновременно — станционных мьютексов нет. Docker станции
   (DinD) общий. Текстовый режим: блок ```` ```sh ws-3 ````
   — команда на станции ws-3, управлять станциями нельзя. Шаг в чате —
@@ -331,8 +356,7 @@ src/
   `GET /teams/:id/history` видит любой участник; проекты команды в историю
   не пишутся. Проект создаётся сразу с командой (`POST /projects` с
   `team_id`; нет/неизвестная — 400), в которой состоит автор (глобальному
-  админу — любая; иначе 403); существующий git-URL возвращается как есть,
-  команда не меняется. Команду проекта меняет только глобальный админ
+  админу — любая; иначе 403). Команду проекта меняет только глобальный админ
   (`POST /projects/:id/team`). Старые БД: `projects.team_id` добавляется
   пустым (`migrate_projects_team_column`), колонка `team_members.role`
   удаляется (`migrate_drop_team_roles`), таблицы наборов и прежние агенты
@@ -464,8 +488,11 @@ src/
   `deploy-check`; у сообщения задачи в сессии `hidden` заполнен по `/review`,
   команды без ролей, созданные админом bob (он — член обеих), с историей
   состава: `core` (bob, alice, coder, reviewer) и `ui` (bob, alice, coder),
-  проекты с командой — `core` ведёт backend и mobile, `ui` —
-  UI-библиотеку `git@github.com:Andrey-Omelyanuk/mobx-model-ui.git`; агенты
+  проекты с командой — `core` ведёт backend (git в ядре, пустой) и mobile
+  (без git), `ui` — `mobx-model-ui` (git в ядре `/git/3.git` с README в
+  первом коммите — его ставит станция в e2e; внешний адрес
+  `git@github.com:Andrey-Omelyanuk/mobx-model-ui.git` без ключа; сид
+  стирает прежние репозитории вместе с БД); агенты
   на ботах `coder` (скиллы `git-workflow`/`ui-review`) и `reviewer`
   (`code-review`) и агент-замена alice — выключен; станции ws-1 (держит alice, описание, bob — гость)
   и ws-2 (свободна), сессия проекта с тредом и артефактом,

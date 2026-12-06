@@ -58,9 +58,8 @@ infra/k8s/
 - Образ воркстейшна — машина разработчика: свой Docker-демон (DinD) и клон
   проекта; про кластер под ничего не знает. В образе есть пользователь `aga`
   (uid 1000, home `/home/aga`): в dev-режиме ядро выполняет команды агента
-  через `docker exec -u 1000:1000`, и этому uid нужны свой home (SSH-конфиг
-  агента от `inject_ssh_key`) и права на `/work` (временный каталог клона при
-  switch). В k8s-режиме команды идут root'ом — пользователь не мешает.
+  через `docker exec -u 1000:1000`, и этому uid нужны свой home и права на
+  `/work`. В k8s-режиме команды идут root'ом — пользователь не мешает.
 - Конфиги стенда не лежат в git: `deploy.sh` собирает их на лету — roles.yaml
   из `main/config/roles.yaml` (`infra/stand-roles.sh`: centrifuge- и sso-блоки
   стендовые), env ядра из `.env` (через `AGA_K8S_*`), realm из
@@ -68,8 +67,8 @@ infra/k8s/
 - Секреты — только в Secret'ах, из `.env` (`make init` генерирует):
   `aga-stand` (`centrifugo-api-key`, `centrifugo-secret`, `kc-client-secret`,
   `kc-admin-password` — secretKeyRef Centrifugo и Keycloak), `aga-roles`
-  (roles.yaml ядра и рантайма — в нём те же секреты), `aga-ssh-env`
-  (SSH-ключ). Значения `deploy.sh` передаёт kubectl файлами, не аргументами.
+  (roles.yaml ядра и рантайма — в нём те же секреты). Значения `deploy.sh`
+  передаёт kubectl файлами, не аргументами. SSH-ключа aga нет.
   Старый ConfigMap `aga-roles` deploy.sh удаляет.
 - Образы — тег по git sha (`infra/image-tag.sh`; грязное дерево —
   `<sha>-dirty-<хеш правок>`): `make k8s-build`/`k8s-load` собирают и грузят
@@ -92,8 +91,7 @@ infra/k8s/
   файл токена этому пользователю.
 - RBAC — два SA в namespace `aga`. `aga-core` (HTTP-сервер): `pods`
   (get/list/create/patch/delete — `kubectl apply` пода и удаление),
-  `pods/exec` (create), `secrets`: create + get/patch/update/delete только
-  `aga-ssh` (SSH-ключ для воркстейшнов, `kubectl apply`). `aga-agent`
+  `pods/exec` (create); секретов ядро не создаёт. `aga-agent`
   (рантайм): `pods` get/list и `pods/exec` create — только `kubectl exec` в
   станции. Воркстейшн-поды остаются без SA (`automountServiceAccountToken:
   false`, привилегированные — DinD).
@@ -105,19 +103,19 @@ infra/k8s/
   (`/tmp/aga-agent.alive`, обновляется каждые 10 с) не старше 60 с.
 - NetworkPolicy `aga-workstation` (`80-networkpolicy-workstation.yaml`,
   селектор `app: aga-workstation` из шаблона пода): входящие запрещены
-  полностью; исходящие — DNS (kube-system, 53/UDP+TCP) и `0.0.0.0/0` кроме
-  10/8, 172.16/12, 192.168/16, 100.64/10 и 169.254/16 — станция не ходит в
-  ядро, Keycloak, Centrifugo, узлы и LAN. `kubectl exec` идёт через kubelet и
+  полностью; исходящие — DNS (kube-system, 53/UDP+TCP), поды ядра
+  (`app: aga-core`, 8080 — git проектов; адрес для станций —
+  `AGA_STATION_CORE_URL` в configmap `aga-env`, сервис `aga`) и `0.0.0.0/0`
+  кроме 10/8, 172.16/12, 192.168/16, 100.64/10 и 169.254/16 — станция не
+  ходит в Keycloak, Centrifugo, другие поды, узлы и LAN. `kubectl exec` идёт через kubelet и
   политикой не режется. Работает только с CNI, который применяет
   NetworkPolicy: `make k8s-up` — `minikube start` без `--cni`, CNI по
   умолчанию (bridge/kindnet) её не применяет — манифест принимается, но
   ничего не ограничивает. Для проверки — `make k8s-up
-  MINIKUBE_START_ARGS=--cni=calico`; `make k8s-verify` пишет WARN, если
-  станция достаёт до ядра.
-- SSH-ключ aga (`AGA_SSH_PRIVATE_KEY` из `.env`) попадает в под ядра через
-  Secret `aga-ssh-env` (envFrom в deployment, создаёт `deploy.sh`); из него
-  ядро делает Secret `aga-ssh` и монтирует в воркстейшн-поды (`/etc/secrets/`),
-  entrypoint раскладывает ключ в `~/.ssh` до git-клона.
+  MINIKUBE_START_ARGS=--cni=calico`; `make k8s-verify` проверяет, что
+  станция достаёт до ядра, и пишет WARN, если достаёт и до Keycloak.
+- git-репозитории проектов — на PVC ядра (`AGA_GIT_ROOT=/var/lib/aga/git`);
+  в образе ядра — git и ssh-клиент (внешние репозитории проектов).
 - Ядро при старте тянет JWKS из Keycloak; `wait-keycloak` initContainer ждёт
   готовности realm, иначе ядро поднялось бы без SSO.
 - БД ядра — PVC с `fsGroup: 1000` (пользователь aga из образа пишет в том).
