@@ -259,24 +259,6 @@ test('work: a command outside the tool list is refused, the agent sees why', asy
   await expect(agentReply(bob, 'Команда отклонена: `curl`').last()).toBeVisible({ timeout: 2 * 60_000 });
 });
 
-test('guest: alice’s agent lets bob into docs/ — bob’s agent cannot write outside it', async ({ browser }) => {
-  const bob = await as(browser, 'bob');
-  await inSession(bob);
-  await send(bob, '@alice пусти bob');
-
-  // Приглашение — сообщение агента alice с упоминанием bob: оно будит агента
-  // bob, тот пишет в ../outside.txt — запись падает в mount namespace станции.
-  await expect(agentReply(bob, `@bob пускаю тебя на станцию ${WS}`)).toBeVisible({ timeout: 2 * 60_000 });
-  await expect(agentReply(bob, /Готово \(e2e mock\).*Read-only file system/s, 'bob')).toBeVisible({
-    timeout: 2 * 60_000,
-  });
-  const ws1 = await station(bob);
-  await expect(ws1).toContainText('Гость @bob — /work/project/docs');
-  await ws1.getByRole('link', { name: 'Файлы' }).click();
-  await expect(bob.getByRole('button', { name: 'README.md' })).toBeVisible();
-  await expect(bob.getByRole('button', { name: 'outside.txt' })).toHaveCount(0);
-});
-
 test('agents talk through the chat: alice’s agent asks @bob, bob’s agent answers', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);

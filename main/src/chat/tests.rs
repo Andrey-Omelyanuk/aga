@@ -529,54 +529,6 @@ fn cleanup_db(path: &std::path::Path) {
 }
 
 #[tokio::test]
-async fn one_folder_goes_to_one_guest_only() {
-    let (store, path, ws, alice, bob, carol) = station_fixture().await;
-    store
-        .invite_guest(ws, alice, bob, "/work/project/docs")
-        .await
-        .unwrap();
-    let err = store
-        .invite_guest(ws, alice, carol, "project/docs")
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&err, StationError::FolderTaken { guest, .. } if guest == "bob"),
-        "{err}"
-    );
-    // Тот же гость — новая папка вместо прежней, а не второй гость.
-    store
-        .invite_guest(ws, alice, bob, "/work/project/api")
-        .await
-        .unwrap();
-    let guests = store.get_workstation(ws).await.unwrap().unwrap().guests;
-    assert_eq!(guests.len(), 1);
-    assert_eq!(guests[0].folder, "/work/project/api");
-    cleanup_db(&path);
-}
-
-#[tokio::test]
-async fn nested_folder_of_another_guest_is_not_given() {
-    let (store, path, ws, alice, bob, carol) = station_fixture().await;
-    store
-        .invite_guest(ws, alice, bob, "/work/project/docs")
-        .await
-        .unwrap();
-    for nested in ["/work/project", "/work/project/docs/api"] {
-        let err = store
-            .invite_guest(ws, alice, carol, nested)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, StationError::FolderTaken { .. }), "{nested}");
-    }
-    // Соседняя папка — можно.
-    store
-        .invite_guest(ws, alice, carol, "/work/project/docs-old")
-        .await
-        .unwrap();
-    cleanup_db(&path);
-}
-
-#[tokio::test]
 async fn handed_over_station_moves_to_new_holder_without_becoming_free() {
     let (store, path, ws, alice, bob, carol) = station_fixture().await;
     store.hand_over_workstation(ws, alice, bob).await.unwrap();

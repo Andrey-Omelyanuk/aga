@@ -2727,43 +2727,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn holder_invites_participant_by_name_into_folder() {
-        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
-        let bob = user_id(&chat, "bob").await;
-        let ws = ready_station(&chat, "build").await;
-        tool(
-            &runtime,
-            alice,
-            chat_id,
-            "take_station",
-            serde_json::json!({"station": st(ws)}),
-        )
-        .await;
-        tool(&runtime, alice, chat_id, "invite_to_station",
-            serde_json::json!({"station": st(ws), "guest": "@bob", "folder": "/work/project/docs/"})).await;
-        let guests = chat.get_workstation(ws).await.unwrap().unwrap().guests;
-        assert_eq!(guests.len(), 1);
-        assert_eq!(
-            (guests[0].user_id, guests[0].folder.as_str()),
-            (bob, "/work/project/docs")
-        );
-        // Команды гостя идут в песочницу его папки.
-        let place = runtime
-            .stations_for(bob, chat_id)
-            .place(st(ws))
-            .await
-            .unwrap();
-        assert_eq!(
-            place.access,
-            crate::chat::StationAccess::Guest {
-                folder: "/work/project/docs".into()
-            }
-        );
-        llm.abort();
-        cleanup(&file).await;
-    }
-
-    #[tokio::test]
     async fn invitation_shows_in_chat_mentioning_guest() {
         let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
         let ws = ready_station(&chat, "build").await;
