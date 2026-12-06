@@ -1,6 +1,7 @@
 import { Model, model, field, id, NUMBER, STRING } from 'mobx-model-ui';
 import { api } from '@/services/http-adapter';
 import http from '@/services/http';
+import type { CoreFile } from '@/models/files';
 
 export interface ChatMessage {
   id: number;
@@ -21,6 +22,8 @@ export interface ChatMessage {
   /** Артефакты сообщения (итог агента и т.п.) — приходят в детали чата
    *  (`GET /chats/:id`), отдельного запроса на сообщение нет. */
   artifacts?: ChatArtifact[];
+  /** Файлы, прикреплённые к сообщению (из файлов корневого чата). */
+  files?: CoreFile[];
 }
 
 export interface ChatParticipant {

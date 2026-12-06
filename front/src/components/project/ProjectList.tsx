@@ -9,6 +9,7 @@ import { Select } from '@/components/ui/select';
 import { DeleteObjectButton } from '@/components/core/inputs';
 import { EmptyState } from '@/components/ui/tabs';
 import { toaster } from '@/utils/toaster';
+import { CoreFiles } from '@/components/files/CoreFiles';
 import { errorText, Project, projectApi, type Team } from '@/models/project';
 
 export interface ProjectListProps {
@@ -22,7 +23,27 @@ export interface ProjectListProps {
   canChangeTeam?: (project: Project) => boolean;
   /** Git проекта в ядре и внешний репозиторий ведёт только админ. */
   canManageGit?: boolean;
+  /** Загружать файлы проекта: член команды проекта (и глобальный админ). */
+  canWriteFiles?: (project: Project) => boolean;
 }
+
+/** Файлы проекта — свёрнуты, по клику раскрываются. */
+const ProjectFiles = ({ project, canWrite }: { project: Project; canWrite: boolean }) => {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-1.5 text-sm">
+      <button className="link" onClick={() => setOpen((v) => !v)}>
+        {open ? '▾' : '▸'} {t('files.projectFiles')}
+      </button>
+      {open && (
+        <div className="mt-1 pl-3">
+          <CoreFiles area="project" owner={project.id} canWrite={canWrite} />
+        </div>
+      )}
+    </div>
+  );
+};
 
 /** Git проекта: репозиторий в ядре (заводит админ) и внешний репозиторий —
  *  адрес, признак ключа (сам ключ ядро не отдаёт), отправка и подтягивание
@@ -136,6 +157,7 @@ export const ProjectList = observer((props: ProjectListProps) => {
     canDelete = false,
     canChangeTeam = () => false,
     canManageGit = false,
+    canWriteFiles = () => false,
   } = props;
 
   if (projects.length === 0) {
@@ -181,6 +203,7 @@ export const ProjectList = observer((props: ProjectListProps) => {
               )}
             </div>
             <ProjectGit project={p} canManage={canManageGit} onChanged={onChanged} />
+            <ProjectFiles project={p} canWrite={canWriteFiles(p)} />
             {canDelete && (
               <div className="mt-2">
                 <DeleteObjectButton obj={p} name={p.name} onDeleted={onDeleted} />

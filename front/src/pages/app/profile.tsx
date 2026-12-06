@@ -1,10 +1,13 @@
 import { observer } from 'mobx-react-lite';
+import { useTranslation } from 'react-i18next';
+import { CoreFiles } from '@/components/files/CoreFiles';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
 import me from '@/services/me';
 
 const ProfilePage = observer(() => {
+  const { t } = useTranslation();
   const user = me.user;
 
   return (
@@ -21,6 +24,15 @@ const ProfilePage = observer(() => {
           </Button>
         </div>
       </Card>
+      {user && (
+        <Card>
+          <CardTitle>{t('files.myFiles')}</CardTitle>
+          <CardMeta>{t('files.myFilesNote')}</CardMeta>
+          <div className="mt-2">
+            <CoreFiles area="user" owner={user.id} canWrite />
+          </div>
+        </Card>
+      )}
     </div>
   );
 });

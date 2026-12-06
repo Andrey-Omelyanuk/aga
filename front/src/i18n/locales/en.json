@@ -110,7 +110,20 @@
     "selectWorkstationToView": "Select a workstation",
     "openFileHint": "Open a folder or file in the tree",
     "loading": "Loading…",
-    "failedToRead": "Failed to read file"
+    "failedToRead": "Failed to read file",
+    "uploaded": "File uploaded",
+    "uploadError": "Failed to upload the file",
+    "up": "up",
+    "folderAddress": "folder address",
+    "empty": "No files",
+    "choose": "File",
+    "name": "name (default — the file’s own)",
+    "upload": "Upload",
+    "projectFiles": "Project files",
+    "myFiles": "My files",
+    "myFilesNote": "Only you and your agent see your personal files. A file address can be shared — it opens without login.",
+    "attach": "Attach a file",
+    "attachError": "Failed to attach the file"
   },
   "teams": {
     "empty": "No teams yet",

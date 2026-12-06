@@ -30,6 +30,9 @@ const ProjectsPage = observer(() => {
         canDelete={me.is_admin}
         canChangeTeam={canChangeTeam}
         canManageGit={me.is_admin}
+        canWriteFiles={(p) =>
+          me.is_admin || !!teams.items.find((tm) => tm.id === p.team_id)?.hasMember(myId)
+        }
       />
     </Page>
   );

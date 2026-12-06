@@ -8,7 +8,8 @@ import { EmptyState } from '@/components/ui/tabs';
 import { ChatList } from '@/components/chat/ChatList';
 import { MessageList } from '@/components/chat/MessageList';
 import { UserName } from '@/components/core/UserName';
-import { Chat, collectThreadIds, loadChatDetail } from '@/models/chat';
+import { Chat, collectThreadIds, loadChatDetail, messageApi } from '@/models/chat';
+import { coreFilesApi } from '@/models/files';
 import { Agent, Shortcut } from '@/models/project';
 import { User } from '@/models/core';
 import { useQuery } from '@/utils/mobx';
@@ -47,6 +48,10 @@ const ChatPage = observer(() => {
   const currentChatRef = useRef<Chat | null>(null);
   currentChatRef.current = currentChat;
   const [sending, setSending] = useState(false);
+  // Файл к следующему сообщению: прикрепляется после отправки (автор —
+  // тот же человек, файл ложится в файлы чата).
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const attachInput = useRef<HTMLInputElement>(null);
 
   const chatId = id !== undefined && /^\d+$/.test(id) ? Number(id) : null;
   // Открытый сейчас чат: ответы запросов, начатых в другом чате, не должны
@@ -111,11 +116,22 @@ const ChatPage = observer(() => {
   // Черновик очищается только после успешной отправки: при ошибке текст
   // остаётся в поле (раньше пропадал). Повторный клик во время отправки — нет.
   const send = async () => {
-    const body = draft.trim();
+    const body = draft.trim() || (attachment ? `📎 ${attachment.name}` : '');
     if (!body || chatId === null || !currentChat || sending) return;
     setSending(true);
     try {
-      await currentChat.action('messages', { body });
+      if (attachment) {
+        const sent = (await messageApi.send(chatId, body)).data as { message: { id: number } };
+        try {
+          await coreFilesApi.attach(sent.message.id, attachment.name, attachment);
+        } catch {
+          toaster.show({ message: t('files.attachError'), intent: 'danger' });
+        }
+        setAttachment(null);
+        if (attachInput.current) attachInput.current.value = '';
+      } else {
+        await currentChat.action('messages', { body });
+      }
       if (chatIdRef.current === chatId) setDraft('');
       const c = await loadChatDetail(chatId);
       if (chatIdRef.current === chatId) setCurrentChat(c);
@@ -323,7 +339,30 @@ const ChatPage = observer(() => {
                 ))}
               </ul>
             ) : null}
+            {attachment && (
+              <div className="mb-1 text-xs text-muted-foreground" data-testid="pending-attachment">
+                📎 {attachment.name}{' '}
+                <button className="link" onClick={() => setAttachment(null)}>
+                  ✕
+                </button>
+              </div>
+            )}
             <div className="flex gap-2">
+              <input
+                ref={attachInput}
+                type="file"
+                className="hidden"
+                aria-label={t('files.attach')}
+                onChange={(e) => setAttachment(e.target.files?.[0] ?? null)}
+              />
+              <Button
+                variant="ghost"
+                title={t('files.attach')}
+                aria-label={t('files.attach')}
+                onClick={() => attachInput.current?.click()}
+              >
+                📎
+              </Button>
               <textarea
                 ref={inputRef}
                 className="min-h-[44px] min-w-0 flex-1 resize-none rounded-lg border border-input bg-transparent px-3 py-2.5 text-base md:text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"

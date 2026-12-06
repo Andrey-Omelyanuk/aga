@@ -31,7 +31,8 @@ vi.mock('@/services/pub-sub', () => ({
 }));
 
 vi.mock('@/services/http', () => ({
-  default: { get: vi.fn(), post: vi.fn() },
+  default: { get: vi.fn(), post: vi.fn(), put: vi.fn() },
+  API_BASE: 'http://api.test',
 }));
 
 // Текущий пользователь — alice (id 1): её сообщения справа.
@@ -990,6 +991,46 @@ describe('ChatPage', () => {
     expect(back).toBeTruthy();
     await act(async () => back!.click());
     expect(container.querySelector('[data-testid="chat-list-route"]')).toBeTruthy();
+    act(() => root.unmount());
+  });
+
+  it('человек прикрепляет файл к сообщению: файл уходит к отправленному сообщению', async () => {
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat(openChat()));
+    vi.mocked(http.post).mockResolvedValue({ data: { message: { id: 7 } } });
+    vi.mocked(http.put).mockResolvedValue({ data: {} });
+    const { container, root } = await renderChat('42');
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['report'], 'report.txt');
+    Object.defineProperty(input, 'files', { value: [file] });
+    act(() => input.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(container.querySelector('[data-testid="pending-attachment"]')?.textContent).toContain('report.txt');
+    const send = [...container.querySelectorAll('button')].find((b) => b.textContent === 'chat.send')!;
+    await act(async () => send.click());
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: '📎 report.txt' });
+    expect(http.put).toHaveBeenCalledWith('/messages/7/files', file, {
+      params: { name: 'report.txt' },
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+    act(() => root.unmount());
+  });
+
+  it('прикреплённый файл виден у сообщения ссылкой на его адрес', async () => {
+    const chat = openChat();
+    chat.messages = [
+      {
+        id: 5,
+        body: 'отчёт',
+        author_id: 2,
+        created_at: '2026-12-06T10:00:00Z',
+        share_of_id: null,
+        files: [{ name: 'report.txt', path: 'm5/report.txt', is_dir: false, size: 6, content_type: 'text/plain', address: '/f/c42~s/m5~s/report.txt~s' }],
+      },
+    ];
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat(chat));
+    const { container, root } = await renderChat('42');
+    const link = container.querySelector('[data-testid="message-file"]') as HTMLAnchorElement;
+    expect(link.textContent).toContain('report.txt');
+    expect(link.getAttribute('href')).toBe('http://api.test/f/c42~s/m5~s/report.txt~s');
     act(() => root.unmount());
   });
 });

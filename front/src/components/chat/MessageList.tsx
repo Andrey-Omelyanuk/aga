@@ -1,4 +1,5 @@
 import { observer } from 'mobx-react-lite';
+import { addressUrl } from '@/models/files';
 import { createContext, useContext, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Chat, ChatMessage, ChatParticipant, ChatThread, messageApi } from '@/models/chat';
@@ -193,6 +194,18 @@ const MessageRow = observer(
             </div>
           ) : null}
           <Artifacts items={message.artifacts} />
+          {message.files?.map((f) => (
+            <a
+              key={f.address}
+              data-testid="message-file"
+              className="link mt-1 block text-xs"
+              href={addressUrl(f.address)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              📎 {f.name}
+            </a>
+          ))}
         </div>
       </div>
     );
