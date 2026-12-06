@@ -1,7 +1,8 @@
 # Сеть воркстейшнов (поды app=aga-workstation, шаблон workstation-pod.yaml и
 # его копия в main/src/cluster.rs): входящие запрещены полностью; исходящие —
-# только DNS кластера и интернет. Приватные сети (под/сервисы кластера: ядро,
-# Keycloak, Centrifugo; узлы и LAN), link-local (метаданные облака
+# DNS кластера, ядро (поды app=aga-core, порт 8080: git проектов с доступом
+# команды агента) и интернет. Остальные приватные сети (Keycloak, Centrifugo,
+# другие поды и сервисы кластера, узлы и LAN), link-local (метаданные облака
 # 169.254.169.254) и CGNAT закрыты. `kubectl exec` идёт через kubelet, не по
 # сети пода — политика его не режет.
 #
@@ -30,6 +31,15 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    # Ядро: git проектов по HTTP. Только поды ядра и только его порт —
+    # Keycloak и Centrifugo станциям недоступны.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: aga-core
+      ports:
+        - protocol: TCP
+          port: 8080
     # Интернет: git (ssh/https), реестры образов DinD, пакеты.
     - to:
         - ipBlock:

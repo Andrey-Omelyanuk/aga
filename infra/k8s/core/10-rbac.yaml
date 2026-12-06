@@ -8,9 +8,8 @@ metadata:
 ---
 # Ядро (main/src/cluster.rs): `kubectl apply -f -` пода ws-<id> (get +
 # create/patch), `kubectl delete pod`, ожидание готовности (`kubectl get pod`),
-# `kubectl exec` для служебных команд в станции (клон/переключение проекта).
-# Secret `aga-ssh` (SSH-ключ aga из env) — тоже `kubectl apply`; create
-# resourceNames не ограничить, остальное — только этот Secret.
+# `kubectl exec` для служебных команд в станции (файлы и изменения проекта).
+# Секретов ядро не создаёт: SSH-ключа aga на станциях нет.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -22,13 +21,6 @@ rules:
     verbs: ["get", "list", "create", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods/exec"]
-    verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["aga-ssh"]
-    verbs: ["get", "patch", "update", "delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
     verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -17,8 +17,7 @@ spec:
       labels:
         app: aga-core
       annotations:
-        # Хеш конфигов и секретов (roles.yaml, aga-env, SSH-ключ, конфиг
-        # Keycloak) — подставляет deploy.sh: сменились — под пересоздаётся
+        # Хеш конфигов и секретов (roles.yaml, aga-env, конфиг Keycloak) — подставляет deploy.sh: сменились — под пересоздаётся
         # (roles.yaml ядро читает при старте, JWKS — после рестарта Keycloak).
         aga/config-hash: "__CORE_CONFIG_HASH__"
     spec:
@@ -45,16 +44,14 @@ spec:
           image: aga-core:latest
           imagePullPolicy: IfNotPresent
           command: ["/app/aga"]
-          envFrom:
-            # SSH-ключ aga (AGA_SSH_PRIVATE_KEY) — Secret aga-ssh-env, создаёт
-            # deploy.sh из .env (пусто, если ключ не задан).
-            - secretRef:
-                name: aga-ssh-env
           env:
             - name: AGA_CONFIG_PATH
               value: /etc/aga/roles.yaml
             - name: AGA_DB_PATH
               value: /var/lib/aga/trace.db
+            # git-репозитории проектов — рядом с БД, на том же PVC.
+            - name: AGA_GIT_ROOT
+              value: /var/lib/aga/git
             - name: AGA_K8S_NAMESPACE
               value: aga
             # Образ воркстейшн-подов (шаблон рендерит ядро); тег — как у ядра.

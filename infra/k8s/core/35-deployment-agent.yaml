@@ -45,10 +45,6 @@ spec:
           image: aga-core:latest
           imagePullPolicy: IfNotPresent
           command: ["/app/aga", "agent"]
-          envFrom:
-            # SSH-ключ aga нужен рантайму так же, как ядру: git+ssh в воркстейшнах.
-            - secretRef:
-                name: aga-ssh-env
           env:
             - name: AGA_CONFIG_PATH
               value: /etc/aga/roles.yaml
@@ -67,6 +63,13 @@ spec:
             # цикл; livenessProbe ниже читает тот же путь.
             - name: AGA_HEARTBEAT_FILE
               value: /tmp/aga-agent.alive
+            # Адрес ядра, как его видят станции: команды агента ходят туда в
+            # git проектов с доступом на время команды.
+            - name: AGA_STATION_CORE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: aga-env
+                  key: AGA_STATION_CORE_URL
             - name: RUST_LOG
               valueFrom:
                 configMapKeyRef:

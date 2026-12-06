@@ -25,15 +25,8 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done
 
-# Клон проекта и работа на своей ветке.
-# SSH-ключ aga (git+ssh): в k8s монтируется k8s-Secret в /etc/secrets/<name>/,
-# в dev-режиме ядро кладёт ключ в ~/.ssh напрямую (docker exec).
-if ls /etc/secrets/*/id_ed25519 >/dev/null 2>&1; then
-  mkdir -p ~/.ssh
-  cp /etc/secrets/*/id_ed25519 ~/.ssh/id_ed25519
-  chmod 600 ~/.ssh/id_ed25519
-  printf 'IdentitiesOnly yes\nStrictHostKeyChecking accept-new\n' > ~/.ssh/config
-fi
+# Клон проекта и работа на своей ветке. SSH-ключа aga на станции нет: git
+# проектов станция берёт из ядра с доступом команды агента.
 mkdir -p /work
 # /work — рабочее дерево агента. В dev-режиме команды агента идут от uid 1000
 # (docker exec -u 1000:1000): ему нужно создавать рядом с проектом временные

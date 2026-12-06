@@ -59,6 +59,7 @@ $KUBECTL create configmap aga-env -n "$NS" \
   --from-literal=PORT="$PORT" \
   --from-literal=AGA_MAX_THREAD_DEPTH="${AGA_MAX_THREAD_DEPTH:-10}" \
   --from-literal=AGA_MAX_THREAD_MESSAGES="${AGA_MAX_THREAD_MESSAGES:-100}" \
+  --from-literal=AGA_STATION_CORE_URL="http://aga.${NS}.svc.cluster.local:8080" \
   --dry-run=client -o yaml > "$WORK/aga-env.yaml"
 $KUBECTL apply -f "$WORK/aga-env.yaml"
 
@@ -96,18 +97,10 @@ $KUBECTL create secret generic aga-roles -n "$NS" \
   --from-file=roles.yaml="$WORK/roles.yaml" \
   --dry-run=client -o yaml | $KUBECTL apply -f -
 
-# SSH-ключ aga (git+ssh для воркстейшнов): приватный задаёт админ в
-# AGA_SSH_PRIVATE_KEY (из .env); не задан — пустой Secret, ядро работает без
-# ключа. Монтируется в под как env (см. 30-deployment-core.yaml envFrom).
-printf '%s' "${AGA_SSH_PRIVATE_KEY:-}" > "$WORK/ssh_key"
-$KUBECTL create secret generic aga-ssh-env -n "$NS" \
-  --from-file=AGA_SSH_PRIVATE_KEY="$WORK/ssh_key" \
-  --dry-run=client -o yaml | $KUBECTL apply -f -
-
 # Хеши конфигов для аннотаций подов: сменился конфиг — rollout.
 KC_HASH="$(cat "$K8S_DIR/keycloak-realm.json" "$WORK/kc-env.yaml" "$WORK/stand.env" | sha16)"
 CENTRIFUGO_HASH="$(grep '^centrifugo-' "$WORK/stand.env" | sha16)"
-CORE_HASH="$(cat "$WORK/roles.yaml" "$WORK/aga-env.yaml" "$WORK/ssh_key" <(echo "$KC_HASH") | sha16)"
+CORE_HASH="$(cat "$WORK/roles.yaml" "$WORK/aga-env.yaml" <(echo "$KC_HASH") | sha16)"
 
 echo "==> manifests (image tag: $TAG)"
 for f in "$K8S_DIR"/*.yaml; do
