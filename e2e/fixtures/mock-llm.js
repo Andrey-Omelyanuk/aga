@@ -8,12 +8,12 @@
 //   «займи станцию»        → take_station;
 //   «опиши станцию»        → describe_station «mobx-model-ui в /work/project (e2e)»;
 //   «поставь проект»       → shell на станции: клон проекта в /work/project;
-//   «пусти bob»            → invite_to_station: bob — гость в project/docs
-//                            с просьбой «запиши вне папки» (будит агента bob);
+//   «пусти bob»            → invite_to_station: bob — гость станции
+//                            с просьбой «запиши в /etc» (будит агента bob);
 //   «передай станцию bob»  → hand_over_station bob (будит агента bob);
 //   «создай файл»          → shell: echo e2e-content > project/e2e-created.txt;
 //   «запусти curl»         → shell: curl … (нет в списке инструментов — отказ);
-//   «запиши вне папки»     → shell: echo … > ../outside.txt (вне папки гостя);
+//   «запиши в /etc»        → shell: запись в /etc (только root) — гость пишет куда угодно;
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
 //   иначе                  → финал «Готово (e2e mock): <текст без @>».
 //
@@ -40,11 +40,11 @@ const TOOLS = [
   ['займи станцию', (st) => call('take_station', { station: st })],
   ['опиши станцию', (st) => call('describe_station', { station: st, description: 'mobx-model-ui в /work/project (e2e)' })],
   ['поставь проект', (st) => shell(st, `find project -mindepth 1 -delete && git clone -q ${PROJECT} project && ls project`)],
-  ['пусти bob', (st) => call('invite_to_station', { station: st, guest: 'bob', folder: 'project/docs', message: 'запиши вне папки' })],
+  ['пусти bob', (st) => call('invite_to_station', { station: st, guest: 'bob', message: 'запиши в /etc' })],
   ['передай станцию bob', (st) => call('hand_over_station', { station: st, to: 'bob', message: 'продолжи e2e' })],
   ['создай файл', (st) => shell(st, 'echo e2e-content > project/e2e-created.txt')],
   ['запусти curl', (st) => shell(st, 'curl -s http://example.com')],
-  ['запиши вне папки', (st) => shell(st, 'echo e2e > ../outside.txt')],
+  ['запиши в /etc', (st) => shell(st, 'echo guest-wrote > /etc/aga-e2e-guest && cat /etc/aga-e2e-guest')],
 ];
 
 function answer(body) {

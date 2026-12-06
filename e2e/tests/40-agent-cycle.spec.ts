@@ -7,7 +7,7 @@ import { agentReply, as, card, messages, replyTo, send } from './lib/ui';
 // стенде. Шаги идут по очереди и продолжают друг друга: сессия — чат для
 // остальных. Проект ведёт команда ui (bob — глобальный админ — её создал,
 // alice и бот coder — члены; ролей в команде нет); агент alice — её замена,
-// в сиде выключен; coder и reviewer — боты с агентами. Станцию ws-1 сид отдаёт alice (bob — гость в docs/), ws-2
+// в сиде выключен; coder и reviewer — боты с агентами. Станцию ws-1 сид отдаёт alice (bob — её гость), ws-2
 // свободна. Описание — e2e/README.md.
 test.describe.configure({ mode: 'serial' });
 
@@ -111,7 +111,8 @@ test('stations: one list with holder, guest and description; files open from the
   const ws1 = await station(alice);
   await expect(alice.getByRole('heading', { level: 3 })).toHaveCount(1);
   await expect(ws1).toContainText('Держатель @alice');
-  await expect(ws1).toContainText('Гость @bob — /work/project/docs');
+  await expect(ws1).toContainText('Гость @bob');
+  await expect(ws1).not.toContainText('/work/project/docs');
   await expect(ws1).toContainText('backend');
   await expect(card(alice, /^ws-2\b/)).toContainText('Свободна');
 
@@ -257,6 +258,21 @@ test('work: a command outside the tool list is refused, the agent sees why', asy
   await inSession(bob);
   await send(bob, '@alice запусти curl');
   await expect(agentReply(bob, 'Команда отклонена: `curl`').last()).toBeVisible({ timeout: 2 * 60_000 });
+});
+
+test('guest: alice’s agent lets bob onto ws-1 — bob’s agent writes anywhere on the station', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+  await send(bob, '@alice пусти bob');
+
+  // Приглашение — сообщение агента alice с упоминанием bob: оно будит агента
+  // bob, тот пишет в /etc станции — это может только root, как держатель.
+  await expect(agentReply(bob, `@bob пускаю тебя на станцию ${WS}`)).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /Готово \(e2e mock\):\s*guest-wrote/, 'bob')).toBeVisible({
+    timeout: 2 * 60_000,
+  });
+  const ws1 = await station(bob);
+  await expect(ws1).toContainText('Гость @bob');
 });
 
 test('agents talk through the chat: alice’s agent asks @bob, bob’s agent answers', async ({ browser }) => {
