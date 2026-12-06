@@ -32,6 +32,8 @@ regex = "1"
 base64 = "0.21"
 # PKCE (S256) во входе через SSO.
 sha2 = "0.10"
+# Подпись запросов к S3 (SigV4) — хранилище файлов ядра.
+hmac = "0.12"
 jsonwebtoken = "9"
 futures = "0.3"
 bytes = "1"

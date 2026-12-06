@@ -12,6 +12,7 @@ dependencies = [
  "chrono",
  "futures",
  "futures-util",
+ "hmac",
  "http 1.5.0",
  "jsonwebtoken",
  "regex",

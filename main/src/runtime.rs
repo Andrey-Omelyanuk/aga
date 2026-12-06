@@ -775,7 +775,7 @@ impl RuntimeStations {
         let ttl = crate::agent::command_timeout() + std::time::Duration::from_secs(60);
         let token = self
             .chat_store
-            .issue_station_token(self.user_id, ttl)
+            .issue_station_token(self.user_id, Some(self.chat_id), ttl)
             .await
             .map_err(|e| format!("доступ команды к ядру не выдан: {e}"))?;
         let store = self.chat_store.clone();

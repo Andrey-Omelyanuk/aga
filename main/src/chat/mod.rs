@@ -7,7 +7,8 @@
 //! - `sessions` — сессии (чат проекта);
 //! - `stations` — станции: держатель, гости, описание;
 //! - `rows` — мапперы строк SQL → типы;
-//! - `commands` — команды чата (`#invite` и т.п.) и `@упоминания`.
+//! - `commands` — команды чата (`#invite` и т.п.) и `@упоминания`;
+//! - `files` — файлы ядра: области (проект, чат, пользователь), папки, адреса.
 //!
 //! `impl ChatStore` разнесён по файлам: Rust позволяет несколько impl-блоков
 //! одного типа в одном модуле, поэтому методы живут рядом со своим доменом,
@@ -17,6 +18,7 @@ use sqlx::{Row, SqlitePool};
 
 mod chats;
 mod commands;
+pub mod files;
 mod messages;
 mod rows;
 mod sessions;
@@ -25,6 +27,7 @@ mod types;
 mod users;
 
 pub use commands::*;
+pub use files::{FileArea, FileEntry, Resolved};
 pub use types::*;
 
 #[cfg(test)]
@@ -138,7 +141,46 @@ impl ChatStore {
             CREATE TABLE IF NOT EXISTS station_tokens (
                 token TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL REFERENCES chat_users(id),
+                chat_id INTEGER,
                 expires_at DATETIME NOT NULL
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // Файлы ядра: область (проект, корневой чат, пользователь) с секретом
+        // адреса и дерево папок и файлов — у каждого свой секрет. Байты — в
+        // хранилище по ключу `<секрет области>/<секрет файла>`. parent_id 0 —
+        // корень области (NULL сломал бы уникальность имени).
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS file_areas (
+                kind TEXT NOT NULL,
+                owner_id INTEGER NOT NULL,
+                secret TEXT NOT NULL UNIQUE,
+                PRIMARY KEY (kind, owner_id)
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS file_nodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                area_kind TEXT NOT NULL,
+                area_id INTEGER NOT NULL,
+                parent_id INTEGER NOT NULL DEFAULT 0,
+                name TEXT NOT NULL,
+                is_dir INTEGER NOT NULL,
+                secret TEXT NOT NULL,
+                size INTEGER NOT NULL DEFAULT 0,
+                content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+                message_id INTEGER,
+                updated_by INTEGER,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (area_kind, area_id, parent_id, name)
             )
             "#,
         )
@@ -280,6 +322,11 @@ impl ChatStore {
         // Гость больше не ограничен папкой: колонка папки старых БД уходит.
         store.drop_column("workstation_guests", "folder").await?;
 
+        // Доступ команды знает чат агента (проект и файлы чата).
+        store
+            .ensure_column("station_tokens", "chat_id", "chat_id INTEGER")
+            .await?;
+
         // Деактивированный пользователь входит и читает, но никуда не пишет.
         store
             .ensure_column("chat_users", "active", "active INTEGER NOT NULL DEFAULT 1")
@@ -416,6 +463,8 @@ impl ChatStore {
             "sessions",
             "workstation_guests",
             "station_tokens",
+            "file_nodes",
+            "file_areas",
             "chats",
             "workstations",
             "chat_users",

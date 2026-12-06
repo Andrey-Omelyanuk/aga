@@ -9,6 +9,8 @@
 //! - `chat` — пользователи, чаты, сообщения, нити, шаринг, артефакты;
 //! - `workstations` — станции, содержимое и изменения проекта, трасса;
 //! - `git` — git проектов по smart HTTP для станций (доступ команды агента);
+//! - `files` — файлы проекта, чата и личные: по правам, по адресу с секретом,
+//!   со станции;
 //! - `error` — `AppError`: ошибка хендлеров (причина 500 — в лог, не клиенту).
 //!
 //! Здесь — состояние (`AppState`), вся таблица маршрутов (`create_router`),
@@ -39,6 +41,7 @@ mod agents;
 mod capabilities;
 mod chat;
 mod error;
+mod files;
 mod git;
 mod llm;
 mod mcp;
@@ -96,6 +99,8 @@ pub struct AppState {
     pub front_url: String,
     /// Git-репозитории проектов в ядре.
     pub git: crate::git_host::GitHost,
+    /// Байты файлов ядра (S3 или папка).
+    pub files: crate::blobs::Blobs,
 }
 
 /// Текущий пользователь: без SSO — аноним-суперпользователь; с SSO —
@@ -148,6 +153,9 @@ fn new_secret(key: Option<String>) -> Option<String> {
     key.filter(|k| !k.trim().is_empty())
 }
 
+/// Предел размера файла, загружаемого в ядро (проект, чат, личные).
+const FILE_MAX_BYTES: usize = 200 * 1024 * 1024;
+
 pub fn create_router(state: AppState) -> Router {
     // SPA (front/) живёт на другом origin — CORS пропускает его. Разрешаем
     // и dev.localhost (k8s-стенд и dev-прокси), и front_url из env (например
@@ -162,7 +170,13 @@ pub fn create_router(state: AppState) -> Router {
     }
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
-        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
         .allow_headers([CONTENT_TYPE, AUTHORIZATION]);
     // Публичные роуты: вход через SSO и проба живости. Всё остальное — за
     // гейтом `require_token` (route_layer: неизвестный путь — 404, не 401).
@@ -175,6 +189,19 @@ pub fn create_router(state: AppState) -> Router {
             get(git::git_http)
                 .post(git::git_http)
                 .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        // Файлы по адресу с секретной частью — без входа: адрес и есть доступ.
+        .route("/f/*path", get(files::by_address))
+        // Файлы со станции — по доступу команды агента (проверяет хендлер).
+        .route(
+            "/station/files/:area",
+            get(files::station_get)
+                .put(files::station_put)
+                .layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
+        )
+        .route(
+            "/station/attach",
+            post(files::station_attach).layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
         // === SSO (Keycloak): вход веб-клиента ===
         .route("/auth/login", get(auth_login))
@@ -194,6 +221,18 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/projects/:id/external/push", post(push_project_external))
         .route("/projects/:id/external/pull", post(pull_project_external))
+        // Файлы ядра: проекта, чата и личные (по правам).
+        .route(
+            "/files/:area/:owner",
+            get(files::list_files)
+                .put(files::put_file)
+                .layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
+        )
+        .route(
+            "/messages/:id/files",
+            axum::routing::put(files::attach_file)
+                .layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
+        )
         // === Команды: члены без ролей, история состава (правит админ) ===
         .route("/teams", get(list_teams).post(create_team))
         .route("/teams/:id", get(get_team))

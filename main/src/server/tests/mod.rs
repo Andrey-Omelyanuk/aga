@@ -11,6 +11,7 @@ mod agents;
 mod capabilities;
 mod chat;
 mod error;
+mod files;
 mod git;
 mod llm;
 mod mcp;
@@ -62,6 +63,9 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         front_url: "http://dev.localhost".into(),
         git: crate::git_host::GitHost::new(
             std::env::temp_dir().join(format!("aga_srv_git_{}", uuid::Uuid::new_v4())),
+        ),
+        files: crate::blobs::Blobs::Fs(
+            std::env::temp_dir().join(format!("aga_srv_files_{}", uuid::Uuid::new_v4())),
         ),
     };
     (state, path)

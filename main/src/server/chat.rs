@@ -216,12 +216,29 @@ async fn chat_detail(state: &AppState, chat_id: i64) -> Option<serde_json::Value
     {
         artifacts.entry(art.message_id).or_default().push(art);
     }
+    // Файлы, прикреплённые к сообщениям (`messages[].files`): файлы чата
+    // лежат в его корне, нити делят их с корнем.
+    let mut files: std::collections::HashMap<i64, Vec<crate::chat::FileEntry>> =
+        std::collections::HashMap::new();
+    for file in state
+        .chat_store
+        .chat_files(chat.as_ref().map(|c| c.root_id).unwrap_or(chat_id))
+        .await
+        .unwrap_or_default()
+    {
+        if let Some(message_id) = file.message_id {
+            files.entry(message_id).or_default().push(file);
+        }
+    }
     let messages: Vec<serde_json::Value> = messages
         .into_iter()
         .map(|m| {
             let mut v = serde_json::to_value(&m).unwrap_or_default();
             if let Some(list) = artifacts.remove(&m.id) {
                 v["artifacts"] = serde_json::to_value(list).unwrap_or_default();
+            }
+            if let Some(list) = files.remove(&m.id) {
+                v["files"] = serde_json::to_value(list).unwrap_or_default();
             }
             v
         })

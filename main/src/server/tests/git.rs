@@ -69,7 +69,7 @@ async fn on_station(state: &AppState, core: &str, user: i64, script: &str) -> (b
     let root = tempfile::tempdir().unwrap();
     let token = state
         .chat_store
-        .issue_station_token(user, std::time::Duration::from_secs(60))
+        .issue_station_token(user, None, std::time::Duration::from_secs(60))
         .await
         .unwrap();
     let access = CoreAccess {
@@ -183,7 +183,7 @@ async fn revoked_command_access_no_longer_opens_core_git() {
     let (core, server) = serve(&state).await;
     let token = state
         .chat_store
-        .issue_station_token(alice, std::time::Duration::from_secs(60))
+        .issue_station_token(alice, None, std::time::Duration::from_secs(60))
         .await
         .unwrap();
     state.chat_store.revoke_station_token(&token).await.unwrap();

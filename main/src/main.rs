@@ -1,6 +1,7 @@
 mod access;
 mod agent;
 mod auth;
+mod blobs;
 mod centrifuge;
 mod chat;
 mod cluster;
@@ -211,6 +212,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Создаём состояние приложения
+    // Хранилище файлов: S3 из env или папка рядом с БД. Недоступно —
+    // ядро работает, файлы отвечают ошибкой (причина — в лог).
+    let files = blobs::Blobs::from_env(&db_path);
+    if let Err(e) = files.ensure_ready().await {
+        tracing::error!("хранилище файлов не готово: {e}");
+    }
     let state = server::AppState {
         config,
         trace_store,
@@ -220,6 +227,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sso_verifier,
         front_url,
         git: git_host::GitHost::from_env(&db_path),
+        files,
     };
 
     // Создаём роутер

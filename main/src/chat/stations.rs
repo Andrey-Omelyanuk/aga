@@ -331,11 +331,13 @@ impl ChatStore {
         Err(StationError::NotYours)
     }
 
-    /// Выдать доступ к ресурсам ядра команде агента пользователя `user_id`:
+    /// Выдать доступ к ресурсам ядра команде агента пользователя `user_id`,
+    /// работающего в чате `chat_id` (по нему — проект и чат файлов):
     /// случайный токен, действительный до отзыва и не дольше `ttl`.
     pub async fn issue_station_token(
         &self,
         user_id: i64,
+        chat_id: Option<i64>,
         ttl: std::time::Duration,
     ) -> Result<String, sqlx::Error> {
         let token = format!(
@@ -344,12 +346,15 @@ impl ChatStore {
             uuid::Uuid::new_v4().simple()
         );
         let expires = Utc::now() + chrono::Duration::seconds(ttl.as_secs() as i64);
-        sqlx::query("INSERT INTO station_tokens (token, user_id, expires_at) VALUES (?, ?, ?)")
-            .bind(&token)
-            .bind(user_id)
-            .bind(expires)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "INSERT INTO station_tokens (token, user_id, chat_id, expires_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&token)
+        .bind(user_id)
+        .bind(chat_id)
+        .bind(expires)
+        .execute(&self.pool)
+        .await?;
         Ok(token)
     }
 
@@ -364,13 +369,22 @@ impl ChatStore {
 
     /// Чей доступ: пользователь действующего токена, иначе None.
     pub async fn station_token_user(&self, token: &str) -> Result<Option<i64>, sqlx::Error> {
-        let row =
-            sqlx::query("SELECT user_id FROM station_tokens WHERE token = ? AND expires_at > ?")
-                .bind(token)
-                .bind(Utc::now())
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.map(|r| r.get("user_id")))
+        Ok(self.station_token(token).await?.map(|(user, _)| user))
+    }
+
+    /// Доступ команды: пользователь и чат, где работает агент.
+    pub async fn station_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<(i64, Option<i64>)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT user_id, chat_id FROM station_tokens WHERE token = ? AND expires_at > ?",
+        )
+        .bind(token)
+        .bind(Utc::now())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| (r.get("user_id"), r.get("chat_id"))))
     }
 
     /// Отозвать все доступы (старт рантайма: команды прошлого процесса не
