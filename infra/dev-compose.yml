@@ -32,6 +32,8 @@ services:
     # Воркстейшны управляются через docker.sock хоста; образ ядра запускается
     # пользователем aga (uid 1000) — для dev переходим на root.
     user: "0:0"
+    depends_on:
+      - s3
     ports:
       - "127.0.0.1:${PORT:-8080}:8080"
     volumes:
@@ -53,6 +55,12 @@ services:
       - AGA_K8S_IMAGE=aga-workstation:dev
       - AGA_MAX_THREAD_DEPTH=${AGA_MAX_THREAD_DEPTH:-10}
       - AGA_MAX_THREAD_MESSAGES=${AGA_MAX_THREAD_MESSAGES:-100}
+      # Хранилище файлов ядра (S3-совместимое, сервис s3 ниже). Ключи есть
+      # только у ядра: станции ходят к файлам через него.
+      - AGA_S3_URL=http://s3:9000
+      - AGA_S3_BUCKET=aga
+      - AGA_S3_ACCESS_KEY=${AGA_S3_ACCESS_KEY:?run make init (stand secrets in .env)}
+      - AGA_S3_SECRET_KEY=${AGA_S3_SECRET_KEY:?run make init (stand secrets in .env)}
       # Канонический адрес SPA dev-стенда — через прокси (dev.localhost),
       # туда же возвращается токен после SSO (auth_callback) и уводит выход
       # (post_logout_redirect_uri). Задаём явно, а не из .env: там
@@ -188,6 +196,19 @@ services:
   # (/connection-jwt/, право на канал в токене), ядро публикует по HTTP API с
   # api_key. Секреты — из .env (make init), те же попадают в центрифуго-блок
   # dev-roles.yaml (make dev-roles).
+  # Хранилище файлов ядра — S3-совместимый RustFS (образы MinIO больше не
+  # раздаются). Порт наружу не публикуется: ходит туда только ядро.
+  s3:
+    image: rustfs/rustfs:latest
+    container_name: aga-s3
+    environment:
+      - RUSTFS_ACCESS_KEY=${AGA_S3_ACCESS_KEY:?run make init (stand secrets in .env)}
+      - RUSTFS_SECRET_KEY=${AGA_S3_SECRET_KEY:?run make init (stand secrets in .env)}
+    volumes:
+      - s3-data:/data
+    mem_limit: 512m
+    restart: "no"
+
   centrifugo:
     image: centrifugo/centrifugo:v6
     container_name: aga-centrifugo
@@ -256,6 +277,7 @@ services:
 
 volumes:
   aga-data:
+  s3-data:
   ws-1-data:
   ws-2-data:
   ollama-data:

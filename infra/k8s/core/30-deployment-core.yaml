@@ -52,6 +52,21 @@ spec:
             # git-репозитории проектов — рядом с БД, на том же PVC.
             - name: AGA_GIT_ROOT
               value: /var/lib/aga/git
+            # Хранилище файлов ядра — S3 (56-s3.yaml); ключи только у ядра.
+            - name: AGA_S3_URL
+              value: http://s3:9000
+            - name: AGA_S3_BUCKET
+              value: aga
+            - name: AGA_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aga-stand
+                  key: s3-access-key
+            - name: AGA_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aga-stand
+                  key: s3-secret-key
             - name: AGA_K8S_NAMESPACE
               value: aga
             # Образ воркстейшн-подов (шаблон рендерит ядро); тег — как у ядра.

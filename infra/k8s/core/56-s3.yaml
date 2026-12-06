@@ -1,0 +1,72 @@
+# Хранилище файлов ядра (проектов, чатов, личных) — S3-совместимый RustFS
+# (образы MinIO больше не раздаются). Ходит туда только ядро: станции
+# получают файлы через ядро, NetworkPolicy станций приватные сети закрывает.
+# Ключи — из Secret aga-stand (deploy.sh берёт их из .env, генерирует make init).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aga-s3-data
+  namespace: aga
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3
+  namespace: aga
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: s3
+  template:
+    metadata:
+      labels:
+        app: s3
+    spec:
+      containers:
+        - name: s3
+          image: rustfs/rustfs:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aga-stand
+                  key: s3-access-key
+            - name: RUSTFS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aga-stand
+                  key: s3-secret-key
+          ports:
+            - containerPort: 9000
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: aga-s3-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3
+  namespace: aga
+spec:
+  selector:
+    app: s3
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: 9000

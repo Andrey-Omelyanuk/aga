@@ -1,6 +1,11 @@
 FROM docker:27-dind
 
-RUN apk add --no-cache git ca-certificates
+RUN apk add --no-cache git ca-certificates curl
+
+# CLI `aga`: файлы ядра (проекта, чата, личные) со станции через ядро — с
+# доступом, который рантайм выдаёт команде агента (AGA_URL, AGA_TOKEN).
+COPY aga /usr/local/bin/aga
+RUN chmod +x /usr/local/bin/aga
 
 # Пользователь воркстейшна (uid 1000) с домашним каталогом: от него идут
 # служебные команды ядра (просмотр файлов и изменений) в dev-режиме. Без

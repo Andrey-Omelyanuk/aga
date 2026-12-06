@@ -1,0 +1,86 @@
+#!/bin/sh
+# aga — файлы ядра со станции: проекта (чата, где работает агент), чата и
+# личные файлы пользователя агента. Доступ (AGA_URL, AGA_TOKEN) команда агента
+# получает от рантайма на своё время; ключей хранилища у станции нет — файлы
+# идут через ядро. Пути — обычные, без секретной части адресов.
+set -eu
+
+usage() {
+  cat >&2 <<'EOF'
+aga files ls  [область[:путь]]       список папки (область: project, chat, me)
+aga files get <область>:<путь> [куда] скачать файл (куда «-» — в stdout)
+aga files put <файл> <область>:<путь> загрузить файл (то же имя — перезапись)
+aga chat attach <файл> [имя]         сообщение в чат с прикреплённым файлом
+EOF
+  exit 2
+}
+
+if [ -z "${AGA_URL:-}" ] || [ -z "${AGA_TOKEN:-}" ]; then
+  echo "aga: нет доступа к ядру (AGA_URL, AGA_TOKEN) — команда должна идти от агента на станции" >&2
+  exit 1
+fi
+
+# Процентное кодирование значения для query (все байты).
+enc() {
+  printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/\(..\)/%\1/g'
+}
+
+# «область:путь» → $area и $path.
+split() {
+  area=${1%%:*}
+  path=
+  case $1 in *:*) path=${1#*:} ;; esac
+  [ -n "$area" ] || area=project
+}
+
+# Запрос к ядру: метод, путь API, [файл тела], [куда ответ]. Ошибка — текст
+# ядра в stderr и код 1.
+call() {
+  out=$(mktemp)
+  if [ -n "${3:-}" ]; then
+    code=$(curl -sS -o "$out" -w '%{http_code}' -X "$1" \
+      -H "Authorization: Bearer $AGA_TOKEN" --data-binary "@$3" "$AGA_URL$2") || { rm -f "$out"; exit 1; }
+  else
+    code=$(curl -sS -o "$out" -w '%{http_code}' -X "$1" \
+      -H "Authorization: Bearer $AGA_TOKEN" "$AGA_URL$2") || { rm -f "$out"; exit 1; }
+  fi
+  if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
+    if [ -n "${4:-}" ] && [ "$4" != "-" ]; then
+      mv "$out" "$4"
+    else
+      cat "$out"
+      rm -f "$out"
+    fi
+  else
+    echo "aga: $(cat "$out")" >&2
+    rm -f "$out"
+    exit 1
+  fi
+}
+
+[ $# -ge 2 ] || usage
+case "$1 $2" in
+  "files ls")
+    split "${3:-project:}"
+    call GET "/station/files/$area?path=$(enc "$path")"
+    ;;
+  "files get")
+    [ $# -ge 3 ] || usage
+    split "$3"
+    dest=${4:-$(basename "$path")}
+    call GET "/station/files/$area?path=$(enc "$path")" "" "$dest"
+    ;;
+  "files put")
+    [ $# -eq 4 ] || usage
+    [ -f "$3" ] || { echo "aga: нет файла $3" >&2; exit 1; }
+    split "$4"
+    call PUT "/station/files/$area?path=$(enc "$path")" "$3"
+    ;;
+  "chat attach")
+    [ $# -ge 3 ] || usage
+    [ -f "$3" ] || { echo "aga: нет файла $3" >&2; exit 1; }
+    name=${4:-$(basename "$3")}
+    call POST "/station/attach?name=$(enc "$name")" "$3"
+    ;;
+  *) usage ;;
+esac

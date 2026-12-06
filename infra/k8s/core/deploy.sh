@@ -84,6 +84,8 @@ centrifugo-api-key=${AGA_CENTRIFUGO_API_KEY}
 centrifugo-secret=${AGA_CENTRIFUGO_SECRET}
 kc-client-secret=${AGA_KC_CLIENT_SECRET}
 kc-admin-password=${AGA_KC_ADMIN_PASSWORD}
+s3-access-key=${AGA_S3_ACCESS_KEY}
+s3-secret-key=${AGA_S3_SECRET_KEY}
 EOF
 $KUBECTL create secret generic aga-stand -n "$NS" \
   --from-env-file="$WORK/stand.env" \
