@@ -25,8 +25,8 @@ export const storyTeams: Team[] = [
       { user_id: 5, name: 'reviewer', kind: 'bot' },
     ],
     projects: [
-      { id: 1, git_url: 'https://example.com/backend.git' },
-      { id: 2, git_url: 'https://example.com/mobile.git' },
+      { id: 1, name: 'backend' },
+      { id: 2, name: 'mobile' },
     ],
   }),
   asTeam({
@@ -37,7 +37,7 @@ export const storyTeams: Team[] = [
       { user_id: 2, name: 'alice', kind: 'human' },
       { user_id: 4, name: 'coder', kind: 'bot' },
     ],
-    projects: [{ id: 3, git_url: 'git@github.com:Andrey-Omelyanuk/mobx-model-ui.git' }],
+    projects: [{ id: 3, name: 'mobx-model-ui' }],
   }),
 ];
 

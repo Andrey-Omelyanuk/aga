@@ -29,6 +29,7 @@ const ProjectsPage = observer(() => {
         onChanged={reload}
         canDelete={me.is_admin}
         canChangeTeam={canChangeTeam}
+        canManageGit={me.is_admin}
       />
     </Page>
   );

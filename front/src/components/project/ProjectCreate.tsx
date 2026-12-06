@@ -23,7 +23,7 @@ const CreateForm = observer(({ onCreated, teams }: ProjectCreateProps) => {
       new SaveObjectForm<Project>(
         obj,
         {
-          git_url: new Variable(STRING({ required: true }), { value: '' }),
+          name: new Variable(STRING({ required: true }), { value: '' }),
           // Проект создаётся сразу с командой: её члены в нём работают.
           team_id: new Variable(NUMBER({ required: true }), {
             value: teams.length === 1 ? teams[0].id : undefined,
@@ -44,8 +44,8 @@ const CreateForm = observer(({ onCreated, teams }: ProjectCreateProps) => {
   return (
     <div className="mb-4 flex items-center gap-2">
       <StringInput
-        input={form.inputs.git_url}
-        placeholder={t('projects.gitUrlPlaceholder')}
+        input={form.inputs.name}
+        placeholder={t('projects.namePlaceholder')}
         onPressEnter={submit}
       />
       <Select

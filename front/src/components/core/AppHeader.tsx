@@ -28,13 +28,12 @@ export const AppHeader = observer(() => {
     { tab: 'sessions', label: t('navigation.sessions'), to: '/sessions' },
     { tab: 'files', label: t('navigation.files'), to: '/files' },
     { tab: 'chat', label: t('navigation.chat'), to: '/chat' },
-    { tab: 'config', label: t('navigation.config'), to: '/config/env' },
+    { tab: 'config', label: t('navigation.config'), to: '/config/projects' },
   ];
 
   // Второе топ-меню: появляется, когда открыт Config.
   const CONFIG_MENU: Array<{ tab: string; label: string; to: string }> = [
     { tab: 'projects', label: t('navigation.projects'), to: '/config/projects' },
-    { tab: 'env', label: t('navigation.env'), to: '/config/env' },
     { tab: 'users', label: t('navigation.users'), to: '/config/users' },
     { tab: 'skills', label: t('navigation.skills'), to: '/config/skills' },
     { tab: 'shortcuts', label: t('navigation.shortcuts'), to: '/config/shortcuts' },
@@ -72,7 +71,7 @@ export const AppHeader = observer(() => {
           <SelectInput
             input={activeProject}
             optionKey={(p) => String(p.id)}
-            optionLabel={(p) => p.git_url}
+            optionLabel={(p) => p.name}
             emptyLabel={t('navigation.allProjects')}
             className="h-8 w-full min-w-0 lg:w-60 xl:w-72"
           />

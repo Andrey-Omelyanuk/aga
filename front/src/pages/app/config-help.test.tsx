@@ -44,7 +44,7 @@ describe('ConfigHelpPage', () => {
     await act(async () => {
       root.render(
         <AppContext.Provider value={{ activeProject: stubProjectInput() }}>
-          <MemoryRouter initialEntries={['/config/env']}>
+          <MemoryRouter initialEntries={['/config/projects']}>
             <AppHeader />
           </MemoryRouter>
         </AppContext.Provider>,
@@ -65,7 +65,7 @@ describe('ConfigHelpPage', () => {
     await act(async () => {
       root.render(
         <AppContext.Provider value={{ activeProject: stubProjectInput() }}>
-          <MemoryRouter initialEntries={['/config/env']}>
+          <MemoryRouter initialEntries={['/config/projects']}>
             <AppHeader />
           </MemoryRouter>
         </AppContext.Provider>,
@@ -86,7 +86,7 @@ describe('ConfigHelpPage', () => {
     await act(async () => {
       root.render(
         <AppContext.Provider value={{ activeProject: stubProjectInput() }}>
-          <MemoryRouter initialEntries={['/config/env']}>
+          <MemoryRouter initialEntries={['/config/projects']}>
             <AppHeader />
           </MemoryRouter>
         </AppContext.Provider>,
@@ -109,10 +109,10 @@ describe('ConfigHelpPage', () => {
     act(() => root.unmount());
   });
 
-  it('describes the whole config: Env, Users, Skills, Teams, Agents, LLM', async () => {
+  it('describes the whole config: Projects, Users, Skills, Teams, Agents, LLM', async () => {
     const { container, root } = await renderHelp();
     const text = container.textContent ?? '';
-    for (const name of ['Env', 'Users', 'Skills', 'Teams', 'Agents', 'LLM']) {
+    for (const name of ['Projects', 'Users', 'Skills', 'Teams', 'Agents', 'LLM']) {
       expect(text).toContain(name);
     }
     expect(text).toContain('Из чего состоит конфиг');
@@ -142,7 +142,7 @@ describe('ConfigHelpPage', () => {
     expect(text).toContain('ollama-local');
     expect(text).toContain('дефолтная');
     // Проекты команды.
-    expect(text).toContain('backend.git');
+    expect(text).toContain('backend');
     act(() => root.unmount());
   });
 
@@ -161,9 +161,9 @@ describe('ConfigHelpPage', () => {
     // Агент получает скиллы по имени, выбирает подключение к LLM.
     expect(text).toContain('выдаётся по имени из каталога');
     expect(text).toContain('выбор подключения; без выбора — дефолтная');
-    // Env — отдельный раздел.
-    expect(text).toContain('SSH-ключ');
-    expect(text).toContain('отдельный раздел');
+    // git проекта — в ядре (заводит админ), SSH-ключа aga нет.
+    expect(text).toContain('git в ядре (заводит админ)');
+    expect(text).not.toContain('SSH-ключ');
 
     act(() => root.unmount());
   });

@@ -25,7 +25,7 @@ const SessionsPage = observer(() => {
 
   const projectName = (id: number): string => {
     const p = activeProject.options.items.find((x) => x.id === id);
-    return p ? p.git_url : `${t('sessions.projectNumber')}${id}`;
+    return p ? p.name : `${t('sessions.projectNumber')}${id}`;
   };
 
   const open = async () => {

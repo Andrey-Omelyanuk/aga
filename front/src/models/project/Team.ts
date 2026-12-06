@@ -11,7 +11,7 @@ export interface TeamMember {
 
 export interface TeamProject {
   id: number;
-  git_url: string;
+  name: string;
 }
 
 /** Запись истории состава команды: кто (`actor`), когда и кого (`user`)

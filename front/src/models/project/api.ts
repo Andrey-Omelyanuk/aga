@@ -74,7 +74,23 @@ export const agentApi = {
 export const projectApi = {
   /** Сменить команду проекта: только глобальный админ. */
   setTeam: (id: number, teamId: number) => http.post(`/projects/${id}/team`, { team_id: teamId }),
+  /** Завести проекту git-репозиторий в ядре: только админ. */
+  createGit: (id: number) => http.post(`/projects/${id}/git`, {}),
+  /** Адрес внешнего репозитория и ключ: только админ. Ключ `undefined` —
+   *  оставить прежний, `''` — удалить. */
+  setExternal: (id: number, url: string, key?: string) =>
+    http.patch(`/projects/${id}/external`, key === undefined ? { url } : { url, key }),
+  /** Отправить ветку во внешний репозиторий: только админ. */
+  push: (id: number, branch: string) => http.post(`/projects/${id}/external/push`, { branch }),
+  /** Подтянуть ветку из внешнего репозитория (только перемоткой вперёд). */
+  pull: (id: number, branch: string) => http.post(`/projects/${id}/external/pull`, { branch }),
 };
+
+/** Причина отказа ядра текстом (операции с внешним репозиторием). */
+export function errorText(e: unknown): string {
+  const data = (e as { response?: { data?: unknown } })?.response?.data;
+  return typeof data === 'string' ? data.trim() : '';
+}
 
 export const userApi = {
   /** Завести бота (только админ): пользователь без входа, имя уникально. */

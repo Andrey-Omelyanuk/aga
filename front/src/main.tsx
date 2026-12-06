@@ -10,7 +10,6 @@ const ProjectsPage = lazy(() => import('./pages/app/projects'));
 const TeamsPage = lazy(() => import('./pages/app/teams'));
 const AgentsPage = lazy(() => import('./pages/app/agents'));
 const ConfigCapabilitiesPage = lazy(() => import('./pages/app/configCapabilities'));
-const ConfigEnvPage = lazy(() => import('./pages/app/configEnv'));
 const ConfigUsersPage = lazy(() => import('./pages/app/configUsers'));
 const ConfigLlmPage = lazy(() => import('./pages/app/configLlm'));
 const ConfigMcpPage = lazy(() => import('./pages/app/configMcp'));
@@ -36,7 +35,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
         >
           <Route index element={<Navigate to="/config/projects" replace />} />
           <Route path="config/projects" element={<ProjectsPage />} />
-          <Route path="config/env" element={<ConfigEnvPage />} />
+          <Route path="config/env" element={<Navigate to="/config/projects" replace />} />
           <Route path="config/users" element={<ConfigUsersPage />} />
           <Route path="config/skills" element={<ConfigCapabilitiesPage />} />
           <Route path="config/shortcuts" element={<ConfigCapabilitiesPage />} />

@@ -73,7 +73,7 @@ export const TeamList = observer((props: TeamListProps) => {
             </div>
             {team.projects.length > 0 ? (
               <CardMeta>
-                {t('teams.projects')}: {team.projects.map((p) => p.git_url).join(', ')}
+                {t('teams.projects')}: {team.projects.map((p) => p.name).join(', ')}
               </CardMeta>
             ) : (
               <CardMeta>{t('teams.noProjects')}</CardMeta>

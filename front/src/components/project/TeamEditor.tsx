@@ -112,7 +112,7 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
         ) : (
           <ul className="mt-1 space-y-0.5 text-sm">
             {team.projects.map((p) => (
-              <li key={p.id}>{p.git_url}</li>
+              <li key={p.id}>{p.name}</li>
             ))}
           </ul>
         )}

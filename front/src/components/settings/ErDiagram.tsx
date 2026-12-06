@@ -22,9 +22,6 @@ interface ErLabels {
   mcp: string;
   mcpAttrs: string[];
   mcpBy: string;
-  env: string;
-  envNote: string;
-  standalone: string;
 }
 
 const LABELS: Record<HelpLang, ErLabels> = {
@@ -37,7 +34,7 @@ const LABELS: Record<HelpLang, ErLabels> = {
     userAttrs: ['человек из SSO (Keycloak) или бот aga', 'активен / деактивирован'],
     runs: 'ведёт проекты',
     project: 'Project',
-    projectAttrs: ['git-URL', 'одна команда'],
+    projectAttrs: ['имя', 'одна команда', 'git в ядре (заводит админ)', 'внешний репозиторий'],
     boundTo: 'привязан к пользователю, отвечает за него',
     agent: 'Agent',
     agentAttrs: ['правила', 'инструменты', 'включён / выключен'],
@@ -50,9 +47,6 @@ const LABELS: Record<HelpLang, ErLabels> = {
     mcp: 'MCP',
     mcpAttrs: ['название', 'http (url) или stdio (команда)'],
     mcpBy: 'инструменты серверов по имени',
-    env: 'Env',
-    envNote: 'SSH-ключ aga: git-доступ воркстейшнов',
-    standalone: 'отдельный раздел',
   },
   en: {
     title: 'ERP: config entity relationships',
@@ -63,7 +57,7 @@ const LABELS: Record<HelpLang, ErLabels> = {
     userAttrs: ['a person from SSO (Keycloak) or an aga bot', 'active / deactivated'],
     runs: 'runs projects',
     project: 'Project',
-    projectAttrs: ['git URL', 'one team'],
+    projectAttrs: ['name', 'one team', 'git in core (created by the admin)', 'external repository'],
     boundTo: 'bound to a user, answers for them',
     agent: 'Agent',
     agentAttrs: ['rules', 'tools', 'on / off'],
@@ -76,9 +70,6 @@ const LABELS: Record<HelpLang, ErLabels> = {
     mcp: 'MCP',
     mcpAttrs: ['name', 'http (url) or stdio (command)'],
     mcpBy: 'server tools by name',
-    env: 'Env',
-    envNote: 'aga SSH key: workstation git access',
-    standalone: 'separate section',
   },
 };
 
@@ -157,12 +148,6 @@ export const ErDiagram = ({ lang }: { lang: HelpLang }) => {
               label={t.mcpBy}
               box={<EntityBox name={t.mcp} attrs={t.mcpAttrs} />}
             />
-          </div>
-        </div>
-        <div className="mt-5 w-full border-t border-dashed border-border pt-3">
-          <div className="mb-2 text-center text-[10px] text-muted-foreground">{t.standalone}</div>
-          <div className="flex justify-center gap-6">
-            <EntityBox name={t.env} attrs={[t.envNote]} />
           </div>
         </div>
       </div>

@@ -21,8 +21,8 @@ function team(): Team {
     { user_id: 4, name: 'coder', kind: 'bot' },
   ];
   t.projects = [
-    { id: 1, git_url: 'https://example.com/backend.git' },
-    { id: 2, git_url: 'https://example.com/mobile.git' },
+    { id: 1, name: 'backend' },
+    { id: 2, name: 'mobile' },
   ];
   return t;
 }
@@ -78,8 +78,8 @@ describe('teams page', () => {
     expect(text).toContain('core');
     expect(text).toContain('@alice');
     expect(text).toContain('@coder');
-    expect(text).toContain('https://example.com/backend.git');
-    expect(text).toContain('https://example.com/mobile.git');
+    expect(text).toContain('backend');
+    expect(text).toContain('mobile');
     act(() => root.unmount());
   });
 

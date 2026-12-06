@@ -80,7 +80,7 @@ const BOTS: MemberNode[] = [
     agent: { skills: ['review'], tools: ['git', 'grep'], llm: 'default' },
   },
 ];
-const PROJECTS = ['backend.git', 'mobile.git'];
+const PROJECTS = ['backend', 'mobile'];
 
 function MemberBox({ node, labels }: { node: MemberNode; labels: DiagramLabels }) {
   return (

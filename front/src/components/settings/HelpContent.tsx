@@ -30,8 +30,8 @@ const CONTENT: Record<
     configIntro: 'Раздел Config веб-клиента состоит из таких частей:',
     sections: [
       {
-        name: 'Env',
-        text: 'публичный SSH-ключ aga: доступ воркстейшнов к git-репозиториям проекта; ключ задаёт админ в окружении ядра',
+        name: 'Projects',
+        text: 'проекты: имя и команда; git-репозиторий проекта хранит ядро — заводит его админ, станции клонируют и пушат туда; внешний репозиторий (адрес и ключ, отправка и подтягивание) ведёт админ, ключ не показывается',
       },
       {
         name: 'Users',
@@ -72,8 +72,8 @@ const CONTENT: Record<
     configIntro: 'The Config section of the web client has these parts:',
     sections: [
       {
-        name: 'Env',
-        text: 'the public aga SSH key: workstation access to project git repositories; set by the admin in the core environment',
+        name: 'Projects',
+        text: 'projects: name and team; the core keeps the project git repository — the admin creates it, stations clone and push there; the external repository (address and key, sending and pulling) is run by the admin, the key is never shown',
       },
       {
         name: 'Users',
