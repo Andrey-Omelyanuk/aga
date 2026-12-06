@@ -1,154 +1,76 @@
+use crate::chat::StationAccess;
 use crate::shell::quote as shell_quote;
 
 // === Станция: держатель и гости ===
 //
-// Держатель — хозяин станции: его команды идут от root без песочницы, он
-// ставит системные пакеты и пишет куда угодно. Гость пишет только в папку,
-// которую ему выдал держатель: команда гостя идёт в отдельном mount namespace
-// станции — `/work` и `/home` смонтированы только на чтение, папка гостя — на
-// запись, `/tmp` — своя пустая tmpfs (пишется, но станцию не меняет). Запись
-// вне папки сразу падает с «Read-only file system»; читать гость может всё.
-// Сама команда гостя — от пользователя станции `aga` (uid 1000): у root
-// внутри namespace осталась бы возможность перемонтировать всё на запись.
-// Не встала граница — команда не выполняется (`set -e`). Docker станции
-// (DinD) — общий и границей не закрыт.
+// На станции работают только агенты; люди лишь смотрят её файлы и изменения.
+// Держатель и гости на станции равны: оба хозяева — команды от root без
+// песочницы, ставят системное и пишут куда угодно. Различаются они только
+// правом вести доступ (пускать и убирать гостей, отпускать и передавать
+// станцию — `chat/stations.rs`). Кто работает на одной станции, доверяет
+// остальным на ней: границы между держателем и гостями нет.
 
-/// Рабочая область станции: проекты и папки гостей живут внутри неё.
+/// Рабочая область станции: cwd команд участников станции.
 pub const STATION_ROOT: &str = "/work";
 
-/// Пользователь станции, от которого выполняются команды гостя.
-pub const WORKSTATION_USER: &str = "aga";
-
-/// Папка гостя — абсолютный путь внутри рабочей области станции. Принимает
-/// `/work/x/y` или относительный `x/y` (от `/work`); сама `/work` и пути вне
-/// неё не годятся — граница гостя держится на `/work` только на чтение.
-pub fn guest_folder(input: &str) -> Result<String, String> {
-    let trimmed = input.trim().trim_end_matches('/');
-    let rel = match trimmed.strip_prefix(STATION_ROOT) {
-        Some(rest) if rest.starts_with('/') => &rest[1..],
-        Some("") => {
-            return Err(format!(
-                "нужна папка внутри {STATION_ROOT}, а не вся рабочая область"
-            ))
-        }
-        _ if trimmed.starts_with('/') => {
-            return Err(format!("папка `{trimmed}` вне {STATION_ROOT}"));
-        }
-        _ => trimmed,
-    };
-    validate_rel_path(rel).map_err(|e| format!("папка `{trimmed}`: {e}"))?;
-    Ok(format!("{STATION_ROOT}/{rel}"))
-}
-
-/// Относительный путь без пустых сегментов, `.`, `..`, `\\` и управляющих
-/// символов — иначе bind-mount песочницы ушёл бы за пределы папки.
-fn validate_rel_path(rel: &str) -> Result<(), String> {
-    if rel.is_empty() {
-        return Err("путь пустой".into());
-    }
-    if rel.chars().any(|c| c == '\\' || c.is_control()) {
-        return Err("недопустимые символы".into());
-    }
-    if rel
-        .split('/')
-        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err("пустой сегмент, `.` или `..` в пути".into());
-    }
-    Ok(())
-}
-
-/// Папки пересекаются: совпадают или одна вложена в другую. Двум гостям
-/// пересекающиеся папки не выдаются — иначе они писали бы в одни файлы.
-pub fn folders_overlap(a: &str, b: &str) -> bool {
-    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
-}
-
-/// git на станции работает с репозиторием любого владельца: держатель (root)
-/// и пользователь станции (uid 1000: гости, просмотр изменений ядром)
+/// git на станции работает с репозиторием любого владельца: участники
+/// станции (root) и служебные команды ядра (uid 1000: просмотр изменений)
 /// создают репозитории друг для друга — иначе git отказался бы с ними
 /// работать («dubious ownership»).
 pub const GIT_ANY_OWNER: &str =
     "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'";
 
-/// Команда держателя: от root, без песочницы, cwd — рабочая область станции.
+/// Команда хозяина станции: от root, без песочницы, cwd — рабочая область.
 pub fn holder_command(root: &str, command: &str) -> String {
     format!("cd {} && {GIT_ANY_OWNER} && {command}", shell_quote(root))
 }
 
-/// Выдать гостю папку: создать её и отдать пользователю станции со всем
-/// содержимым (держатель мог создать её от root). Выполняется от root.
-pub fn grant_folder_command(folder: &str) -> String {
-    let f = shell_quote(folder);
-    format!("mkdir -p -- {f} && chown -R {WORKSTATION_USER}:{WORKSTATION_USER} -- {f}")
-}
-
-/// Команда гостя в песочнице: `root` (рабочая область) и `/home` — только
-/// чтение, папка гостя — запись, `/tmp` — своя tmpfs; cwd — папка гостя.
-/// Запускается от root (`docker exec -u 0` / `kubectl exec`), сама команда —
-/// от пользователя станции.
-pub fn guest_sandbox_command(root: &str, folder: &str, command: &str) -> String {
-    let bind = |p: &str, mode: &str| {
-        let q = shell_quote(p);
-        format!("mount --bind {q} {q}; mount -o remount,{mode},bind {q} {q}")
-    };
-    let f = shell_quote(folder);
-    let r = shell_quote(root);
-    let steps = [
-        "set -e".to_string(),
-        // Точка монтирования должна существовать и принадлежать гостю.
-        format!("mkdir -p -- {f}"),
-        format!("chown {WORKSTATION_USER}:{WORKSTATION_USER} -- {f}"),
-        // Рабочая область — рекурсивно (в dev /work/project — отдельный
-        // volume: простой bind его бы не взял, и папки гостя внутри не было
-        // бы) и только на чтение — каждая точка монтирования под ней. Список
-        // собирается присваиванием: сбой awk остановит `set -e`, пустой список
-        // — проверка; иначе область осталась бы на запись.
-        format!("mount --rbind {r} {r}"),
-        format!(
-            "mounts=$(awk -v r={r} '$5 == r || index($5, r \"/\") == 1 {{ print $5 }}' /proc/self/mountinfo)"
-        ),
-        "[ -n \"$mounts\" ]".to_string(),
-        "for m in $mounts; do mount -o remount,ro,bind \"$m\" \"$m\"; done".to_string(),
-        bind(folder, "rw"),
-        bind("/home", "ro"),
-        "mount -t tmpfs -o mode=1777 aga-tmp /tmp".to_string(),
-        format!("exec su -s /bin/sh {WORKSTATION_USER} -c \"$1\""),
-    ];
-    format!(
-        "unshare -m sh -c {} aga-sandbox {}",
-        shell_quote(&steps.join("\n")),
-        shell_quote(&format!("cd {f} && {GIT_ANY_OWNER} && {command}"))
-    )
+/// Команда участника станции: держатель и гость идут одинаково — хозяевами
+/// (см. шапку модуля).
+pub fn station_command(access: &StationAccess, root: &str, command: &str) -> String {
+    match access {
+        StationAccess::Holder | StationAccess::Guest => holder_command(root, command),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn guest_command_runs_as_root_without_sandbox_like_holder() {
+        assert_eq!(
+            station_command(&StationAccess::Guest, STATION_ROOT, "touch x"),
+            holder_command(STATION_ROOT, "touch x")
+        );
+        assert!(!station_command(&StationAccess::Guest, STATION_ROOT, "x").contains("unshare"));
+    }
+
     // === Живые проверки на образе станции: нужны docker и образ
     // `aga-workstation:dev` (`cargo test -- --ignored station_live`). ===
 
-    /// Станция с проектом: README в корне, папка гостя docs/, всё — от
-    /// пользователя станции (как после клона агентом).
+    /// Станция с проектом: README в корне и docs/, всё — от пользователя
+    /// станции (как после клона агентом).
     const STATION_SETUP: &str = "set -e; mkdir -p /work/project/docs && cd /work/project \
          && git init -q && echo orig > README.md && chown -R 1000:1000 /work /home/aga";
 
     /// Скрипт в контейнере образа станции (privileged — как под станции).
     fn run_in_station(script: &str) -> String {
-        run_in_station_with(&[], script)
-    }
-
-    /// То же с дополнительными аргументами `docker run` (тома и т. п.).
-    fn run_in_station_with(extra: &[&str], script: &str) -> String {
         let image =
             std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
         let setup = format!("{STATION_SETUP}\nset +e\n{script}");
-        let mut args = vec!["run", "--rm", "--privileged"];
-        args.extend_from_slice(extra);
-        args.extend_from_slice(&["--entrypoint", "sh", &image, "-c", &setup]);
+        let args = [
+            "run",
+            "--rm",
+            "--privileged",
+            "--entrypoint",
+            "sh",
+            &image,
+            "-c",
+            &setup,
+        ];
         let out = std::process::Command::new("docker")
-            .args(&args)
+            .args(args)
             .output()
             .expect("docker недоступен");
         let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -195,14 +117,47 @@ mod tests {
         );
     }
 
+    /// Команда гостя — как её строит агент на станции, где он гость.
+    fn guest(command: &str) -> String {
+        as_root(&station_command(
+            &StationAccess::Guest,
+            STATION_ROOT,
+            command,
+        ))
+    }
+
+    #[test]
+    #[ignore]
+    fn station_live_guest_installs_system_packages_on_station() {
+        let out = run_in_station(&guest(
+            "apk add --no-cache -q jq >/dev/null && jq --version && id -u",
+        ));
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].starts_with("jq-"), "{out}");
+        assert_eq!(lines[1], "0", "{out}");
+    }
+
+    #[test]
+    #[ignore]
+    fn station_live_guest_writes_anywhere_on_station() {
+        let out = run_in_station(&guest(
+            "echo etc > /etc/aga-guest && echo home > /home/aga/g.txt \
+             && echo mine > project/README.md && echo work > /work/g.txt \
+             && cat /etc/aga-guest /home/aga/g.txt project/README.md /work/g.txt",
+        ));
+        assert_eq!(
+            out.lines().collect::<Vec<_>>(),
+            vec!["etc", "home", "mine", "work"],
+            "{out}"
+        );
+    }
+
     #[test]
     #[ignore]
     fn station_live_guest_reads_any_file_of_station() {
-        let out = run_in_station(&as_root(&guest_sandbox_command(
-            STATION_ROOT,
-            "/work/project/docs",
+        let out = run_in_station(&guest(
             "cat /work/project/README.md && ls /home/aga >/dev/null && head -c 0 /etc/hostname && echo read-ok",
-        )));
+        ));
         assert_eq!(
             out.lines().collect::<Vec<_>>(),
             vec!["orig", "read-ok"],
@@ -228,15 +183,13 @@ mod tests {
                 wait_for("/work/project/docs/guest-up", "holder")
             ),
         );
-        let guest = guest_sandbox_command(
-            STATION_ROOT,
-            "/work/project/docs",
-            &format!("touch guest-up; {}", wait_for("/work/holder-up", "guest")),
-        );
+        let guest = guest(&format!(
+            "touch project/docs/guest-up; {}",
+            wait_for("/work/holder-up", "guest")
+        ));
         let out = run_in_station(&format!(
-            "{} > /tmp/h.out & {} > /tmp/g.out & wait; cat /tmp/h.out /tmp/g.out",
+            "{} > /tmp/h.out & {guest} > /tmp/g.out & wait; cat /tmp/h.out /tmp/g.out",
             as_root(&holder),
-            as_root(&guest)
         ));
         assert_eq!(
             out.lines().collect::<Vec<_>>(),

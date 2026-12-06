@@ -177,29 +177,27 @@ pub struct Workstation {
     pub holder_name: Option<String>,
     /// Вид держателя (`human`/`bot`): интерфейс помечает ботов значком.
     pub holder_kind: Option<String>,
-    /// Гости держателя: пишут только в свою папку, остальное читают.
+    /// Гости держателя: работают на станции наравне с ним.
     pub guests: Vec<StationGuest>,
     pub created_at: DateTime<Utc>,
 }
 
-/// Гость станции и папка, которую ему выдал держатель (абсолютный путь
-/// внутри `/work`).
+/// Гость станции: работает на ней наравне с держателем, папок нет.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StationGuest {
     pub user_id: i64,
     pub name: String,
     /// Вид гостя (`human`/`bot`).
     pub kind: String,
-    pub folder: String,
 }
 
 /// Кем пользователь приходится станции: от этого зависит, как идут его команды.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StationAccess {
-    /// Держатель — хозяин станции.
+    /// Держатель — хозяин станции и ведёт доступ к ней.
     Holder,
-    /// Гость — запись только в выданную папку.
-    Guest { folder: String },
+    /// Гость — тоже хозяин на станции, но доступ к ней не ведёт.
+    Guest,
 }
 
 /// Команда, распознанная в теле сообщения. Команды — это обычные сообщения,
@@ -242,10 +240,6 @@ pub enum StationError {
     UnknownUser(String),
     #[error("нельзя передать или выдать станцию самому себе")]
     SelfTarget,
-    #[error("папка {folder} пересекается с папкой гостя @{guest}")]
-    FolderTaken { guest: String, folder: String },
-    #[error("папка гостя: {0}")]
-    BadFolder(String),
     #[error("база данных: {0}")]
     Db(#[from] sqlx::Error),
 }

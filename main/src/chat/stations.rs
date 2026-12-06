@@ -1,7 +1,9 @@
 //! Станции: поднимает человек (админ через API), занимают агенты. У станции
 //! один держатель — пользователь, которого обслуживает занявший агент; он
-//! пускает гостей, каждому — свою папку. Отпускание и передача ничего на
-//! станции не стирают: файлы и описание остаются следующему.
+//! пускает гостей. Гость на станции работает наравне с держателем, а доступ
+//! (гости, отпускание, передача) ведёт только держатель. Отпускание и
+//! передача ничего на станции не стирают: файлы и описание остаются
+//! следующему.
 
 use super::rows::*;
 use super::*;
@@ -69,8 +71,8 @@ impl ChatStore {
 
     async fn with_guests(&self, mut ws: Workstation) -> Result<Workstation, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT g.user_id, u.name, u.kind, g.folder FROM workstation_guests g \
-             JOIN chat_users u ON u.id = g.user_id WHERE g.workstation_id = ? ORDER BY g.folder",
+            "SELECT g.user_id, u.name, u.kind FROM workstation_guests g \
+             JOIN chat_users u ON u.id = g.user_id WHERE g.workstation_id = ? ORDER BY u.name",
         )
         .bind(ws.id)
         .fetch_all(&self.pool)
@@ -81,7 +83,6 @@ impl ChatStore {
                 user_id: r.get("user_id"),
                 name: r.get("name"),
                 kind: r.get("kind"),
-                folder: r.get("folder"),
             })
             .collect();
         Ok(ws)
@@ -244,14 +245,19 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Описание своей станции: что на ней стоит и для чего она годится.
+    /// Описание станции: что на ней стоит и для чего она годится. Меняет
+    /// любой, кто на ней работает, — держатель или гость: гость ставит на
+    /// станцию что угодно, значит, и описывать её должен уметь.
     pub async fn describe_workstation(
         &self,
         id: i64,
         user_id: i64,
         description: &str,
     ) -> Result<(), StationError> {
-        self.held_station(id, user_id).await?;
+        let ws = self.station(id).await?;
+        if ws.holder_id != Some(user_id) && !ws.guests.iter().any(|g| g.user_id == user_id) {
+            return Err(StationError::NotYours);
+        }
         sqlx::query("UPDATE workstations SET description = ? WHERE id = ?")
             .bind(description.trim())
             .bind(id)
@@ -260,42 +266,22 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Пустить участника на свою станцию в папку (абсолютный путь внутри
-    /// `/work` или относительный от неё). Папка не должна пересекаться с
-    /// папками других гостей; повторное приглашение того же гостя меняет его
-    /// папку. Возвращает папку в нормальном виде.
-    pub async fn invite_guest(
-        &self,
-        id: i64,
-        holder: i64,
-        guest: i64,
-        folder: &str,
-    ) -> Result<String, StationError> {
+    /// Пустить участника на свою станцию гостем: он работает на ней наравне
+    /// с держателем. Повторное приглашение того же гостя ничего не меняет.
+    pub async fn invite_guest(&self, id: i64, holder: i64, guest: i64) -> Result<(), StationError> {
         if holder == guest {
             return Err(StationError::SelfTarget);
         }
-        let ws = self.held_station(id, holder).await?;
-        let folder = crate::scope::guest_folder(folder).map_err(StationError::BadFolder)?;
-        if let Some(other) = ws
-            .guests
-            .iter()
-            .find(|g| g.user_id != guest && crate::scope::folders_overlap(&g.folder, &folder))
-        {
-            return Err(StationError::FolderTaken {
-                guest: other.name.clone(),
-                folder: other.folder.clone(),
-            });
-        }
+        self.held_station(id, holder).await?;
         sqlx::query(
-            "INSERT INTO workstation_guests (workstation_id, user_id, folder) VALUES (?, ?, ?) \
-             ON CONFLICT(workstation_id, user_id) DO UPDATE SET folder = excluded.folder",
+            "INSERT INTO workstation_guests (workstation_id, user_id) VALUES (?, ?) \
+             ON CONFLICT(workstation_id, user_id) DO NOTHING",
         )
         .bind(id)
         .bind(guest)
-        .bind(&folder)
         .execute(&self.pool)
         .await?;
-        Ok(folder)
+        Ok(())
     }
 
     /// Убрать гостя со своей станции.
@@ -338,9 +324,9 @@ impl ChatStore {
         if ws.holder_id == Some(user_id) {
             return Ok(StationAccess::Holder);
         }
-        match ws.guests.into_iter().find(|g| g.user_id == user_id) {
-            Some(g) => Ok(StationAccess::Guest { folder: g.folder }),
-            None => Err(StationError::NotYours),
+        if ws.guests.iter().any(|g| g.user_id == user_id) {
+            return Ok(StationAccess::Guest);
         }
+        Err(StationError::NotYours)
     }
 }

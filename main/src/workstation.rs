@@ -13,7 +13,7 @@ use crate::cluster::Cluster;
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Где выполнить команду агента: способ исполнения (под станции) и кем
-/// агент станции приходится (держатель — хозяин, гость — своя папка).
+/// агент станции приходится (держатель или гость — оба хозяева на станции).
 #[derive(Debug, Clone)]
 pub struct Placement {
     pub executor: Executor,
@@ -67,7 +67,7 @@ pub fn station_tool_specs() -> Vec<serde_json::Value> {
     vec![
         tool(
             "stations",
-            "Список станций: имя (ws-<номер>), состояние, держатель, гости с папками и описание. \
+            "Список станций: имя (ws-<номер>), состояние, держатель, гости и описание. \
              Свободную готовую станцию выбирай по описанию.",
             serde_json::json!({}),
             &[],
@@ -99,7 +99,8 @@ pub fn station_tool_specs() -> Vec<serde_json::Value> {
         ),
         tool(
             "describe_station",
-            "Записать описание своей станции: что на ней стоит и для чего она годится.",
+            "Записать описание станции, где ты держатель или гость: что на ней стоит и для \
+             чего она годится.",
             serde_json::json!({
                 "station": station,
                 "description": {"type": "string", "description": "Описание станции"}
@@ -108,16 +109,15 @@ pub fn station_tool_specs() -> Vec<serde_json::Value> {
         ),
         tool(
             "invite_to_station",
-            "Пустить участника на свою станцию гостем: он пишет только в выданную папку \
-             (внутри /work), остальное читает, работает одновременно с тобой. В чат уйдёт \
-             сообщение с его упоминанием.",
+            "Пустить участника на свою станцию гостем: он работает на ней наравне с тобой \
+             (root, пишет куда угодно) одновременно с тобой, но гостей, отпускание и передачу \
+             станции ведёшь только ты. В чат уйдёт сообщение с его упоминанием.",
             serde_json::json!({
                 "station": station,
                 "guest": {"type": "string", "description": "Имя участника (@имя)"},
-                "folder": {"type": "string", "description": "Папка гостя, например /work/project/docs"},
                 "message": {"type": "string", "description": "Что гостю делать"}
             }),
-            &["station", "guest", "folder"],
+            &["station", "guest"],
         ),
         tool(
             "remove_guest",

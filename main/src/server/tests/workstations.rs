@@ -204,10 +204,7 @@ async fn held_station(state: &AppState) -> i64 {
         .describe_workstation(ws.id, holder, "Rust и Docker")
         .await
         .unwrap();
-    store
-        .invite_guest(ws.id, holder, guest, "project/docs")
-        .await
-        .unwrap();
+    store.invite_guest(ws.id, holder, guest).await.unwrap();
     ws.id
 }
 
@@ -222,7 +219,20 @@ async fn people_see_holder_guests_and_description_in_station_list() {
     assert_eq!(list[0]["holder_name"], "carol");
     assert_eq!(list[0]["description"], "Rust и Docker");
     assert_eq!(list[0]["guests"][0]["name"], "dave");
-    assert_eq!(list[0]["guests"][0]["folder"], "/work/project/docs");
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn station_list_shows_guests_without_folders() {
+    let (state, file) = test_state(true).await;
+    held_station(&state).await;
+    let headers = auth_headers("alice", &["participant"]);
+    let (status, body) = get("/workstations", &headers, state.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let guest = list[0]["guests"][0].as_object().unwrap();
+    assert_eq!(guest["name"], "dave");
+    assert!(!guest.contains_key("folder"), "{guest:?}");
     cleanup(&file).await;
 }
 

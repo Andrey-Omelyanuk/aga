@@ -1,4 +1,3 @@
-use crate::chat::StationAccess;
 use crate::config::RoleConfig;
 use crate::llm::{LlmClient, Message};
 use crate::mcp::{self, McpClient};
@@ -114,9 +113,7 @@ pub fn docker_exec_args(container: &str, command: &str) -> Vec<String> {
 }
 
 /// От чьего имени идёт команда в воркстейшне: пользователь станции (служебные
-/// команды ядра) или root — держатель станции и песочница гостя
-/// (`scope::guest_sandbox_command` строится от root и сама переходит на
-/// пользователя станции).
+/// команды ядра) или root — участники станции (держатель и гости).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunAs {
     Station,
@@ -1348,18 +1345,13 @@ impl Agent {
         Ok(output)
     }
 
-    /// Процесс команды агента: на станции держателя — от root как есть
-    /// (cwd — рабочая область станции), гостя — в песочнице его папки; без
-    /// станций — фиксированным executor'ом как есть.
+    /// Процесс команды агента: на станции — от root как есть (держатель и
+    /// гость равны, cwd — рабочая область станции); без станций —
+    /// фиксированным executor'ом как есть.
     fn process(&self, command: &str, interactive: bool, place: Option<&Placement>) -> Command {
         match place {
             Some(place) => {
-                let wrapped = match &place.access {
-                    StationAccess::Holder => scope::holder_command(&self.station_root, command),
-                    StationAccess::Guest { folder } => {
-                        scope::guest_sandbox_command(&self.station_root, folder, command)
-                    }
-                };
+                let wrapped = scope::station_command(&place.access, &self.station_root, command);
                 exec_command(&place.executor, &wrapped, interactive, RunAs::Root)
             }
             None => exec_command(&self.executor, command, interactive, RunAs::Station),
@@ -1407,6 +1399,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::StationAccess;
     use crate::config::LlmConfig;
     use crate::trace::TraceStore;
     use std::sync::atomic::{AtomicUsize, Ordering};

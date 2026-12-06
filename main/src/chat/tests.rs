@@ -547,10 +547,7 @@ async fn handed_over_station_moves_to_new_holder_without_becoming_free() {
 #[tokio::test]
 async fn guest_promoted_by_hand_over_is_no_longer_guest() {
     let (store, path, ws, alice, bob, _carol) = station_fixture().await;
-    store
-        .invite_guest(ws, alice, bob, "/work/project/docs")
-        .await
-        .unwrap();
+    store.invite_guest(ws, alice, bob).await.unwrap();
     store.hand_over_workstation(ws, alice, bob).await.unwrap();
     assert!(store
         .get_workstation(ws)
@@ -607,6 +604,51 @@ async fn old_db_sessions_lose_station_link_and_keep_rows() {
     // Станцию можно занять; новые сессии открываются без станции.
     store.take_workstation(1, 1).await.unwrap();
     store.open_session(7, Some("новая"), 1).await.unwrap();
+    cleanup_db(&path);
+}
+
+#[tokio::test]
+async fn guests_of_old_db_stay_guests_without_folders() {
+    // Старая БД: гость станции с папкой. Колонка папки уходит, гость остаётся.
+    let path = std::env::temp_dir().join(format!(
+        "aga_chat_guest_migrate_{}.db",
+        uuid::Uuid::new_v4()
+    ));
+    {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::str::FromStr;
+        let options = SqliteConnectOptions::from_str(path.to_str().unwrap())
+            .unwrap()
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        for ddl in [
+            "CREATE TABLE chat_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'human', is_super_user INTEGER NOT NULL DEFAULT 0, sso_subject TEXT, role TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+            "CREATE TABLE workstations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'creating', secret TEXT, description TEXT NOT NULL DEFAULT '', holder_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+            "CREATE TABLE workstation_guests (workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES chat_users(id), folder TEXT NOT NULL, PRIMARY KEY (workstation_id, user_id))",
+            "INSERT INTO chat_users (name) VALUES ('alice'), ('bob')",
+            "INSERT INTO workstations (name, state, holder_id) VALUES ('w1', 'ready', 1)",
+            "INSERT INTO workstation_guests (workstation_id, user_id, folder) VALUES (1, 2, '/work/project/docs')",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+    }
+    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+        .await
+        .unwrap();
+    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+    let guests = store.get_workstation(1).await.unwrap().unwrap().guests;
+    assert_eq!(
+        guests.iter().map(|g| g.user_id).collect::<Vec<_>>(),
+        vec![2]
+    );
+    assert_eq!(
+        store.station_access(1, 2).await.unwrap(),
+        StationAccess::Guest
+    );
     cleanup_db(&path);
 }
 

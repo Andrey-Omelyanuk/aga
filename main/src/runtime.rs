@@ -45,7 +45,7 @@ use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Semaphore;
 
-use crate::agent::{Agent, AgentOutcome, RunAs, Step, ThreadStarter};
+use crate::agent::{Agent, AgentOutcome, Step, ThreadStarter};
 use crate::centrifuge::{parse_sse_event, CentrifugeClient};
 use crate::chat::{mentioned_names, ChatStore, StationError, Workstation, KIND_STEP};
 use crate::cluster::Cluster;
@@ -710,11 +710,7 @@ fn station_line(ws: &Workstation, me: i64) -> String {
     let guests = if ws.guests.is_empty() {
         String::new()
     } else {
-        let list: Vec<String> = ws
-            .guests
-            .iter()
-            .map(|g| format!("@{} ({})", g.name, g.folder))
-            .collect();
+        let list: Vec<String> = ws.guests.iter().map(|g| format!("@{}", g.name)).collect();
         format!(", гости: {}", list.join(", "))
     };
     let description = if ws.description.is_empty() {
@@ -854,35 +850,18 @@ impl RuntimeStations {
             }
             "invite_to_station" => {
                 let guest_name = str_arg(args, "guest").ok_or("нужен аргумент guest (@имя)")?;
-                let folder = str_arg(args, "folder").ok_or("нужен аргумент folder")?;
                 let guest = self.user(guest_name).await?;
-                let folder = store
-                    .invite_guest(ws.id, user, guest, folder)
-                    .await
-                    .map_err(err)?;
-                // Папку отдаём пользователю станции: держатель мог создать её
-                // от root. Сбой не отменяет приглашения — песочница гостя
-                // сама создаёт папку при первой команде.
-                let executor = executor_for_workstation(Some(ws.id), &self.cluster);
-                if let Err(e) = crate::agent::run_as(
-                    &executor,
-                    &crate::scope::grant_folder_command(&folder),
-                    RunAs::Root,
-                )
-                .await
-                {
-                    tracing::warn!("{name}: папка гостя {folder} не подготовлена: {e}");
-                }
+                store.invite_guest(ws.id, user, guest).await.map_err(err)?;
                 let guest_name = guest_name.trim_start_matches('@');
                 let note = str_arg(args, "message").unwrap_or("");
                 self.say(
                     format!(
-                        "@{guest_name} пускаю тебя на станцию {name}: пиши в {folder}, остальное читай. {note}"
+                        "@{guest_name} пускаю тебя на станцию {name}: работай на ней наравне со мной. {note}"
                     ).trim(),
                 )
                 .await;
                 Ok(format!(
-                    "@{guest_name} — гость станции {name} с папкой {folder}; в чат ушло сообщение."
+                    "@{guest_name} — гость станции {name}: работает на ней наравне с тобой; в чат ушло сообщение."
                 ))
             }
             "remove_guest" => {
@@ -2427,13 +2406,13 @@ mod tests {
             alice,
             chat_id,
             "invite_to_station",
-            serde_json::json!({"station": st(build), "guest": "@bob", "folder": "project/docs"}),
+            serde_json::json!({"station": st(build), "guest": "@bob"}),
         )
         .await;
         let list = tool(&runtime, bob, chat_id, "stations", serde_json::json!({})).await;
         assert!(
             list.contains(&format!(
-                "{} «build» — ready, держатель @alice, гости: @bob (/work/project/docs)\n  описание: Rust 1.98 и Docker",
+                "{} «build» — ready, держатель @alice, гости: @bob\n  описание: Rust 1.98 и Docker",
                 st(build)
             )),
             "{list}"
@@ -2726,6 +2705,187 @@ mod tests {
         cleanup(&file).await;
     }
 
+    /// Станция, которую держит alice и куда она пустила bob гостем.
+    async fn station_with_guest(
+        runtime: &AgentRuntime,
+        chat: &ChatStore,
+        alice: i64,
+        chat_id: i64,
+    ) -> i64 {
+        let ws = ready_station(chat, "build").await;
+        tool(
+            runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        let answer = tool(
+            runtime,
+            alice,
+            chat_id,
+            "invite_to_station",
+            serde_json::json!({"station": st(ws), "guest": "@bob"}),
+        )
+        .await;
+        assert!(!answer.starts_with("Отказ"), "{answer}");
+        ws
+    }
+
+    #[tokio::test]
+    async fn holder_lets_participant_onto_own_station_by_name_without_folder() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        let ws = station_with_guest(&runtime, &chat, alice, chat_id).await;
+        let guests = chat.get_workstation(ws).await.unwrap().unwrap().guests;
+        assert_eq!(
+            guests.iter().map(|g| g.user_id).collect::<Vec<_>>(),
+            vec![bob]
+        );
+        // Команды гостя идут на станцию так же, как держателя: без папки.
+        let place = runtime
+            .stations_for(bob, chat_id)
+            .place(st(ws))
+            .await
+            .unwrap();
+        assert_eq!(place.access, crate::chat::StationAccess::Guest);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn guest_changes_station_description() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        let ws = station_with_guest(&runtime, &chat, alice, chat_id).await;
+        let answer = tool(
+            &runtime,
+            bob,
+            chat_id,
+            "describe_station",
+            serde_json::json!({"station": st(ws), "description": "Rust и Postgres"}),
+        )
+        .await;
+        assert!(!answer.starts_with("Отказ"), "{answer}");
+        assert_eq!(
+            chat.get_workstation(ws).await.unwrap().unwrap().description,
+            "Rust и Postgres"
+        );
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn guest_cannot_let_other_participants_onto_station() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        chat.insert_user("carol", "human", false, None, None)
+            .await
+            .unwrap();
+        let ws = station_with_guest(&runtime, &chat, alice, chat_id).await;
+        let refused = tool(
+            &runtime,
+            bob,
+            chat_id,
+            "invite_to_station",
+            serde_json::json!({"station": st(ws), "guest": "@carol"}),
+        )
+        .await;
+        assert!(refused.starts_with("Отказ"), "{refused}");
+        let guests = chat.get_workstation(ws).await.unwrap().unwrap().guests;
+        assert_eq!(
+            guests.iter().map(|g| g.user_id).collect::<Vec<_>>(),
+            vec![bob]
+        );
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn guest_cannot_remove_other_guests_from_station() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        chat.insert_user("carol", "human", false, None, None)
+            .await
+            .unwrap();
+        let ws = station_with_guest(&runtime, &chat, alice, chat_id).await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "invite_to_station",
+            serde_json::json!({"station": st(ws), "guest": "@carol"}),
+        )
+        .await;
+        let refused = tool(
+            &runtime,
+            bob,
+            chat_id,
+            "remove_guest",
+            serde_json::json!({"station": st(ws), "guest": "@carol"}),
+        )
+        .await;
+        assert!(refused.starts_with("Отказ"), "{refused}");
+        assert_eq!(
+            chat.get_workstation(ws)
+                .await
+                .unwrap()
+                .unwrap()
+                .guests
+                .len(),
+            2
+        );
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn guest_cannot_release_station() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        let ws = station_with_guest(&runtime, &chat, alice, chat_id).await;
+        let refused = tool(
+            &runtime,
+            bob,
+            chat_id,
+            "release_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        assert!(refused.starts_with("Отказ"), "{refused}");
+        let ws = chat.get_workstation(ws).await.unwrap().unwrap();
+        assert_eq!(ws.holder_id, Some(alice));
+        assert_eq!(ws.guests.len(), 1);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn guest_cannot_hand_over_station() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        chat.insert_user("carol", "human", false, None, None)
+            .await
+            .unwrap();
+        let ws = station_with_guest(&runtime, &chat, alice, chat_id).await;
+        let refused = tool(
+            &runtime,
+            bob,
+            chat_id,
+            "hand_over_station",
+            serde_json::json!({"station": st(ws), "to": "@carol", "message": "держи"}),
+        )
+        .await;
+        assert!(refused.starts_with("Отказ"), "{refused}");
+        assert_eq!(
+            chat.get_workstation(ws).await.unwrap().unwrap().holder_id,
+            Some(alice)
+        );
+        llm.abort();
+        cleanup(&file).await;
+    }
+
     #[tokio::test]
     async fn invitation_shows_in_chat_mentioning_guest() {
         let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
@@ -2738,9 +2898,16 @@ mod tests {
             serde_json::json!({"station": st(ws)}),
         )
         .await;
-        tool(&runtime, alice, chat_id, "invite_to_station", serde_json::json!({
-            "station": st(ws), "guest": "bob", "folder": "project/docs", "message": "допиши README"
-        })).await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "invite_to_station",
+            serde_json::json!({
+                "station": st(ws), "guest": "bob", "message": "допиши README"
+            }),
+        )
+        .await;
         let last = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
         assert_eq!(last.author_id, alice);
         assert_eq!(last.origin, "agent");
@@ -2749,7 +2916,7 @@ mod tests {
             "{}",
             last.body
         );
-        assert!(last.body.contains("/work/project/docs") && last.body.contains("допиши README"));
+        assert!(last.body.contains("допиши README"), "{}", last.body);
         llm.abort();
         cleanup(&file).await;
     }
@@ -2772,7 +2939,7 @@ mod tests {
             alice,
             chat_id,
             "invite_to_station",
-            serde_json::json!({"station": st(ws), "guest": "bob", "folder": "project/docs"}),
+            serde_json::json!({"station": st(ws), "guest": "bob"}),
         )
         .await;
         tool(
@@ -2817,7 +2984,7 @@ mod tests {
             alice,
             chat_id,
             "invite_to_station",
-            serde_json::json!({"station": st(ws), "guest": "bob", "folder": "project/docs"}),
+            serde_json::json!({"station": st(ws), "guest": "bob"}),
         )
         .await;
         let answer = tool(
@@ -2937,7 +3104,7 @@ mod tests {
             alice,
             chat_id,
             "invite_to_station",
-            serde_json::json!({"station": st(ws), "guest": "bob", "folder": "project/docs"}),
+            serde_json::json!({"station": st(ws), "guest": "bob"}),
         )
         .await;
         tool(
@@ -3045,7 +3212,7 @@ mod tests {
             alice,
             chat_id,
             "invite_to_station",
-            serde_json::json!({"station": st(ws), "guest": "carol", "folder": "project/docs"}),
+            serde_json::json!({"station": st(ws), "guest": "carol"}),
         )
         .await;
         tool(

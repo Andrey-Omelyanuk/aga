@@ -116,15 +116,13 @@ impl ChatStore {
         .execute(&pool)
         .await?;
 
-        // Гости станций: держатель пускает участника на свою станцию в
-        // отдельную папку. Один гость — одна папка на станции; пересечение
-        // папок разных гостей проверяет `invite_guest`.
+        // Гости станций: держатель пускает участника на свою станцию, гость
+        // работает на ней наравне с ним — папок у гостей нет.
         sqlx::query(
             r#"
             CREATE TABLE IF NOT EXISTS workstation_guests (
                 workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
                 user_id INTEGER NOT NULL REFERENCES chat_users(id),
-                folder TEXT NOT NULL,
                 PRIMARY KEY (workstation_id, user_id)
             )
             "#,
@@ -263,6 +261,9 @@ impl ChatStore {
         store
             .drop_column("workstations", "current_session_id")
             .await?;
+
+        // Гость больше не ограничен папкой: колонка папки старых БД уходит.
+        store.drop_column("workstation_guests", "folder").await?;
 
         // Деактивированный пользователь входит и читает, но никуда не пишет.
         store
