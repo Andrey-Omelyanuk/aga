@@ -10,18 +10,18 @@
 #
 # Проверяемые пункты (подробно — e2e/README.md):
 #   1. k8s-deploy: под ядра Ready, API отвечает на HTTP
-#   2. ядро в кластере по git-URL создаёт воркстейшн — под ws-<id> готов
+#   2. проект с git в ядре; ядро в кластере создаёт воркстейшн — под ws-<id> готов
 #   3. команды агента воркстейшна выполняются внутри его пода (из пода ядра)
 #   4. данные ядра переживают перезапуск пода (PVC)
 #   5. на стенде поднят Keycloak; у воркстейшна нет доступа к кластеру;
-#      агент-рантайм может только exec (свой SA); сеть станции — NetworkPolicy
+#      агент-рантайм может только exec (свой SA); сеть станции — NetworkPolicy:
+#      ядро (git проектов) доступно, Keycloak — нет
 #   6. недействительный токен отклоняется, действительный работает под участником
 #   7. веб-клиент (front) и страница входа Keycloak отвечают извне
 #   8. ядро работает в кластере, а не на хосте
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-REPO="${REPO:-https://github.com/Andrey-Omelyanuk/aga}"
 NS="${AGA_K8S_NAMESPACE:-aga}"
 KUBECTL="${AGA_K8S_KUBECTL:-kubectl}"
 CORE_PORT="${CORE_PORT:-18080}"
@@ -150,13 +150,16 @@ curl -sf -H "Authorization: Bearer $ALICE" "$SERVER/users" >/dev/null
 BOB=$(get_token bob bob-pass)
 [ -n "$BOB" ]
 
-echo "==> project registered by git url with its team (2)"
-TEAM_ID=$(curl -sf -H "Authorization: Bearer $ALICE" -X POST "$SERVER/teams" \
+echo "==> project with its team and git in core (2)"
+# Команды и git проекта заводит админ (bob); проект — по имени.
+TEAM_ID=$(curl -sf -H "Authorization: Bearer $BOB" -X POST "$SERVER/teams" \
   -H 'content-type: application/json' \
   -d "{\"name\": \"k8s-verify-$(date +%s)\"}" | jq -r '.id')
-PROJECT_ID=$(curl -sf -H "Authorization: Bearer $ALICE" -X POST "$SERVER/projects" \
+PROJECT_ID=$(curl -sf -H "Authorization: Bearer $BOB" -X POST "$SERVER/projects" \
   -H 'content-type: application/json' \
-  -d "{\"git_url\": \"$REPO\", \"team_id\": $TEAM_ID}" | jq -r '.id')
+  -d "{\"name\": \"k8s-verify-$(date +%s)\", \"team_id\": $TEAM_ID}" | jq -r '.id')
+curl -sf -H "Authorization: Bearer $BOB" -X POST "$SERVER/projects/$PROJECT_ID/git" \
+  | jq -e '.has_git' >/dev/null
 echo "project id=$PROJECT_ID"
 
 echo "==> workstation creates its own pod (2)"
@@ -220,11 +223,14 @@ fi
 
 echo "==> workstation network: NetworkPolicy (5)"
 $KUBECTL get networkpolicy aga-workstation -n "$NS" >/dev/null
-# Применяет ли её CNI — зависит от кластера (minikube без --cni=calico — нет).
-if $KUBECTL exec -n "$NS" "$POD" -- sh -c 'nc -z -w 3 aga 8080' 2>/dev/null; then
-  echo "WARN: workstation reaches core — CNI does not enforce NetworkPolicy (see infra/k8s/AGENTS.md)" >&2
+# Ядро (git проектов) станции доступно всегда. Закрыт ли Keycloak — зависит
+# от CNI (minikube без --cni=calico политику не применяет).
+$KUBECTL exec -n "$NS" "$POD" -- sh -c 'nc -z -w 3 aga 8080'
+echo "workstation -> core git reachable"
+if $KUBECTL exec -n "$NS" "$POD" -- sh -c 'nc -z -w 3 keycloak 8080' 2>/dev/null; then
+  echo "WARN: workstation reaches Keycloak — CNI does not enforce NetworkPolicy (see infra/k8s/AGENTS.md)" >&2
 else
-  echo "workstation -> core blocked"
+  echo "workstation -> keycloak blocked"
 fi
 
 echo "==> second workstation gets its own pod"

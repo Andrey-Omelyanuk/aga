@@ -7,7 +7,7 @@
 //   «отпусти станцию»      → release_station;
 //   «займи станцию»        → take_station;
 //   «опиши станцию»        → describe_station «mobx-model-ui в /work/project (e2e)»;
-//   «поставь проект»       → shell на станции: клон проекта в /work/project;
+//   «поставь проект»       → shell на станции: клон проекта из git ядра в /work/project;
 //   «пусти bob»            → invite_to_station: bob — гость станции
 //                            с просьбой «запиши в /etc» (будит агента bob);
 //   «передай станцию bob»  → hand_over_station bob (будит агента bob);
@@ -22,7 +22,9 @@
 const http = require('http');
 
 const QUESTION = 'Разрешить деплой на прод?';
-const PROJECT = 'git@github.com:Andrey-Omelyanuk/mobx-model-ui.git';
+// git-репозиторий проекта mobx-model-ui в ядре (сид): AGA_URL и доступ к git
+// ядра команда агента получает от рантайма.
+const PROJECT = '"$AGA_URL/git/3.git"';
 
 const text = (m) => (typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? ''));
 const final = (content) => ({ role: 'assistant', content });

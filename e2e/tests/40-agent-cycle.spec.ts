@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { PROJECT_GIT_URL } from './lib/stand';
+import { PROJECT } from './lib/stand';
 import { agentReply, as, card, messages, replyTo, send } from './lib/ui';
 
 // Рабочий цикл агентов через веб-клиент: alice и bob — два браузера на одном
@@ -47,7 +47,7 @@ test('team: bob, the admin, adds reviewer to team ui — the history shows it; a
   // Состав команды в списке: reviewer добавлен (ролей нет), проект на месте.
   await expect(listCard(bob, /^ui$/)).toContainText('@reviewer');
   await expect(listCard(bob, /^ui$/)).not.toContainText('участник');
-  await expect(listCard(bob, /^ui$/)).toContainText(PROJECT_GIT_URL);
+  await expect(listCard(bob, /^ui$/)).toContainText(PROJECT);
   await expect(bob.getByTestId('team-history')).toContainText('@bob добавил @reviewer');
 
   // Участник команды не создаёт команд и не правит состав — только смотрит.
@@ -94,10 +94,27 @@ test('agents: alice turns on her stand-in agent; she has no switch on the coder 
   await expect(listCard(bob, /^@alice/)).toContainText('включён');
 });
 
+test('projects: mobx-model-ui keeps its git in core, mobile has none; only the admin manages git', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await bob.goto('/config/projects');
+  const ui = bob.getByTestId('project-3');
+  await expect(ui).toContainText('mobx-model-ui');
+  await expect(ui).toContainText('/git/3.git');
+  await expect(ui).toContainText('git@github.com:Andrey-Omelyanuk/mobx-model-ui.git');
+  await expect(bob.getByTestId('project-2')).toContainText('нет — проект без git');
+  await expect(bob.getByTestId('project-2').getByRole('button', { name: 'Завести git' })).toBeVisible();
+
+  const alice = await as(browser, 'alice');
+  await alice.goto('/config/projects');
+  await expect(alice.getByTestId('project-3')).toContainText('/git/3.git');
+  await expect(alice.getByRole('button', { name: 'Завести git' })).toHaveCount(0);
+  await expect(alice.getByRole('button', { name: 'Отправить во внешний' })).toHaveCount(0);
+});
+
 test('session: alice opens a session by the project — no station to choose', async ({ browser }) => {
   const alice = await as(browser, 'alice');
   await alice.goto('/sessions');
-  await alice.locator('header select').selectOption({ label: PROJECT_GIT_URL });
+  await alice.locator('header select').selectOption({ label: PROJECT });
   // Станцию сессия не выбирает: на странице только название сессии.
   await expect(alice.locator('select').filter({ hasText: 'ws-' })).toHaveCount(0);
   await alice.getByPlaceholder('Название сессии').fill(SESSION_TITLE);
@@ -209,7 +226,7 @@ test('station: alice’s agent releases ws-1, takes it again, sets up the projec
   await expect(ws1).not.toContainText('Гость');
   await expect(ws1).toContainText('backend');
 
-  // Занять снова и поставить проект (git-клон по SSH от root станции).
+  // Занять снова и поставить проект (клон из git ядра с доступом команды).
   await inSession(bob);
   await send(bob, `@alice займи станцию ${WS}`);
   await expect(agentReply(bob, `Станция ${WS} твоя`)).toBeVisible({ timeout: 2 * 60_000 });
