@@ -23,7 +23,7 @@ beforeEach(() => {
   meState.is_admin = false;
 });
 
-/** Станция, которую занял агент alice и пустил bob в docs/. */
+/** Станция, которую занял агент alice и пустил bob гостем. */
 function heldStation(): Workstation {
   return new Workstation({
     id: 3,
@@ -32,7 +32,7 @@ function heldStation(): Workstation {
     description: 'Rust 1.98 и Docker для интеграционных тестов',
     holder_id: 1,
     holder_name: 'alice',
-    guests: [{ user_id: 2, name: 'bob', folder: '/work/project/docs' }],
+    guests: [{ user_id: 2, name: 'bob' }],
   });
 }
 
@@ -60,11 +60,22 @@ describe('WorkstationList', () => {
     const held = container.querySelector('[data-testid="station-3"]')!.textContent ?? '';
     expect(held).toContain('ws-3');
     expect(held).toContain('workstations.holder @alice');
-    expect(held).toContain('workstations.guest @bob — /work/project/docs');
+    expect(held).toContain('workstations.guest @bob');
     expect(held).toContain('Rust 1.98 и Docker для интеграционных тестов');
     const free = container.querySelector('[data-testid="station-4"]')!.textContent ?? '';
     expect(free).toContain('workstations.free');
     expect(free).toContain('workstations.noDescription');
+    act(() => root.unmount());
+  });
+
+  it('в списке станций гости видны без папок', async () => {
+    // Ответ ядра старого вида с папкой у гостя: папку список не показывает.
+    const ws = heldStation();
+    ws.guests = [{ user_id: 2, name: 'bob', folder: '/work/project/docs' } as never];
+    const { container, root } = await renderList([ws]);
+    const held = container.querySelector('[data-testid="station-3"]')!.textContent ?? '';
+    expect(held).toContain('workstations.guest @bob');
+    expect(held).not.toContain('/work');
     act(() => root.unmount());
   });
 

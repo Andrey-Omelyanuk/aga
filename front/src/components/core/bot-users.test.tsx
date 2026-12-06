@@ -95,7 +95,7 @@ describe('bot users in the interface', () => {
       holder_id: 4,
       holder_name: 'coder',
       holder_kind: 'bot',
-      guests: [{ user_id: 5, name: 'reviewer', kind: 'bot', folder: '/work/project/docs' }],
+      guests: [{ user_id: 5, name: 'reviewer', kind: 'bot' }],
     });
     const station = render(<WorkstationCard ws={ws} onChanged={() => {}} />);
     expect(station.container.querySelectorAll('[data-testid="bot-icon"]').length).toBe(2);

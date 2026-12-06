@@ -55,8 +55,7 @@ export const WorkstationCard = observer((props: WorkstationCardProps) => {
         <ul className="mt-1 text-xs text-muted-foreground">
           {ws.guests.map((g) => (
             <li key={g.user_id}>
-              {t('workstations.guest')} <UserName name={g.name} kind={g.kind} at /> —{' '}
-              <code>{g.folder}</code>
+              {t('workstations.guest')} <UserName name={g.name} kind={g.kind} at />
             </li>
           ))}
         </ul>
