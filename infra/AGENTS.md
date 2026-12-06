@@ -22,7 +22,7 @@
 - `.env.example` — шаблон, копируется в корневой `.env` через `make init`.
 - `env-secrets.sh` — секреты стенда в `.env` (`make init`): недостающие
   `AGA_CENTRIFUGO_API_KEY`, `AGA_CENTRIFUGO_SECRET`, `AGA_KC_CLIENT_SECRET`,
-  `AGA_KC_ADMIN_PASSWORD` дописывает случайными (`openssl rand -hex 32`),
+  `AGA_KC_ADMIN_PASSWORD`, `AGA_S3_ACCESS_KEY`, `AGA_S3_SECRET_KEY` дописывает случайными (`openssl rand -hex 32`),
   заданные не трогает. В репо секретов нет.
 - `stand-roles.sh` — roles.yaml ядра для стенда (dev и k8s): блоки из
   `main/config/roles.yaml` до `sso:` без centrifuge, плюс стендовые centrifuge
@@ -63,6 +63,10 @@
   SSH-ключа aga нет: git проектов хранит ядро (`/var/lib/aga/git` на томе
   `aga-data`), станции ходят туда по HTTP — рантайм знает адрес ядра для
   станций (`AGA_STATION_CORE_URL=http://core:8080`, общая сеть compose).
+  Файлы ядра — сервис `s3` (S3-совместимый RustFS: образы MinIO больше не
+  раздаются; порт наружу не публикуется, лимит 512 МБ, том `s3-data`):
+  ключи `AGA_S3_ACCESS_KEY`/`AGA_S3_SECRET_KEY` генерирует `make init`, они
+  есть только у ядра. В образе станции — curl и CLI `aga` (файлы через ядро).
   Управление — `make dev-*`.
 - `k8s/core/` — стенд ядра: манифесты ядра, агент-рантайма, Keycloak,
   Centrifugo, RBAC, PVC, сервисы, ingress, NetworkPolicy воркстейшнов;

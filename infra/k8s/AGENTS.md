@@ -42,6 +42,7 @@ infra/k8s/
 │   ├── 60-service-keycloak.yaml  # NodePort 30081 (вход в браузере)
 │   ├── 52-deployment-centrifugo.yaml  # Centrifugo (реальное время для чата)
 │   ├── 54-service-centrifugo.yaml     # NodePort 30083
+│   ├── 56-s3.yaml            # S3 файлов ядра (RustFS): PVC, Deployment, Service — только для ядра
 │   ├── 70-ingress.yaml       # dev.localhost→front, api.localhost→core, auth.localhost→Keycloak, pub-sub.localhost→centrifugo
 │   ├── 80-networkpolicy-workstation.yaml  # ws: вход закрыт, выход — DNS + интернет
 │   └── keycloak-realm.json   # тестовый realm (участники alice/bob), секрет и адреса — плейсхолдеры env
@@ -66,7 +67,9 @@ infra/k8s/
   `keycloak-realm.json` (тестовый; секрет клиента и адреса — плейсхолдеры).
 - Секреты — только в Secret'ах, из `.env` (`make init` генерирует):
   `aga-stand` (`centrifugo-api-key`, `centrifugo-secret`, `kc-client-secret`,
-  `kc-admin-password` — secretKeyRef Centrifugo и Keycloak), `aga-roles`
+  `kc-admin-password` — secretKeyRef Centrifugo и Keycloak; `s3-access-key`,
+  `s3-secret-key` — ключи S3 файлов ядра, их получают только ядро и сам
+  S3), `aga-roles`
   (roles.yaml ядра и рантайма — в нём те же секреты). Значения `deploy.sh`
   передаёт kubectl файлами, не аргументами. SSH-ключа aga нет.
   Старый ConfigMap `aga-roles` deploy.sh удаляет.
