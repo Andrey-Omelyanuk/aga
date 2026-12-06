@@ -474,7 +474,7 @@ async fn chat_lifecycle_events_reach_common_channel() {
         "/projects",
         &alice,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/lifecycle.git", "team_id": team}),
+        serde_json::json!({"name": "lifecycle", "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

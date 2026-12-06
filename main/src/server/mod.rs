@@ -7,8 +7,8 @@
 //! - `capabilities` — каталог способностей: скиллы, сокращения, история;
 //! - `sso` — вход веб-клиента через Keycloak (`/auth/*`);
 //! - `chat` — пользователи, чаты, сообщения, нити, шаринг, артефакты;
-//! - `workstations` — станции, содержимое и изменения проекта, SSH-ключ,
-//!   трасса;
+//! - `workstations` — станции, содержимое и изменения проекта, трасса;
+//! - `git` — git проектов по smart HTTP для станций (доступ команды агента);
 //! - `error` — `AppError`: ошибка хендлеров (причина 500 — в лог, не клиенту).
 //!
 //! Здесь — состояние (`AppState`), вся таблица маршрутов (`create_router`),
@@ -39,6 +39,7 @@ mod agents;
 mod capabilities;
 mod chat;
 mod error;
+mod git;
 mod llm;
 mod mcp;
 mod projects;
@@ -69,13 +70,15 @@ use mcp::{
     create_mcp_server, delete_mcp_server, get_mcp_server, list_mcp_servers, mcp_server_tools,
     update_mcp_server,
 };
-use projects::{create_project, delete_project, get_project, list_projects, set_project_team};
+use projects::{
+    create_project, create_project_git, delete_project, get_project, list_projects,
+    pull_project_external, push_project_external, set_project_external, set_project_team,
+};
 use sso::{auth_callback, auth_login, auth_logout, auth_refresh};
 use teams::{add_team_member, create_team, get_team, list_teams, remove_team_member, team_history};
 use workstations::{
-    create_workstation, delete_workstation, get_ssh_key, get_trace, list_workstations,
-    mark_workstation_down, release_workstation, workstation_changes, workstation_file,
-    workstation_tree,
+    create_workstation, delete_workstation, get_trace, list_workstations, mark_workstation_down,
+    release_workstation, workstation_changes, workstation_file, workstation_tree,
 };
 
 #[derive(Clone)]
@@ -91,6 +94,8 @@ pub struct AppState {
     pub sso_verifier: Arc<RwLock<Option<auth::JwtVerifier>>>,
     /// Origin веб-клиента (front/): CORS-источник и адрес возврата токена после SSO.
     pub front_url: String,
+    /// Git-репозитории проектов в ядре.
+    pub git: crate::git_host::GitHost,
 }
 
 /// Текущий пользователь: без SSO — аноним-суперпользователь; с SSO —
@@ -161,8 +166,16 @@ pub fn create_router(state: AppState) -> Router {
         .allow_headers([CONTENT_TYPE, AUTHORIZATION]);
     // Публичные роуты: вход через SSO и проба живости. Всё остальное — за
     // гейтом `require_token` (route_layer: неизвестный путь — 404, не 401).
+    // Git станций — тоже мимо гейта SSO: вход по доступу команды агента,
+    // его проверяет сам хендлер; размер пуша не ограничен лимитом тела.
     let public = Router::new()
         .route("/healthz", get(healthz))
+        .route(
+            "/git/:repo/*rest",
+            get(git::git_http)
+                .post(git::git_http)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         // === SSO (Keycloak): вход веб-клиента ===
         .route("/auth/login", get(auth_login))
         .route("/auth/callback", get(auth_callback))
@@ -173,6 +186,14 @@ pub fn create_router(state: AppState) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/:id", get(get_project).delete(delete_project))
         .route("/projects/:id/team", post(set_project_team))
+        // Git проекта в ядре (заводит админ) и внешний репозиторий (ведёт админ).
+        .route("/projects/:id/git", post(create_project_git))
+        .route(
+            "/projects/:id/external",
+            axum::routing::patch(set_project_external),
+        )
+        .route("/projects/:id/external/push", post(push_project_external))
+        .route("/projects/:id/external/pull", post(pull_project_external))
         // === Команды: члены без ролей, история состава (правит админ) ===
         .route("/teams", get(list_teams).post(create_team))
         .route("/teams/:id", get(get_team))
@@ -278,7 +299,6 @@ pub fn create_router(state: AppState) -> Router {
         .route("/workstations/:id/file", get(workstation_file))
         .route("/workstations/:id/changes", get(workstation_changes))
         // === Настройки: публичный SSH-ключ aga ===
-        .route("/settings/ssh-key", get(get_ssh_key))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_token,

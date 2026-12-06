@@ -25,11 +25,45 @@ pub fn holder_command(root: &str, command: &str) -> String {
     format!("cd {} && {GIT_ANY_OWNER} && {command}", shell_quote(root))
 }
 
+/// Доступ команды к ресурсам ядра (git проектов): адрес ядра, как его видят
+/// станции, и токен, выданный на эту команду от имени пользователя агента.
+/// На станции он живёт только в окружении команды — на диск не пишется.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoreAccess {
+    pub url: String,
+    pub token: String,
+}
+
+/// Окружение команды с доступом к ядру: `AGA_URL`, `AGA_TOKEN` и заголовок
+/// авторизации для git ядра (`http.<AGA_URL>/git/.extraHeader`) — только для
+/// адресов ядра, во внешние репозитории токен не уходит.
+fn core_access_exports(core: &CoreAccess) -> String {
+    let url = core.url.trim_end_matches('/');
+    format!(
+        "export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
+         GIT_CONFIG_KEY_1={} GIT_CONFIG_VALUE_1={} AGA_URL={} AGA_TOKEN={}",
+        shell_quote(&format!("http.{url}/git/.extraHeader")),
+        shell_quote(&format!("Authorization: Bearer {}", core.token)),
+        shell_quote(url),
+        shell_quote(&core.token)
+    )
+}
+
 /// Команда участника станции: держатель и гость идут одинаково — хозяевами
-/// (см. шапку модуля).
-pub fn station_command(access: &StationAccess, root: &str, command: &str) -> String {
-    match access {
-        StationAccess::Holder | StationAccess::Guest => holder_command(root, command),
+/// (см. шапку модуля); с доступом к ядру — в окружении команды.
+pub fn station_command(
+    access: &StationAccess,
+    root: &str,
+    core: Option<&CoreAccess>,
+    command: &str,
+) -> String {
+    match (access, core) {
+        (StationAccess::Holder | StationAccess::Guest, None) => holder_command(root, command),
+        (StationAccess::Holder | StationAccess::Guest, Some(core)) => format!(
+            "cd {} && {} && {command}",
+            shell_quote(root),
+            core_access_exports(core)
+        ),
     }
 }
 
@@ -40,10 +74,12 @@ mod tests {
     #[test]
     fn guest_command_runs_as_root_without_sandbox_like_holder() {
         assert_eq!(
-            station_command(&StationAccess::Guest, STATION_ROOT, "touch x"),
+            station_command(&StationAccess::Guest, STATION_ROOT, None, "touch x"),
             holder_command(STATION_ROOT, "touch x")
         );
-        assert!(!station_command(&StationAccess::Guest, STATION_ROOT, "x").contains("unshare"));
+        assert!(
+            !station_command(&StationAccess::Guest, STATION_ROOT, None, "x").contains("unshare")
+        );
     }
 
     // === Живые проверки на образе станции: нужны docker и образ
@@ -122,6 +158,7 @@ mod tests {
         as_root(&station_command(
             &StationAccess::Guest,
             STATION_ROOT,
+            None,
             command,
         ))
     }

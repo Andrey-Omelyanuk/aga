@@ -21,7 +21,7 @@ fn temp_db_path() -> (String, std::path::PathBuf) {
 }
 
 #[tokio::test]
-async fn migrates_compose_path_to_git_url() {
+async fn old_db_project_gets_name_and_keeps_its_url_as_external_repo() {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
     let (path, file) = temp_db_path();
@@ -38,22 +38,35 @@ async fn migrates_compose_path_to_git_url() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO projects (compose_path) VALUES ('/old/host/path')")
-        .execute(&pool)
-        .await
-        .unwrap();
+    for url in [
+        "/old/host/path",
+        "git@github.com:acme/app.git",
+        "https://example.com/other/app.git",
+    ] {
+        sqlx::query("INSERT INTO projects (compose_path) VALUES (?)")
+            .bind(url)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     pool.close().await;
 
+    // Старая БД: проект — путь к compose, потом git-URL. Теперь у проекта
+    // имя (последний сегмент URL, тёзкам — `#id`), прежний URL — внешний
+    // репозиторий, git в ядре админ заводит заново.
     let store = TraceStore::new(&path).await.unwrap();
-    let old = store.get_project(1).await.unwrap().unwrap();
-    assert_eq!(old.git_url, "/old/host/path");
+    let projects = store.get_all_projects().await.unwrap();
+    let names: Vec<_> = projects.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["path", "app", "app#3"]);
+    assert_eq!(
+        projects[1].external_url.as_deref(),
+        Some("git@github.com:acme/app.git")
+    );
+    assert!(projects.iter().all(|p| !p.has_git));
 
-    let id = store
-        .upsert_project("https://example.com/r.git", team(&store).await)
-        .await
-        .unwrap();
-    let project = store.get_project(id).await.unwrap().unwrap();
-    assert_eq!(project.git_url, "https://example.com/r.git");
+    // Новые проекты создаются по имени.
+    let id = store.create_project("r", team(&store).await).await.unwrap();
+    assert_eq!(store.get_project(id).await.unwrap().unwrap().name, "r");
 
     let _ = std::fs::remove_file(format!("{}-wal", file.display()));
     let _ = std::fs::remove_file(format!("{}-shm", file.display()));
@@ -254,11 +267,11 @@ async fn participant_sees_all_projects() {
     let (path, file) = temp_db_path();
     let store = TraceStore::new(&path).await.unwrap();
     store
-        .upsert_project("https://example.com/one.git", team(&store).await)
+        .create_project("one", team(&store).await)
         .await
         .unwrap();
     store
-        .upsert_project("https://example.com/two.git", team(&store).await)
+        .create_project("two", team(&store).await)
         .await
         .unwrap();
     let projects = store.get_all_projects().await.unwrap();
@@ -273,7 +286,7 @@ async fn created_project_visible_to_all_participants() {
     let (path, file) = temp_db_path();
     let store = TraceStore::new(&path).await.unwrap();
     let id = store
-        .upsert_project("https://example.com/new.git", team(&store).await)
+        .create_project("new", team(&store).await)
         .await
         .unwrap();
     // Список проектов не фильтруется по пользователю: созданный проект

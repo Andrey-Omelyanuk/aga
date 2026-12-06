@@ -261,89 +261,6 @@ impl Cluster {
         Ok(())
     }
 
-    /// Манифест k8s-Secret с приватным SSH-ключом (data `id_ed25519`).
-    /// Секрет монтируется в под воркстейшна через `workstations.secret`
-    /// (см. `render_workstation_manifest`); entrypoint раскладывает ключ в
-    /// `~/.ssh` до git-клона.
-    pub fn render_ssh_secret_manifest(
-        &self,
-        name: &str,
-        private_key: &str,
-    ) -> Result<String, ClusterError> {
-        use base64::Engine;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(private_key.as_bytes());
-        Ok(format!(
-            "apiVersion: v1\n\
-             kind: Secret\n\
-             metadata:\n\
-             \x20 name: {name}\n\
-             \x20 namespace: {ns}\n\
-             type: Opaque\n\
-             data:\n\
-             \x20 id_ed25519: {b64}\n",
-            ns = self.namespace,
-        ))
-    }
-
-    /// Создать/обновить k8s-Secret с приватным SSH-ключом (`kubectl apply`,
-    /// идемпотентно). Только для k8s-бэкенда.
-    pub async fn ensure_ssh_secret(
-        &self,
-        name: &str,
-        private_key: &str,
-    ) -> Result<(), ClusterError> {
-        let manifest = self.render_ssh_secret_manifest(name, private_key)?;
-        let mut child = Command::new(&self.kubectl)
-            .args(["apply", "-f", "-"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(manifest.as_bytes()).await?;
-        }
-        check_output(child.wait_with_output().await?)?;
-        Ok(())
-    }
-
-    /// Положить приватный SSH-ключ в `/home/aga/.ssh` существующего контейнера
-    /// воркстейшна (docker). Dev-стенд поднимает ws-контейнеры заранее —
-    /// ядро переиспользует их, поэтому ключ инжектится при подъёме станции.
-    /// Ключ попадает в home пользователя воркстейшна (uid 1000, см.
-    /// workstation-image/Dockerfile) — для команд гостя — и в `/root/.ssh`:
-    /// держатель станции работает от root, а ssh берёт ключи из home
-    /// текущего uid (не из `$HOME`).
-    pub async fn inject_ssh_key(
-        &self,
-        container: &str,
-        private_key: &str,
-    ) -> Result<(), ClusterError> {
-        let mut child = Command::new("docker")
-            .args([
-                "exec",
-                "-i",
-                container,
-                "sh",
-                "-c",
-                "mkdir -p /home/aga/.ssh && \
-                 cat > /home/aga/.ssh/id_ed25519 && \
-                 chmod 600 /home/aga/.ssh/id_ed25519 && \
-                 printf 'IdentitiesOnly yes\\nStrictHostKeyChecking accept-new\\n' > /home/aga/.ssh/config && \
-                 chown -R 1000:1000 /home/aga/.ssh && \
-                 mkdir -p /root/.ssh && cp /home/aga/.ssh/id_ed25519 /home/aga/.ssh/config /root/.ssh/ && \
-                 chown -R 0:0 /root/.ssh",
-            ])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(private_key.as_bytes()).await?;
-        }
-        check_output(child.wait_with_output().await?)?;
-        Ok(())
-    }
-
     /// Удалить воркстейшн (под в k8s или контейнер в docker).
     pub async fn delete_pod(&self, pod_name: &str) -> Result<(), ClusterError> {
         match self.backend {
@@ -553,5 +470,58 @@ mod tests {
                 "/entrypoint.sh"
             ]
         );
+    }
+
+    /// NetworkPolicy станций (`infra/k8s/core/80-networkpolicy-workstation.yaml`):
+    /// из приватных сетей открыто только ядро — поды `app=aga-core` на порт
+    /// 8080 (git проектов); Keycloak и Centrifugo закрыты.
+    #[test]
+    fn station_in_k8s_reaches_core_git_but_not_keycloak_or_centrifugo() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../infra/k8s/core/80-networkpolicy-workstation.yaml"
+        );
+        let policy: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(
+            policy["spec"]["podSelector"]["matchLabels"]["app"],
+            "aga-workstation"
+        );
+        let egress = policy["spec"]["egress"].as_sequence().unwrap();
+        let pod_rules: Vec<&serde_yaml::Value> = egress
+            .iter()
+            .filter(|r| {
+                r["to"]
+                    .as_sequence()
+                    .unwrap()
+                    .iter()
+                    .any(|t| !t["podSelector"].is_null())
+            })
+            .collect();
+        assert_eq!(pod_rules.len(), 1, "{pod_rules:?}");
+        let core = pod_rules[0];
+        assert_eq!(
+            core["to"][0]["podSelector"]["matchLabels"]["app"],
+            "aga-core"
+        );
+        assert_eq!(core["ports"][0]["port"], 8080);
+        // Остальные приватные сети (там Keycloak и Centrifugo) закрыты.
+        let internet = egress
+            .iter()
+            .find(|r| !r["to"][0]["ipBlock"].is_null())
+            .unwrap();
+        let except: Vec<&str> = internet["to"][0]["ipBlock"]["except"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        for net in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] {
+            assert!(except.contains(&net), "{net}");
+        }
+        let text = std::fs::read_to_string(path).unwrap();
+        for app in ["keycloak", "centrifugo"] {
+            assert!(!text.contains(&format!("app: {app}")), "{app}");
+        }
     }
 }

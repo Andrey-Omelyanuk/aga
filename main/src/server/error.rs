@@ -21,6 +21,9 @@ use axum::{
 pub enum AppError {
     /// Ответ с этим кодом и пустым телом.
     Status(StatusCode),
+    /// Ответ с этим кодом и причиной текстом — для отказов, причину которых
+    /// человек должен увидеть (операции с внешним git-репозиторием).
+    Text(StatusCode, String),
     /// Внутренний сбой: клиенту — 500 без деталей, причина — в лог.
     Internal {
         cause: String,
@@ -43,13 +46,16 @@ impl AppError {
     /// (проверка инструментов MCP-сервера): код прежний, тело — пустой текст;
     /// причина внутреннего сбоя — в лог, как у `into_response`.
     pub fn into_text(self) -> (StatusCode, String) {
-        (self.into_status(), String::new())
+        match self {
+            Self::Text(code, text) => (code, text),
+            other => (other.into_status(), String::new()),
+        }
     }
 
     /// Код ответа; причина внутреннего сбоя пишется в лог.
     fn into_status(self) -> StatusCode {
         match self {
-            Self::Status(code) => code,
+            Self::Status(code) | Self::Text(code, _) => code,
             Self::Internal { cause, at } => {
                 tracing::error!("internal error at {at}: {cause}");
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -60,7 +66,10 @@ impl AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        self.into_status().into_response()
+        match self {
+            Self::Text(code, text) => (code, text).into_response(),
+            other => other.into_status().into_response(),
+        }
     }
 }
 

@@ -7,6 +7,7 @@
 
 use super::rows::*;
 use super::*;
+use chrono::Utc;
 
 const WORKSTATION_SELECT: &str = "SELECT w.id, w.name, w.state, w.secret, w.description, \
      w.holder_id, u.name AS holder_name, u.kind AS holder_kind, w.created_at \
@@ -328,5 +329,56 @@ impl ChatStore {
             return Ok(StationAccess::Guest);
         }
         Err(StationError::NotYours)
+    }
+
+    /// Выдать доступ к ресурсам ядра команде агента пользователя `user_id`:
+    /// случайный токен, действительный до отзыва и не дольше `ttl`.
+    pub async fn issue_station_token(
+        &self,
+        user_id: i64,
+        ttl: std::time::Duration,
+    ) -> Result<String, sqlx::Error> {
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let expires = Utc::now() + chrono::Duration::seconds(ttl.as_secs() as i64);
+        sqlx::query("INSERT INTO station_tokens (token, user_id, expires_at) VALUES (?, ?, ?)")
+            .bind(&token)
+            .bind(user_id)
+            .bind(expires)
+            .execute(&self.pool)
+            .await?;
+        Ok(token)
+    }
+
+    /// Отозвать доступ команды (она кончилась).
+    pub async fn revoke_station_token(&self, token: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM station_tokens WHERE token = ?")
+            .bind(token)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Чей доступ: пользователь действующего токена, иначе None.
+    pub async fn station_token_user(&self, token: &str) -> Result<Option<i64>, sqlx::Error> {
+        let row =
+            sqlx::query("SELECT user_id FROM station_tokens WHERE token = ? AND expires_at > ?")
+                .bind(token)
+                .bind(Utc::now())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|r| r.get("user_id")))
+    }
+
+    /// Отозвать все доступы (старт рантайма: команды прошлого процесса не
+    /// продолжатся).
+    pub async fn revoke_all_station_tokens(&self) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM station_tokens")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 }

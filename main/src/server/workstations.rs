@@ -1,6 +1,6 @@
 //! Станции (воркстейшны): список с держателями, гостями и описаниями,
 //! подъём и освобождение админом, просмотр содержимого и изменений проекта на
-//! станции (только чтение), публичный SSH-ключ aga и трасса задач агента.
+//! станции (только чтение) и трасса задач агента.
 
 use axum::{
     body::Body,
@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::{current_user, AppError, AppState};
 use crate::chat::StationError;
@@ -65,15 +65,9 @@ pub(super) async fn create_workstation(
 
     let name = payload.name.unwrap_or_else(|| "ws".to_string());
 
-    // SSH-ключ aga (env): прокидывается в воркстейшн автоматически. Явный
-    // `secret` из запроса (имя k8s-Secret) имеет приоритет; иначе при
-    // заданном ключе используется общий `aga-ssh`.
-    let ssh_key = crate::ssh_key::private_key_from_env();
-    let effective_secret = match (payload.secret.clone(), ssh_key.as_ref()) {
-        (Some(secret), _) => Some(secret),
-        (None, Some(_)) => Some(crate::ssh_key::SSH_SECRET_NAME.to_string()),
-        (None, None) => None,
-    };
+    // SSH-ключа aga на станциях нет: в git станции ходят в ядро с доступом
+    // команды агента. Секрет — только явный, из запроса (k8s-Secret).
+    let effective_secret = payload.secret.clone();
 
     // Воркстейшн — под в Kubernetes: сначала запись, потом сам под.
     let ws = state
@@ -85,26 +79,6 @@ pub(super) async fn create_workstation(
     // git-репо в /work/project, код проекта ставит агент, занявший станцию.
     let pod_name = Cluster::pod_name(ws.id);
     let branch = Cluster::branch_name(ws.id);
-
-    // Ключ до подъёма станции: в k8s — Secret в кластере (монтируется в под
-    // манифестом, поэтому создаётся до пода). В dev-режиме (docker) ключ
-    // инжектится после `create_pod` — контейнер должен существовать.
-    if let (Some(key), crate::cluster::Backend::K8s) = (ssh_key.as_ref(), state.cluster.backend) {
-        if let Err(e) = state
-            .cluster
-            .ensure_ssh_secret(crate::ssh_key::SSH_SECRET_NAME, key)
-            .await
-        {
-            let _ = state
-                .chat_store
-                .set_workstation_state(ws.id, "failed")
-                .await;
-            return Err(AppError::internal(format!(
-                "failed to ensure ssh secret {}: {e}",
-                crate::ssh_key::SSH_SECRET_NAME
-            )));
-        }
-    }
 
     if let Err(e) = state
         .cluster
@@ -118,15 +92,6 @@ pub(super) async fn create_workstation(
         return Err(AppError::internal(format!(
             "failed to create workstation pod {pod_name}: {e}"
         )));
-    }
-
-    // dev-режим: ключ в ~/.ssh существующего контейнера (созданного выше или
-    // переиспользованного из compose-стенда). Сбой инъекции не роняет станцию.
-    if let (Some(key), crate::cluster::Backend::Docker) = (ssh_key.as_ref(), state.cluster.backend)
-    {
-        if let Err(e) = state.cluster.inject_ssh_key(&pod_name, key).await {
-            tracing::error!("failed to inject ssh key into {pod_name}: {e}");
-        }
     }
 
     // Под уже создан; готовность (Running + пустое git-репо) подтягиваем
@@ -282,44 +247,6 @@ pub(super) async fn workstation_changes(
     let summary =
         crate::git_changes::changes(&executor, crate::project_files::PROJECT_ROOT).await?;
     Ok(Json(summary))
-}
-
-/// Публичный SSH-ключ aga (общий на инстанс) для страницы «Настройки».
-/// Приватный ключ задаёт админ в env `AGA_SSH_PRIVATE_KEY`; здесь отдаётся
-/// только публичный (не секрет) — для добавления в deploy-ключи репозитория.
-#[derive(Serialize)]
-pub struct SshKeyInfo {
-    /// Есть ли настроенный ключ (env задан).
-    configured: bool,
-    /// Публичный ключ в OpenSSH-формате (`ssh-ed25519 AAAA...`).
-    public_key: Option<String>,
-    /// SHA256-fingerprint (`SHA256:...`).
-    fingerprint: Option<String>,
-}
-
-pub(super) async fn get_ssh_key(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<SshKeyInfo>, AppError> {
-    current_user(&state, &headers).await?;
-    let Some(private_key) = crate::ssh_key::private_key_from_env() else {
-        return Ok(Json(SshKeyInfo {
-            configured: false,
-            public_key: None,
-            fingerprint: None,
-        }));
-    };
-    match crate::ssh_key::derive_public_key(&private_key) {
-        Ok((public_key, fingerprint)) => Ok(Json(SshKeyInfo {
-            configured: true,
-            public_key: Some(public_key),
-            fingerprint: Some(fingerprint),
-        })),
-        Err(e) => Err(AppError::internal(format!(
-            "invalid {}: {e}",
-            crate::ssh_key::SSH_PRIVATE_KEY_ENV
-        ))),
-    }
 }
 
 fn file_response(content: crate::project_files::FileContent) -> Response {

@@ -61,7 +61,7 @@ async fn internal_error_keeps_cause_and_place_of_question_mark() {
 fn file_errors_map_to_status_codes() {
     use crate::project_files::FileError;
     let status = |e: FileError| match AppError::from(e) {
-        AppError::Status(code) => code,
+        AppError::Status(code) | AppError::Text(code, _) => code,
         AppError::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     };
     assert_eq!(

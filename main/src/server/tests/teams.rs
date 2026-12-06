@@ -259,7 +259,7 @@ async fn teams_list_shows_members_and_projects() {
         "/projects",
         &alice,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/t.git", "team_id": team}),
+        serde_json::json!({"name": "t", "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -276,6 +276,6 @@ async fn teams_list_shows_members_and_projects() {
         .collect();
     members.sort();
     assert_eq!(members, vec!["alice", "bob", "root"]);
-    assert_eq!(t["projects"][0]["git_url"], "https://example.com/t.git");
+    assert_eq!(t["projects"][0]["name"], "t");
     cleanup(&file).await;
 }

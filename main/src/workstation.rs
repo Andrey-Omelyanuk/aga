@@ -5,19 +5,53 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use crate::agent::Executor;
 use crate::chat::StationAccess;
 use crate::cluster::Cluster;
+use crate::scope::CoreAccess;
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// Где выполнить команду агента: способ исполнения (под станции) и кем
-/// агент станции приходится (держатель или гость — оба хозяева на станции).
+/// Где выполнить команду агента: способ исполнения (под станции), кем
+/// агент станции приходится (держатель или гость — оба хозяева на станции)
+/// и доступ команды к ресурсам ядра.
 #[derive(Debug, Clone)]
 pub struct Placement {
     pub executor: Executor,
     pub access: StationAccess,
+    /// Доступ команды к ядру (git проектов) от имени пользователя агента;
+    /// None — адрес ядра для станций не задан (`AGA_STATION_CORE_URL`).
+    pub core: Option<CoreAccess>,
+    /// Отзыв доступа: срабатывает, когда место команды отброшено — команда
+    /// кончилась, и выданный ей доступ больше не действует. Поле не читают:
+    /// оно держится ради `Drop`.
+    #[allow(dead_code)]
+    pub revoke: Option<Arc<OnDrop>>,
+}
+
+/// Действие при отбрасывании: отзыв доступа команды к ядру.
+pub struct OnDrop(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl OnDrop {
+    pub fn new(action: impl FnOnce() + Send + 'static) -> Self {
+        Self(std::sync::Mutex::new(Some(Box::new(action))))
+    }
+}
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        if let Some(action) = self.0.lock().ok().and_then(|mut a| a.take()) {
+            action();
+        }
+    }
+}
+
+impl std::fmt::Debug for OnDrop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnDrop")
+    }
 }
 
 /// Станции агента. Реализует рантайм от имени пользователя, которого

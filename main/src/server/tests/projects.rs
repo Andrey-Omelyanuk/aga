@@ -11,7 +11,7 @@ async fn participant_sees_all_projects_via_api() {
         "/projects",
         &headers,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/a.git", "team_id": team}),
+        serde_json::json!({"name": "a", "team_id": team}),
     )
     .await;
     let (status, _) = get("/projects", &headers, state.clone()).await;
@@ -28,7 +28,7 @@ async fn participant_creates_project_visible_to_others() {
         "/projects",
         &alice,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/a.git", "team_id": team}),
+        serde_json::json!({"name": "a", "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -36,7 +36,7 @@ async fn participant_creates_project_visible_to_others() {
     let bob = auth_headers("bob", &["participant"]);
     let (status, body) = get("/projects", &bob, state.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("example.com/a.git"));
+    assert!(body.contains("\"name\":\"a\""), "{body}");
     cleanup(&file).await;
 }
 
@@ -44,14 +44,14 @@ async fn participant_creates_project_visible_to_others() {
 async fn post_project(
     state: &AppState,
     headers: &HeaderMap,
-    git_url: &str,
+    name: &str,
     team: Option<i64>,
 ) -> (StatusCode, String) {
     post_json(
         "/projects",
         headers,
         state.clone(),
-        serde_json::json!({ "git_url": git_url, "team_id": team }),
+        serde_json::json!({ "name": name, "team_id": team }),
     )
     .await
 }
@@ -62,7 +62,7 @@ async fn team_project(state: &AppState, alice: &HeaderMap, bob_id: Option<i64>) 
     if let Some(bob_id) = bob_id {
         join_team(state, team, bob_id).await;
     }
-    let (status, body) = post_project(state, alice, "https://example.com/p.git", Some(team)).await;
+    let (status, body) = post_project(state, alice, "p", Some(team)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     (team, json_get(&body, &["id"]).unwrap().as_i64().unwrap())
 }
@@ -83,12 +83,11 @@ async fn project_is_created_with_team() {
     let alice = auth_headers("alice", &["participant"]);
     let team = create_team(&alice, &state).await;
     // Без команды или с неизвестной — 400.
-    let (status, _) = post_project(&state, &alice, "https://example.com/a.git", None).await;
+    let (status, _) = post_project(&state, &alice, "a", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = post_project(&state, &alice, "https://example.com/a.git", Some(999)).await;
+    let (status, _) = post_project(&state, &alice, "a", Some(999)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, body) =
-        post_project(&state, &alice, "https://example.com/a.git", Some(team)).await;
+    let (status, body) = post_project(&state, &alice, "a", Some(team)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json_get(&body, &["team_id"]).unwrap(), team);
     let id = json_get(&body, &["id"]).unwrap();
@@ -103,11 +102,11 @@ async fn project_is_created_only_with_team_its_author_belongs_to() {
     let alice = auth_headers("alice", &["participant"]);
     let bob = auth_headers("bob", &["participant"]);
     let team = create_team(&alice, &state).await;
-    let (status, _) = post_project(&state, &bob, "https://example.com/b.git", Some(team)).await;
+    let (status, _) = post_project(&state, &bob, "b", Some(team)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // Глобальному админу — любая команда.
     let admin = auth_headers("root", &["admin"]);
-    let (status, _) = post_project(&state, &admin, "https://example.com/b.git", Some(team)).await;
+    let (status, _) = post_project(&state, &admin, "b", Some(team)).await;
     assert_eq!(status, StatusCode::OK);
     cleanup(&file).await;
 }
@@ -117,8 +116,8 @@ async fn one_team_runs_several_projects() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);
     let team = create_team(&alice, &state).await;
-    for url in ["https://example.com/1.git", "https://example.com/2.git"] {
-        let (status, _) = post_project(&state, &alice, url, Some(team)).await;
+    for name in ["one", "two"] {
+        let (status, _) = post_project(&state, &alice, name, Some(team)).await;
         assert_eq!(status, StatusCode::OK);
     }
     let (_, body) = get(&format!("/teams/{team}"), &alice, state.clone()).await;
@@ -241,5 +240,59 @@ async fn user_outside_project_team_cannot_write_in_project_chats() {
     // Читать — может: видимость открытая.
     let (status, _) = get(&format!("/chats/{session}"), &carol, state.clone()).await;
     assert_eq!(status, StatusCode::OK);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn project_is_created_with_name_and_without_git_repo() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let team = create_team(&alice, &state).await;
+    let (status, body) = post_project(&state, &alice, " app ", Some(team)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_get(&body, &["name"]).unwrap(), "app");
+    assert_eq!(json_get(&body, &["has_git"]).unwrap(), false);
+    assert_eq!(
+        json_get(&body, &["git_path"]).unwrap(),
+        serde_json::Value::Null
+    );
+    let id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    assert!(!state.git.repo_path(id).exists());
+    // Без имени проекта нет.
+    let (status, _) = post_project(&state, &alice, "  ", Some(team)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn project_with_taken_name_is_not_created() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let team = create_team(&alice, &state).await;
+    let (status, _) = post_project(&state, &alice, "app", Some(team)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post_project(&state, &alice, "app", Some(team)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, body) = get("/projects", &alice, state.clone()).await;
+    assert_eq!(body.matches("\"name\":\"app\"").count(), 1, "{body}");
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn sessions_open_and_messages_are_written_in_project_without_git_repo() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let (_, project) = team_project(&state, &alice, None).await;
+    let (status, body) = open_session(&state, &alice, project).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let chat = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let (status, body) = post_json(
+        &format!("/chats/{chat}/messages"),
+        &alice,
+        state.clone(),
+        serde_json::json!({"body": "проект без git"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     cleanup(&file).await;
 }

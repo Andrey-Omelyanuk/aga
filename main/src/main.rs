@@ -7,6 +7,7 @@ mod cluster;
 mod config;
 mod context;
 mod git_changes;
+mod git_host;
 mod llm;
 mod mcp;
 mod project_files;
@@ -15,7 +16,6 @@ mod scope;
 mod seed;
 mod server;
 mod shell;
-mod ssh_key;
 mod sso_users;
 mod trace;
 mod workstation;
@@ -219,6 +219,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         centrifuge,
         sso_verifier,
         front_url,
+        git: git_host::GitHost::from_env(&db_path),
     };
 
     // Создаём роутер

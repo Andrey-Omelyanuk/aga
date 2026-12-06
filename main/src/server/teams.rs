@@ -25,7 +25,7 @@ pub struct MemberView {
 #[derive(Serialize)]
 pub struct TeamProjectView {
     pub id: i64,
-    pub git_url: String,
+    pub name: String,
 }
 
 /// Команда в API: члены с именами, проекты команды.
@@ -57,7 +57,7 @@ async fn view(state: &AppState, team: Team) -> Result<TeamView, AppError> {
         .into_iter()
         .map(|p| TeamProjectView {
             id: p.id,
-            git_url: p.git_url,
+            name: p.name,
         })
         .collect();
     Ok(TeamView {

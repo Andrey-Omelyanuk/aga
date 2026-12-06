@@ -5,7 +5,7 @@
 //! - `migrations` — миграции старых БД (`migrate_*`);
 //! - `tasks` — задачи, трасса, токены LLM, прерванные задачи;
 //! - `human` — human-запросы (`ask_human`);
-//! - `projects` — проекты (git-URL);
+//! - `projects` — проекты: имя, команда, git в ядре, внешний репозиторий;
 //! - `teams` — команды: члены, история состава, команда проекта;
 //! - `agents` — агенты, привязанные к пользователям: настройки, промпт и
 //!   LLM-конфиг агента, выключатель;
@@ -32,6 +32,20 @@ mod types;
 use migrations::*;
 pub use teams::Actor;
 pub use types::*;
+
+/// Схема проектов (и цель миграции старых БД с `git_url`).
+pub(super) const PROJECTS_DDL: &str = r#"
+    CREATE TABLE IF NOT EXISTS projects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        team_id INTEGER REFERENCES teams(id),
+        has_git INTEGER NOT NULL DEFAULT 0,
+        external_url TEXT,
+        external_key TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+"#;
 
 #[cfg(test)]
 mod tests;
@@ -112,19 +126,9 @@ impl TraceStore {
         .execute(&pool)
         .await?;
 
-        // Таблица проектов - ключ это git-репозиторий проекта
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS projects (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                git_url TEXT NOT NULL UNIQUE,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-            "#,
-        )
-        .execute(&pool)
-        .await?;
+        // Проекты: имя уникально; git-репозиторий в ядре необязателен
+        // (`has_git`), внешний репозиторий — необязательный адрес и ключ.
+        sqlx::query(PROJECTS_DDL).execute(&pool).await?;
 
         // Миграция: проект раньше задавался путём к docker-compose на хосте;
         // теперь он задаётся git-URL, который воркстейшн клонирует в свой под.
@@ -160,6 +164,7 @@ impl TraceStore {
         .await?;
         migrate_drop_team_roles(&pool).await?;
         migrate_projects_team_column(&pool).await?;
+        migrate_projects_to_names(&pool).await?;
         // История состава команды: кто, когда и кого добавил или убрал. Имена
         // — снимок на момент правки (переименование учётки историю не
         // искажает). Проекты команды в историю не пишутся.

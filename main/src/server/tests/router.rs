@@ -57,11 +57,7 @@ async fn participant_cannot_change_platform_settings() {
         )
         .await
         .unwrap();
-    let project_id = state
-        .trace_store
-        .upsert_project("https://example.com/a.git", team)
-        .await
-        .unwrap();
+    let project_id = state.trace_store.create_project("a", team).await.unwrap();
 
     let forbidden = [
         post_json("/llms", &alice, state.clone(), llm.clone())
@@ -133,6 +129,8 @@ async fn every_route_except_auth_and_healthz_requires_token() {
         "/llms",
         "/mcp-servers",
         "/workstations",
+        // git станций — без доступа команды агента тоже 401.
+        "/git/1.git/info/refs?service=git-upload-pack",
     ] {
         let (status, _) = get(uri, &none, state.clone()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");

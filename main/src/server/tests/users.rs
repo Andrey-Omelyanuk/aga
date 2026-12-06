@@ -332,7 +332,7 @@ async fn deactivated_user_cannot_write_in_chats() {
         "/projects",
         &auth_headers("root", &["admin"]),
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/d.git", "team_id": team}),
+        serde_json::json!({"name": "d", "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

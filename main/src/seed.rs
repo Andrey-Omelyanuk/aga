@@ -185,16 +185,35 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|e| format!("agent alice: {e:?}"))?;
 
-    // --- Проекты (git-URL) с командой.
-    let p1 = trace
-        .upsert_project("https://example.com/backend.git", core)
+    // --- Проекты с командой. git-репозиторий в ядре — у backend (пустой) и
+    // mobx-model-ui (README в первом коммите: с него станция ставит проект в
+    // e2e); mobile — без git, только файлы и чаты. У mobx-model-ui —
+    // внешний репозиторий без ключа.
+    let p1 = trace.create_project("backend", core).await?;
+    let p2 = trace.create_project("mobile", core).await?;
+    let p3 = trace.create_project("mobx-model-ui", ui).await?;
+    trace
+        .set_project_external(
+            p3,
+            Some("git@github.com:Andrey-Omelyanuk/mobx-model-ui.git"),
+            None,
+        )
         .await?;
-    let p2 = trace
-        .upsert_project("https://example.com/mobile.git", core)
-        .await?;
-    let p3 = trace
-        .upsert_project("git@github.com:Andrey-Omelyanuk/mobx-model-ui.git", ui)
-        .await?;
+    let git = crate::git_host::GitHost::from_env(db_path);
+    // Сид — полный сброс: репозитории прежнего сида уходят вместе с БД.
+    let _ = std::fs::remove_dir_all(git.root());
+    git.create(p1).await?;
+    trace.set_project_git(p1).await?;
+    git.create(p3).await?;
+    git.seed_files(
+        p3,
+        &[(
+            "README.md",
+            "# mobx-model-ui\n\nUI-библиотека на mobx (тестовый набор aga).\n",
+        )],
+    )
+    .await?;
+    trace.set_project_git(p3).await?;
 
     // --- Станции: готовые (контейнеры ws-1/ws-2 dev-стенда). ws-1 держит
     // alice (её агент-замена занял станцию под backend) и пустила bob

@@ -1,0 +1,360 @@
+//! Git проектов в ядре. Ядро хранит bare-репозиторий проекта (`<корень>/<id>.git`,
+//! корень — env `AGA_GIT_ROOT` или `git/` рядом с БД) и раздаёт его станциям по
+//! smart HTTP (`git http-backend`, см. `server/git.rs`): станции клонируют,
+//! тянут и пушат только туда. Внешний репозиторий (GitHub и т.п.) —
+//! необязательный адрес проекта: отправку туда и подтягивание оттуда делает
+//! админ, ключ к нему хранит ядро и на станции не отдаёт.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use base64::Engine;
+use tokio::process::Command;
+
+/// Предел времени git-операции ядра с внешним репозиторием: зависший сервер
+/// не должен держать запрос админа бесконечно.
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Хранилище git-репозиториев проектов.
+#[derive(Debug, Clone)]
+pub struct GitHost {
+    root: PathBuf,
+}
+
+/// Внешний репозиторий проекта: адрес и ключ к нему. Ключ — приватный
+/// SSH-ключ (адрес ssh/`user@host:path`) или токен (адрес http(s): уходит
+/// паролем basic-авторизации).
+#[derive(Debug, Clone, Copy)]
+pub struct External<'a> {
+    pub url: &'a str,
+    pub key: Option<&'a str>,
+}
+
+/// Сбой операции с внешним репозиторием: причина уходит админу текстом.
+#[derive(Debug, thiserror::Error)]
+pub enum GitError {
+    /// Подтягивание не перематывает ветку вперёд: ветки разошлись.
+    #[error("{0}")]
+    NotFastForward(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl GitHost {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Корень репозиториев: env `AGA_GIT_ROOT`, иначе `git/` рядом с БД.
+    pub fn from_env(db_path: &str) -> Self {
+        let root = std::env::var("AGA_GIT_ROOT")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(db_path)
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("git")
+            });
+        Self::new(root)
+    }
+
+    /// Абсолютный корень (для `GIT_PROJECT_ROOT` http-backend).
+    pub fn root(&self) -> PathBuf {
+        std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone())
+    }
+
+    /// Имя репозитория проекта в адресе и на диске.
+    pub fn repo_name(project_id: i64) -> String {
+        format!("{project_id}.git")
+    }
+
+    pub fn repo_path(&self, project_id: i64) -> PathBuf {
+        self.root().join(Self::repo_name(project_id))
+    }
+
+    /// Завести пустой bare-репозиторий проекта (ветка по умолчанию — main).
+    /// Пуш по HTTP включён явно: `http-backend` иначе пускает его только с
+    /// `REMOTE_USER`, а права проверяет ядро до запуска backend'а.
+    pub async fn create(&self, project_id: i64) -> Result<(), GitError> {
+        std::fs::create_dir_all(self.root())
+            .map_err(|e| GitError::Failed(format!("корень git {}: {e}", self.root().display())))?;
+        let path = self.repo_path(project_id);
+        let path_str = path.to_string_lossy().to_string();
+        git(
+            &["init", "-q", "--bare", "-b", "main", &path_str],
+            &[],
+            None,
+        )
+        .await?;
+        git_in(&path, &["config", "http.receivepack", "true"], &[]).await?;
+        Ok(())
+    }
+
+    /// Положить в пустой репозиторий проекта первый коммит с файлами (сид).
+    pub async fn seed_files(
+        &self,
+        project_id: i64,
+        files: &[(&str, &str)],
+    ) -> Result<(), GitError> {
+        let work = std::env::temp_dir().join(format!("aga-seed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&work).map_err(|e| GitError::Failed(e.to_string()))?;
+        for (name, content) in files {
+            let file = work.join(name);
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| GitError::Failed(e.to_string()))?;
+            }
+            std::fs::write(file, content).map_err(|e| GitError::Failed(e.to_string()))?;
+        }
+        let result = async {
+            git_in(&work, &["init", "-q", "-b", "main"], &[]).await?;
+            git_in(&work, &["add", "-A"], &[]).await?;
+            git_in(
+                &work,
+                &[
+                    "-c",
+                    "user.name=aga",
+                    "-c",
+                    "user.email=aga@localhost",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "init",
+                ],
+                &[],
+            )
+            .await?;
+            let repo = self.repo_path(project_id).to_string_lossy().to_string();
+            git_in(&work, &["push", "-q", &repo, "HEAD:refs/heads/main"], &[]).await
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&work);
+        result.map(|_| ())
+    }
+
+    /// Отправить ветку репозитория проекта во внешний репозиторий.
+    pub async fn push_external(
+        &self,
+        project_id: i64,
+        external: External<'_>,
+        branch: &str,
+    ) -> Result<(), GitError> {
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        self.with_external(external, |env| {
+            let repo = self.repo_path(project_id);
+            let url = external.url.to_string();
+            async move { git_in(&repo, &["push", "-q", "--", &url, &refspec], &env).await }
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Подтянуть ветку из внешнего репозитория в репозиторий проекта —
+    /// только перемоткой вперёд: разошедшиеся ветки не сливаются, админ видит
+    /// причину. Пустой репозиторий проекта получает ветку целиком, и если
+    /// ветки по умолчанию ещё нет, по умолчанию становится она.
+    pub async fn pull_external(
+        &self,
+        project_id: i64,
+        external: External<'_>,
+        branch: &str,
+    ) -> Result<(), GitError> {
+        let repo = self.repo_path(project_id);
+        let remote_ref = format!("refs/heads/{branch}");
+        self.with_external(external, |env| {
+            let repo = repo.clone();
+            let url = external.url.to_string();
+            let remote_ref = remote_ref.clone();
+            async move { git_in(&repo, &["fetch", "-q", "--", &url, &remote_ref], &env).await }
+        })
+        .await?;
+        let fetched = git_in(&repo, &["rev-parse", "FETCH_HEAD"], &[]).await?;
+        let fetched = fetched.trim();
+        let local_ref = format!("refs/heads/{branch}");
+        let local = git_in(&repo, &["rev-parse", "--verify", "-q", &local_ref], &[])
+            .await
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(local) = &local {
+            let ancestor =
+                git_status_in(&repo, &["merge-base", "--is-ancestor", local, fetched]).await?;
+            if !ancestor {
+                return Err(GitError::NotFastForward(format!(
+                    "ветка {branch} разошлась с внешним репозиторием: подтягивание без \
+                     перемотки вперёд не делается — сведите ветки и повторите"
+                )));
+            }
+        }
+        let old = local.unwrap_or_default();
+        git_in(&repo, &["update-ref", &local_ref, fetched, &old], &[]).await?;
+        // Пустой репозиторий: HEAD указывает на несуществующую main — клон
+        // взял бы пустое дерево. Ветка по умолчанию — подтянутая.
+        let head = git_in(&repo, &["symbolic-ref", "HEAD"], &[]).await?;
+        if git_in(&repo, &["rev-parse", "--verify", "-q", head.trim()], &[])
+            .await
+            .is_err()
+        {
+            git_in(&repo, &["symbolic-ref", "HEAD", &local_ref], &[]).await?;
+        }
+        Ok(())
+    }
+
+    /// Окружение git для доступа к внешнему репозиторию по ключу: SSH-ключ —
+    /// временным файлом (0600) для этой операции, токен — заголовком
+    /// basic-авторизации для этого адреса. Без ключа — как есть.
+    async fn with_external<F, Fut>(&self, external: External<'_>, op: F) -> Result<String, GitError>
+    where
+        F: FnOnce(Vec<(String, String)>) -> Fut,
+        Fut: std::future::Future<Output = Result<String, GitError>>,
+    {
+        let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), "0".to_string())];
+        let Some(key) = external.key.filter(|k| !k.trim().is_empty()) else {
+            return op(env).await;
+        };
+        let url = external.url;
+        if url.starts_with("http://") || url.starts_with("https://") {
+            let basic =
+                base64::engine::general_purpose::STANDARD.encode(format!("aga:{}", key.trim()));
+            env.extend([
+                ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+                (
+                    "GIT_CONFIG_KEY_0".to_string(),
+                    format!("http.{url}.extraHeader"),
+                ),
+                (
+                    "GIT_CONFIG_VALUE_0".to_string(),
+                    format!("Authorization: Basic {basic}"),
+                ),
+            ]);
+            return op(env).await;
+        }
+        let keys = self.root().join(".keys");
+        std::fs::create_dir_all(&keys).map_err(|e| GitError::Failed(e.to_string()))?;
+        let file = keys.join(uuid::Uuid::new_v4().to_string());
+        write_private(&file, &format!("{}\n", key.trim_end()))
+            .map_err(|e| GitError::Failed(format!("ключ внешнего репозитория: {e}")))?;
+        let known = keys.join("known_hosts");
+        env.push((
+            "GIT_SSH_COMMAND".to_string(),
+            format!(
+                "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes \
+                 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={}",
+                crate::shell::quote(&file.to_string_lossy()),
+                crate::shell::quote(&known.to_string_lossy())
+            ),
+        ));
+        let result = op(env).await;
+        let _ = std::fs::remove_file(&file);
+        result
+    }
+}
+
+/// Файл только для владельца (ключ не должен читаться другими).
+fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(content.as_bytes())
+}
+
+/// Имя ветки, которое можно подставить в refspec: без пробелов, `..`,
+/// управляющих символов и спецсимволов refspec; не начинается с `-` и `/`.
+pub fn valid_branch(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with(['-', '/', '.'])
+        && !name.ends_with(['/', '.'])
+        && !name.ends_with(".lock")
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.contains("@{")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+}
+
+/// git с аргументами: stdout при успехе, иначе stderr причиной.
+async fn git(
+    args: &[&str],
+    env: &[(String, String)],
+    dir: Option<&Path>,
+) -> Result<String, GitError> {
+    let mut cmd = Command::new("git");
+    if let Some(dir) = dir {
+        cmd.arg("-C").arg(dir);
+    }
+    cmd.args(args)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| {
+            GitError::Failed(format!(
+                "git {}: дольше {} с",
+                args.join(" "),
+                GIT_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|e| GitError::Failed(format!("git не запустился: {e}")))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(GitError::Failed(if err.is_empty() {
+            format!("git {} завершился с ошибкой", args.first().unwrap_or(&""))
+        } else {
+            err
+        }))
+    }
+}
+
+async fn git_in(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String, GitError> {
+    git(args, env, Some(dir)).await
+}
+
+/// Код выхода git как «да/нет» (merge-base --is-ancestor: 0 — да, 1 — нет).
+async fn git_status_in(dir: &Path, args: &[&str]) -> Result<bool, GitError> {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map_err(|e| GitError::Failed(format!("git не запустился: {e}")))?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GitError::Failed(format!(
+            "git {} завершился с ошибкой",
+            args.join(" ")
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_names_safe_for_refspec_only() {
+        for ok in ["main", "feature/auth", "release-1.2", "a_b"] {
+            assert!(valid_branch(ok), "{ok}");
+        }
+        for bad in [
+            "", "-x", "/a", "a/", "a..b", "a b", "a:b", "a~1", "x.lock", "a@{1}", ".hidden",
+        ] {
+            assert!(!valid_branch(bad), "{bad}");
+        }
+    }
+}

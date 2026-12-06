@@ -130,6 +130,21 @@ impl ChatStore {
         .execute(&pool)
         .await?;
 
+        // Доступ команды агента к ресурсам ядра (git проектов): выдаётся на
+        // время команды от имени пользователя агента и отзывается, когда она
+        // кончилась; срок — страховка на случай падения рантайма.
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS station_tokens (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES chat_users(id),
+                expires_at DATETIME NOT NULL
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
         // Сессии: корневой чат проекта. Станции у сессии нет — станции под
         // работу занимают агенты. Сессионные поля (result_id, closed_at)
         // живут здесь, а не в chats.
@@ -400,6 +415,7 @@ impl ChatStore {
             "chat_participants",
             "sessions",
             "workstation_guests",
+            "station_tokens",
             "chats",
             "workstations",
             "chat_users",

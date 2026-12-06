@@ -250,3 +250,65 @@ pub(super) async fn migrate_human_request_chat_columns(
     }
     Ok(())
 }
+
+/// Миграция старых БД: проект задавался внешним git-URL (`git_url`, уникален).
+/// Теперь у проекта имя, git — в ядре, внешний репозиторий — необязательный
+/// адрес. Таблица пересобирается: имя — последний сегмент URL без `.git`
+/// (тёзкам дописывается `#id`), прежний URL становится внешним адресом,
+/// git-репозиторий в ядре админ заводит заново.
+pub(super) async fn migrate_projects_to_names(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let cols: Vec<String> = sqlx::query("PRAGMA table_info(projects)")
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|r| r.get::<String, _>("name"))
+        .collect();
+    if !cols.iter().any(|c| c == "git_url") {
+        return Ok(());
+    }
+    let rows = sqlx::query("SELECT id, git_url FROM projects ORDER BY id")
+        .fetch_all(pool)
+        .await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("ALTER TABLE projects RENAME TO projects_old")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(super::PROJECTS_DDL).execute(&mut *tx).await?;
+    let mut taken = std::collections::HashSet::new();
+    for r in rows {
+        let id: i64 = r.get("id");
+        let url: String = r.get("git_url");
+        let mut name = project_name_from_url(&url);
+        if !taken.insert(name.clone()) {
+            name = format!("{name}#{id}");
+            taken.insert(name.clone());
+        }
+        sqlx::query(
+            "INSERT INTO projects (id, name, team_id, external_url, created_at, updated_at) \
+             SELECT id, ?, team_id, git_url, created_at, updated_at FROM projects_old WHERE id = ?",
+        )
+        .bind(&name)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query("DROP TABLE projects_old")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+/// Имя проекта из git-URL: последний сегмент пути без `.git`.
+fn project_name_from_url(url: &str) -> String {
+    let tail = url
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or(url);
+    let name = tail.strip_suffix(".git").unwrap_or(tail);
+    if name.is_empty() {
+        url.to_string()
+    } else {
+        name.to_string()
+    }
+}

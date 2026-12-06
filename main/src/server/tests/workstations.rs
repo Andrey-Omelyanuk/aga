@@ -266,7 +266,7 @@ async fn person_opens_session_by_project_without_choosing_station() {
         "/projects",
         &alice,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/s.git", "team_id": team}),
+        serde_json::json!({"name": "s", "team_id": team}),
     )
     .await;
     let project_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
@@ -311,7 +311,7 @@ async fn opening_session_neither_takes_station_nor_deploys_project() {
         "/projects",
         &alice,
         state.clone(),
-        serde_json::json!({"git_url": "https://example.com/s.git", "team_id": team}),
+        serde_json::json!({"name": "s", "team_id": team}),
     )
     .await;
     let project_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
@@ -340,6 +340,47 @@ async fn opening_session_neither_takes_station_nor_deploys_project() {
         serde_json::json!({"project_id": project_id}),
     )
     .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn station_has_no_aga_ssh_key() {
+    let (mut state, file) = test_state(true).await;
+    // kubectl — заглушка: записывает аргументы и манифест, отвечает успехом.
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("kubectl.log");
+    let fake = dir.path().join("kubectl");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {0}\ncat >> {0}\nexit 0\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    state.cluster.kubectl = fake.to_string_lossy().to_string();
+    let admin = auth_headers("root", &["admin"]);
+    let (status, body) = post_json(
+        "/workstations",
+        &admin,
+        state.clone(),
+        serde_json::json!({"name": "w1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json_get(&body, &["secret"]).unwrap(),
+        serde_json::Value::Null
+    );
+    let applied = std::fs::read_to_string(&log).unwrap();
+    assert!(applied.contains("kind: Pod"), "{applied}");
+    for needle in ["aga-ssh", "id_ed25519", "/etc/secrets", "kind: Secret"] {
+        assert!(!applied.contains(needle), "{needle}: {applied}");
+    }
+    // Публичного SSH-ключа aga больше нет.
+    let (status, _) = get("/settings/ssh-key", &admin, state.clone()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     cleanup(&file).await;
 }

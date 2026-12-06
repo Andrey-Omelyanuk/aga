@@ -295,6 +295,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn station_changes_are_shown_against_default_branch_of_project_repo_in_core() {
+        // Репозиторий проекта в ядре (bare, ветка по умолчанию main) и клон
+        // станции: изменения считаются от main ядра — origin клона.
+        let dir = tempfile::tempdir().unwrap();
+        let core = dir.path().join("1.git");
+        let seed = dir.path().join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        init_repo(&seed);
+        std::fs::write(seed.join("README.md"), "core\n").unwrap();
+        commit_all(&seed, "init");
+        git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                seed.to_str().unwrap(),
+                core.to_str().unwrap(),
+            ],
+        );
+        let root = dir.path().join("project");
+        git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                core.to_str().unwrap(),
+                root.to_str().unwrap(),
+            ],
+        );
+        git(&root, &["config", "user.email", "test@test"]);
+        git(&root, &["config", "user.name", "test"]);
+        git(&root, &["checkout", "-q", "-b", "ws-1"]);
+        std::fs::write(root.join("README.md"), "station\n").unwrap();
+        commit_all(&root, "work");
+        let s = changes(&Executor::Sh, root.to_str().unwrap())
+            .await
+            .unwrap();
+        assert!(s.diff.contains("-core"), "{}", s.diff);
+        assert!(s.diff.contains("+station"), "{}", s.diff);
+    }
+
+    #[tokio::test]
     async fn changes_show_untracked_file_as_added() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

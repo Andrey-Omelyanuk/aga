@@ -96,10 +96,10 @@ pub fn kubectl_exec_args(namespace: &str, pod: &str, command: &str) -> Vec<Strin
 
 /// Аргументы для `docker exec` в контейнер воркстейшна. В отличие от kubectl,
 /// docker exec разделитель `--` не понимает — команда идёт сразу после имени.
-/// Команды агента выполняются от uid/gid 1000 (владелец bind-mount на хосте dev),
-/// чтобы файлы проекта принадлежали хостовому пользователю, а не root. uid 1000
-/// в образе воркстейшна — пользователь `aga` с home `/home/aga` (Dockerfile),
-/// поэтому у агента есть свой `~/.ssh` с ключом от `inject_ssh_key`.
+/// Служебные команды ядра в станции выполняются от uid/gid 1000 (владелец
+/// bind-mount на хосте dev), чтобы файлы проекта принадлежали хостовому
+/// пользователю, а не root. uid 1000 в образе воркстейшна — пользователь
+/// `aga` с home `/home/aga` (Dockerfile).
 pub fn docker_exec_args(container: &str, command: &str) -> Vec<String> {
     vec![
         "exec".to_string(),
@@ -684,6 +684,8 @@ pub struct Agent {
     /// Имя пользователя, от которого агент пишет в чате (без `@`): упоминание
     /// этого имени — обращение к самому агенту.
     chat_name: Option<String>,
+    /// Заметка рантайма в системный промпт (проект чата и его git).
+    note: Option<String>,
     /// Можно ли начинать следующий шаг (рантайм: пользователь агента всё ещё
     /// активен). None — всегда можно.
     keep_going: Option<KeepGoing>,
@@ -777,6 +779,7 @@ impl Agent {
             thread_starter: None,
             command_timeout: command_timeout(),
             chat_name: None,
+            note: None,
             keep_going: None,
         }
     }
@@ -821,6 +824,13 @@ impl Agent {
         self
     }
 
+    /// Заметка рантайма в системный промпт (например, где git-репозиторий
+    /// проекта чата). None — без заметки.
+    pub fn with_note(mut self, note: Option<String>) -> Self {
+        self.note = note;
+        self
+    }
+
     /// Проверка перед каждым шагом: ответила «нет» — агент доделывает
     /// текущий шаг и новый не начинает (`AgentOutcome::Stopped`).
     pub fn with_keep_going(mut self, keep_going: KeepGoing) -> Self {
@@ -847,6 +857,10 @@ impl Agent {
                  не пересылай и не переспрашивай.\n"
             ),
             None => String::new(),
+        };
+        let identity = match &self.note {
+            Some(note) => format!("{identity}{note}\n"),
+            None => identity,
         };
         format!(
             "{}\n\n{identity}{}\n{}\nРазрешённые инструменты: {tools}.",
@@ -1351,7 +1365,12 @@ impl Agent {
     fn process(&self, command: &str, interactive: bool, place: Option<&Placement>) -> Command {
         match place {
             Some(place) => {
-                let wrapped = scope::station_command(&place.access, &self.station_root, command);
+                let wrapped = scope::station_command(
+                    &place.access,
+                    &self.station_root,
+                    place.core.as_ref(),
+                    command,
+                );
                 exec_command(&place.executor, &wrapped, interactive, RunAs::Root)
             }
             None => exec_command(&self.executor, command, interactive, RunAs::Station),
@@ -1984,6 +2003,8 @@ mod tests {
                     None => Ok(Placement {
                         executor: Executor::Sh,
                         access: StationAccess::Holder,
+                        core: None,
+                        revoke: None,
                     }),
                 }
             })
@@ -1997,6 +2018,8 @@ mod tests {
                     None => Ok(Placement {
                         executor: Executor::Sh,
                         access: StationAccess::Holder,
+                        core: None,
+                        revoke: None,
                     }),
                 }
             })

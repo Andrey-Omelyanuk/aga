@@ -57,6 +57,13 @@ FROM docker:27-cli AS docker-cli
 # Финальный образ
 FROM debian:bookworm-slim
 
+# git: репозитории проектов в ядре (`git http-backend` для станций, отправка
+# во внешний репозиторий и подтягивание оттуда); ssh — внешние адреса
+# git@host:path с ключом проекта.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 # Создаём пользователя для запуска
 RUN useradd -r -u 1000 -g nogroup aga
 

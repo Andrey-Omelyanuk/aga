@@ -40,12 +40,21 @@ pub struct HumanRequest {
     pub chat_id: i64,
 }
 
+/// Проект: имя, команда, git-репозиторий в ядре (необязателен — проект
+/// может состоять только из файлов и чатов) и необязательный внешний
+/// репозиторий, который ведёт админ.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: i64,
-    pub git_url: String,
+    pub name: String,
     /// Команда проекта: её члены открывают сессии и пишут в чатах проекта.
     pub team_id: Option<i64>,
+    /// Есть ли у проекта git-репозиторий в ядре (заводит админ).
+    pub has_git: bool,
+    /// Адрес внешнего репозитория (GitHub и т.п.).
+    pub external_url: Option<String>,
+    /// Ключ к внешнему репозиторию: наружу не отдаётся (write-only).
+    pub external_key: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

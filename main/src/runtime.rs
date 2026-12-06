@@ -51,6 +51,7 @@ use crate::chat::{mentioned_names, ChatStore, StationError, Workstation, KIND_ST
 use crate::cluster::Cluster;
 use crate::config::{Config, RoleConfig};
 use crate::llm::LlmClient;
+use crate::scope::CoreAccess;
 use crate::trace::{AgentDef, TraceStore};
 use crate::workstation::{executor_for_workstation, BoxFuture, Placement, Stations};
 
@@ -158,6 +159,9 @@ pub struct AgentRuntime {
     centrifuge: CentrifugeClient,
     state: Arc<RuntimeState>,
     permits: Arc<Semaphore>,
+    /// Адрес ядра для станций (`AGA_STATION_CORE_URL`); None — доступа
+    /// команд к git ядра нет.
+    station_core_url: Option<String>,
 }
 
 impl AgentRuntime {
@@ -176,6 +180,7 @@ impl AgentRuntime {
             centrifuge,
             state: Arc::new(RuntimeState::default()),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_AGENT_RUNS)),
+            station_core_url: None,
         }
     }
 
@@ -500,6 +505,7 @@ impl AgentRuntime {
         )
         .with_thread_starter(self.thread_starter(job))
         .with_chat_name(&user_name)
+        .with_note(self.project_note(job.chat_id).await)
         .with_keep_going(self.keep_going(job.author_id));
 
         let _ = self
@@ -617,11 +623,38 @@ impl AgentRuntime {
 impl AgentRuntime {
     /// Станции агента от имени пользователя `user_id`; сообщения о передаче и
     /// приглашении уходят в чат `chat_id`.
+    /// Адрес ядра, как его видят станции: с ним команды агента получают
+    /// доступ к git проектов в ядре (`AGA_STATION_CORE_URL`).
+    pub fn with_station_core_url(mut self, url: Option<String>) -> Self {
+        self.station_core_url = url
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty());
+        self
+    }
+
+    /// Заметка агенту о проекте чата: где его git-репозиторий в ядре. Нет
+    /// проекта, git или адреса ядра для станций — заметки нет.
+    async fn project_note(&self, chat_id: i64) -> Option<String> {
+        self.station_core_url.as_ref()?;
+        let project_id = self.chat_store.project_id_for_chat(chat_id).await.ok()??;
+        let project = self.trace_store.get_project(project_id).await.ok()??;
+        if !project.has_git {
+            return None;
+        }
+        Some(format!(
+            "Проект этого чата — «{}». Его git-репозиторий хранит ядро: \
+             $AGA_URL/git/{}.git — клонируй его на станцию (в /work/project), тяни и пушь \
+             туда; в командах на станции AGA_URL и доступ к git ядра уже заданы.",
+            project.name, project.id
+        ))
+    }
+
     fn stations_for(&self, user_id: i64, chat_id: i64) -> RuntimeStations {
         RuntimeStations {
             chat_store: self.chat_store.clone(),
             cluster: self.cluster.clone(),
             centrifuge: self.centrifuge.clone(),
+            core_url: self.station_core_url.clone(),
             user_id,
             chat_id,
         }
@@ -682,6 +715,9 @@ struct RuntimeStations {
     chat_store: ChatStore,
     cluster: Cluster,
     centrifuge: CentrifugeClient,
+    /// Адрес ядра, как его видят станции (`AGA_STATION_CORE_URL`): с ним
+    /// команды агента получают доступ к git проектов в ядре.
+    core_url: Option<String>,
     /// Пользователь, которого обслуживает агент: от его имени станции
     /// занимаются, передаются и выдаются гостям.
     user_id: i64,
@@ -727,6 +763,35 @@ fn station_line(ws: &Workstation, me: i64) -> String {
 }
 
 impl RuntimeStations {
+    /// Доступ команды к ресурсам ядра от имени пользователя агента: токен на
+    /// время команды (не дольше предела команды с запасом) и его отзыв, когда
+    /// место команды отброшено. Адрес ядра для станций не задан — доступа нет.
+    async fn core_access(
+        &self,
+    ) -> Result<(Option<CoreAccess>, Option<Arc<crate::workstation::OnDrop>>), String> {
+        let Some(url) = self.core_url.clone() else {
+            return Ok((None, None));
+        };
+        let ttl = crate::agent::command_timeout() + std::time::Duration::from_secs(60);
+        let token = self
+            .chat_store
+            .issue_station_token(self.user_id, ttl)
+            .await
+            .map_err(|e| format!("доступ команды к ядру не выдан: {e}"))?;
+        let store = self.chat_store.clone();
+        let revoked = token.clone();
+        let revoke = crate::workstation::OnDrop::new(move || {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Err(e) = store.revoke_station_token(&revoked).await {
+                        tracing::warn!("доступ команды к ядру не отозван: {e}");
+                    }
+                });
+            }
+        });
+        Ok((Some(CoreAccess { url, token }), Some(Arc::new(revoke))))
+    }
+
     /// Станция по имени из вызова или отказ текстом.
     async fn station(&self, handle: &str) -> Result<Workstation, String> {
         match self.chat_store.find_workstation(handle).await {
@@ -798,17 +863,6 @@ impl RuntimeStations {
         match tool {
             "take_station" => {
                 store.take_workstation(ws.id, user).await.map_err(err)?;
-                // dev (docker): контейнеры станций поднимает compose заранее,
-                // мимо `POST /workstations` — SSH-ключ aga кладётся при
-                // занятии, до того как держатель клонирует проект. В k8s ключ
-                // приходит Secret'ом при подъёме пода.
-                if let (Some(key), crate::cluster::Backend::Docker) =
-                    (crate::ssh_key::private_key_from_env(), self.cluster.backend)
-                {
-                    if let Err(e) = self.cluster.inject_ssh_key(&name, &key).await {
-                        tracing::warn!("{name}: SSH-ключ aga не положен: {e}");
-                    }
-                }
                 Ok(format!(
                     "Станция {name} твоя: ты хозяин (команды от root, cwd /work). \
                      Описание сейчас: {}",
@@ -898,9 +952,12 @@ impl Stations for RuntimeStations {
                     ),
                     e => format!("{name}: {e}"),
                 })?;
+            let (core, revoke) = this.core_access().await?;
             Ok(Placement {
                 executor: executor_for_workstation(Some(ws.id), &this.cluster),
                 access,
+                core,
+                revoke,
             })
         })
     }
@@ -917,6 +974,8 @@ impl Stations for RuntimeStations {
                 Some(ws) => Ok(Placement {
                     executor: executor_for_workstation(Some(ws.id), &this.cluster),
                     access: crate::chat::StationAccess::Holder,
+                    core: None,
+                    revoke: None,
                 }),
                 None => Err(
                     "stdio MCP-сервер запускается на твоей станции, а своей станции у тебя нет \
@@ -974,6 +1033,11 @@ pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>>
         Ok(n) => tracing::warn!("aga agent: {n} задач прошлого запуска отмечены interrupted"),
         Err(e) => tracing::warn!("aga agent: не удалось отметить прерванные задачи: {e}"),
     }
+    // Доступы команд прошлого процесса к ядру отзываются: эти команды уже
+    // не идут.
+    if let Err(e) = chat_store.revoke_all_station_tokens().await {
+        tracing::warn!("aga agent: доступы прошлых команд не отозваны: {e}");
+    }
     tokio::spawn(heartbeat_loop(heartbeat_path()));
     let runtime = AgentRuntime::new(
         LlmClient::new(),
@@ -981,7 +1045,8 @@ pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>>
         chat_store,
         cluster,
         centrifuge,
-    );
+    )
+    .with_station_core_url(std::env::var("AGA_STATION_CORE_URL").ok());
     tracing::info!("aga agent: рантайм запущен, HTTP-сервер не поднят");
     runtime.run().await;
     Ok(())
@@ -1156,10 +1221,7 @@ mod tests {
             .add_team_member(team, other, "member", by(1))
             .await
             .unwrap();
-        let project = trace
-            .upsert_project("https://example.com/rt.git", team)
-            .await
-            .unwrap();
+        let project = trace.create_project("rt", team).await.unwrap();
         let session = chat
             .open_session(project, Some("сессия"), listener_user)
             .await
@@ -1726,10 +1788,7 @@ mod tests {
             .unwrap();
         // Проект чужой команды (alice в ней нет): сессия carol.
         let other = trace.create_team("other", by(carol)).await.unwrap();
-        let project = trace
-            .upsert_project("https://example.com/other.git", other)
-            .await
-            .unwrap();
+        let project = trace.create_project("other", other).await.unwrap();
         let session = chat
             .open_session(project, Some("чужая"), carol)
             .await
@@ -1971,10 +2030,7 @@ mod tests {
                 .add_team_member(team, coder, "member", by(1))
                 .await
                 .unwrap();
-            let project = trace
-                .upsert_project(&format!("https://example.com/{team_name}.git"), team)
-                .await
-                .unwrap();
+            let project = trace.create_project(team_name, team).await.unwrap();
             let session = chat
                 .open_session(project, Some("сессия"), owner)
                 .await
@@ -2131,10 +2187,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let project = trace
-            .upsert_project("https://example.com/par.git", team)
-            .await
-            .unwrap();
+        let project = trace.create_project("par", team).await.unwrap();
         let session = chat
             .open_session(project, Some("сессия"), owner)
             .await
@@ -2882,6 +2935,51 @@ mod tests {
             chat.get_workstation(ws).await.unwrap().unwrap().holder_id,
             Some(alice)
         );
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn access_given_to_command_stops_working_after_it_ends() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let runtime = runtime.with_station_core_url(Some("http://core:8080/".into()));
+        let ws = ready_station(&chat, "build").await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        // Место команды несёт доступ к ядру от имени пользователя агента.
+        let place = runtime
+            .stations_for(alice, chat_id)
+            .place(st(ws))
+            .await
+            .unwrap();
+        let core = place.core.clone().unwrap();
+        assert_eq!(core.url, "http://core:8080");
+        assert_eq!(
+            chat.station_token_user(&core.token).await.unwrap(),
+            Some(alice)
+        );
+        // Команда кончилась — место отброшено, доступ отозван.
+        drop(place);
+        let mut revoked = false;
+        for _ in 0..100 {
+            if chat
+                .station_token_user(&core.token)
+                .await
+                .unwrap()
+                .is_none()
+            {
+                revoked = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(revoked);
         llm.abort();
         cleanup(&file).await;
     }
