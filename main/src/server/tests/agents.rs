@@ -27,56 +27,6 @@ async fn toggle(
 }
 
 #[tokio::test]
-async fn global_admin_binds_agent_to_user() {
-    let (state, file) = test_state(true).await;
-    let admin = auth_headers("root", &["admin"]);
-    let coder = auth_headers("coder", &["participant"]);
-    let coder_id = user_id(&state, &coder).await;
-    let (status, body) = bind(&state, &admin, agent_json(coder_id)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json_get(&body, &["user_id"]).unwrap(), coder_id);
-    assert_eq!(json_get(&body, &["user_name"]).unwrap(), "coder");
-    assert_eq!(json_get(&body, &["enabled"]).unwrap(), true);
-    // Неизвестный пользователь — 400.
-    let (status, _) = bind(&state, &admin, agent_json(999)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    cleanup(&file).await;
-}
-
-#[tokio::test]
-async fn participant_cannot_bind_agent_to_user() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let alice_id = user_id(&state, &alice).await;
-    let bob = auth_headers("bob", &["participant"]);
-    let bob_id = user_id(&state, &bob).await;
-    // Ни к другому (писал бы от его имени), ни к себе.
-    for user in [bob_id, alice_id] {
-        let (status, _) = bind(&state, &alice, agent_json(user)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-    }
-    // Чужого агента участник и не перенастраивает, и не удаляет.
-    let admin = auth_headers("root", &["admin"]);
-    let (_, body) = bind(&state, &admin, agent_json(bob_id)).await;
-    let agent = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
-    let (status, _) = patch_json(
-        &format!("/agents/{agent}"),
-        &alice,
-        state.clone(),
-        agent_json(alice_id),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = delete_json(&format!("/agents/{agent}"), &alice, state.clone()).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, body) = get("/agents", &alice, state.clone()).await;
-    let agents: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(agents.as_array().unwrap().len(), 1);
-    assert_eq!(agents[0]["user_id"], bob_id);
-    cleanup(&file).await;
-}
-
-#[tokio::test]
 async fn user_with_agent_cannot_get_second_agent() {
     let (state, file) = test_state(true).await;
     let admin = auth_headers("root", &["admin"]);

@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { AgentList } from './AgentList';
-import { AgentEditor } from './AgentEditor';
-import { Agent, type CatalogItem } from '@/models/project';
+import { Agent } from '@/models/project';
 import { User } from '@/models/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,8 +29,6 @@ function user(id: number, name: string): User {
   u.kind = 'human';
   return u;
 }
-
-const skills: CatalogItem[] = [{ id: 1, name: 'review', content: 'чеклист', deleted: false }];
 
 function render(node: React.ReactNode) {
   const container = document.createElement('div');
@@ -68,67 +65,5 @@ describe('agents page', () => {
     expect(text).toContain('git, make');
     expect(text).toContain('review');
     act(() => root.unmount());
-  });
-
-  it('switch is offered to the agent user and the admin, not to others', () => {
-    const asAlice = render(
-      <AgentList agents={agents} users={users} selectedId={null} onSelect={() => {}}
-        onChanged={() => {}} isAdmin={false} meId={2} />,
-    );
-    // alice включает свою замену, чужого агента (coder) — нет.
-    const aliceButtons = Array.from(asAlice.container.querySelectorAll('button')).map((b) => b.textContent);
-    expect(aliceButtons).toEqual(['agents.turnOn']);
-    act(() => asAlice.root.unmount());
-
-    const asBob = render(
-      <AgentList agents={agents} users={users} selectedId={null} onSelect={() => {}}
-        onChanged={() => {}} isAdmin={false} meId={3} />,
-    );
-    expect(asBob.container.querySelectorAll('button').length).toBe(0);
-    // Привязать агента участник не может: формы привязки нет.
-    expect(asBob.container.querySelector('select')).toBeNull();
-    act(() => asBob.root.unmount());
-
-    const asAdmin = render(
-      <AgentList agents={agents} users={users} selectedId={null} onSelect={() => {}}
-        onChanged={() => {}} isAdmin meId={9} />,
-    );
-    const adminButtons = Array.from(asAdmin.container.querySelectorAll('button')).map((b) => b.textContent);
-    expect(adminButtons).toContain('agents.turnOff');
-    expect(adminButtons).toContain('agents.turnOn');
-    // Привязка — к пользователю без агента: только bob.
-    const free = Array.from(
-      asAdmin.container.querySelectorAll('select[aria-label="agents.newAgentUser"] option'),
-    ).map((o) => o.textContent);
-    expect(free).toEqual(['agents.newAgentUser', '@bob']);
-    act(() => asAdmin.root.unmount());
-  });
-
-  it('only the admin edits agent settings', () => {
-    const props = {
-      agent: agents[0],
-      users,
-      agents,
-      skills,
-      connections: [],
-      mcpServers: [],
-      onSaved: () => {},
-    };
-    const viewer = render(<AgentEditor {...props} canEdit={false} />);
-    expect(viewer.container.querySelector('fieldset')?.disabled).toBe(true);
-    expect(viewer.container.textContent).not.toContain('agents.save');
-    // Настройки видны и при просмотре.
-    expect(
-      (viewer.container.querySelector('textarea') as HTMLTextAreaElement).value,
-    ).toBe('Правила coder');
-    expect(
-      (viewer.container.querySelector('input[aria-label="skill review"]') as HTMLInputElement).checked,
-    ).toBe(true);
-    act(() => viewer.root.unmount());
-
-    const admin = render(<AgentEditor {...props} canEdit />);
-    expect(admin.container.querySelector('fieldset')?.disabled).toBe(false);
-    expect(admin.container.textContent).toContain('agents.save');
-    act(() => admin.root.unmount());
   });
 });

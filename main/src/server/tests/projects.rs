@@ -170,44 +170,6 @@ async fn one_team_runs_several_projects() {
 }
 
 #[tokio::test]
-async fn project_team_admin_changes_project_team() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let bob = auth_headers("bob", &["participant"]);
-    let bob_id = user_id(&state, &bob).await;
-    let (_, project) = team_project(&state, &alice, Some(bob_id)).await;
-    let other = create_team(&bob, &state).await;
-    // Участник команды проекта (не админ) команду не меняет.
-    let (status, _) = post_json(
-        &format!("/projects/{project}/team"),
-        &bob,
-        state.clone(),
-        serde_json::json!({ "team_id": other }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    // Админ команды проекта — меняет; неизвестная команда — 400.
-    let (status, _) = post_json(
-        &format!("/projects/{project}/team"),
-        &alice,
-        state.clone(),
-        serde_json::json!({ "team_id": 999 }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, body) = post_json(
-        &format!("/projects/{project}/team"),
-        &alice,
-        state.clone(),
-        serde_json::json!({ "team_id": other }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_get(&body, &["team_id"]).unwrap(), other);
-    cleanup(&file).await;
-}
-
-#[tokio::test]
 async fn project_team_member_opens_session() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);

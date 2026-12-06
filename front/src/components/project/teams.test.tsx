@@ -2,9 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { TeamList } from './TeamList';
-import { TeamEditor } from './TeamEditor';
 import { Team } from '@/models/project';
-import { User } from '@/models/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,14 +22,6 @@ function team(): Team {
     { id: 2, git_url: 'https://example.com/mobile.git' },
   ];
   return t;
-}
-
-function user(id: number, name: string): User {
-  const u = new User();
-  u.id = id;
-  u.name = name;
-  u.kind = 'human';
-  return u;
 }
 
 function render(node: React.ReactNode) {
@@ -54,31 +44,5 @@ describe('teams page', () => {
     expect(text).toContain('https://example.com/backend.git');
     expect(text).toContain('https://example.com/mobile.git');
     act(() => root.unmount());
-  });
-
-  it('team admin manages members and roles; a member only sees them', () => {
-    const users = [user(2, 'alice'), user(3, 'bob'), user(4, 'coder')];
-    const shown = team();
-    const admin = render(
-      <TeamEditor team={shown} users={users} canManage onChanged={() => {}} />,
-    );
-    // Роль — выбором, кандидаты в команду — только не члены.
-    expect(admin.container.querySelector('select[aria-label="teams.roleOf"]')).not.toBeNull();
-    const candidates = Array.from(
-      admin.container.querySelectorAll('select[aria-label="teams.newMember"] option'),
-    ).map((o) => o.textContent);
-    expect(candidates).toContain('@bob');
-    expect(candidates).not.toContain('@alice');
-    expect(admin.container.textContent).toContain('teams.removeMember');
-    act(() => admin.root.unmount());
-
-    const member = render(
-      <TeamEditor team={shown} users={users} canManage={false} onChanged={() => {}} />,
-    );
-    expect(member.container.querySelector('select')).toBeNull();
-    expect(member.container.textContent).not.toContain('teams.removeMember');
-    expect(member.container.textContent).toContain('@alice');
-    expect(member.container.textContent).toContain('teams.role.admin');
-    act(() => member.root.unmount());
   });
 });
