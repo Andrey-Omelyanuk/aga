@@ -3,12 +3,20 @@
     {
       "user": "alice",
       "rules": "e2e-агент alice: держит станцию, ставит на неё проект.",
-      "tools": ["cat", "ls", "git", "find"]
+      "tools": [
+        "cat",
+        "ls",
+        "git",
+        "find",
+        "aga"
+      ]
     },
     {
       "user": "bob",
       "rules": "Агент bob: гость станции, работает на ней наравне с держателем.",
-      "tools": ["cat"]
+      "tools": [
+        "cat"
+      ]
     }
   ]
 }

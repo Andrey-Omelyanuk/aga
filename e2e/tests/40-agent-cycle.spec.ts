@@ -270,6 +270,52 @@ test('work: the agent runs a command on its station — the file shows in Files 
   await expect(bob.getByText('e2e-content').last()).toBeVisible();
 });
 
+test('files: alice’s agent puts a file into project files with aga — bob sees it, its address opens without login', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+  await send(bob, '@alice положи файл');
+  await expect(agentReply(bob, /Готово \(e2e mock\).*записано: docs\/e2e\.md/s).last()).toBeVisible({
+    timeout: 2 * 60_000,
+  });
+
+  // «Проекты»: файлы mobx-model-ui → docs → e2e.md, ссылка — адрес с секретом.
+  await bob.goto('/config/projects');
+  const project = bob.getByTestId('project-3');
+  await project.getByRole('button', { name: /Файлы проекта/ }).click();
+  await project.getByRole('button', { name: /docs\// }).click();
+  const link = project.getByRole('link', { name: 'e2e.md' });
+  const href = await link.getAttribute('href');
+  expect(href).toMatch(/\/f\/p3~[0-9a-f]{32}\/docs~[0-9a-f]{32}\/e2e\.md~[0-9a-f]{32}$/);
+
+  // По адресу файл открывается без входа (новый контекст без сессии).
+  const anon = await browser.newContext();
+  const res = await anon.request.get(href!);
+  expect(res.status()).toBe(200);
+  expect(await res.text()).toContain('e2e-file');
+  await anon.close();
+});
+
+test('files: alice attaches a file to a message — bob sees it at the message', async ({ browser }) => {
+  const alice = await as(browser, 'alice');
+  await inSession(alice);
+  await alice.getByLabel('Прикрепить файл').setInputFiles({
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('e2e-attachment'),
+  });
+  await alice.getByPlaceholder('Введите сообщение...').fill('заметки к задаче');
+  await alice.getByRole('button', { name: 'Отправить', exact: true }).last().click();
+
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+  const file = messages(bob, 'заметки к задаче').getByTestId('message-file');
+  await expect(file).toContainText('notes.txt');
+  const anon = await browser.newContext();
+  const res = await anon.request.get((await file.getAttribute('href'))!);
+  expect(await res.text()).toBe('e2e-attachment');
+  await anon.close();
+});
+
 test('work: a command outside the tool list is refused, the agent sees why', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
