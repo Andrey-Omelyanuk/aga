@@ -14,7 +14,7 @@ export const USERS = {
 } as const;
 export type UserName = keyof typeof USERS;
 
-/** Проект сида, который ведёт команда ui (alice — админ). */
+/** Проект сида, который ведёт команда ui (bob, alice и бот coder). */
 export const PROJECT_GIT_URL = 'git@github.com:Andrey-Omelyanuk/mobx-model-ui.git';
 
 export const authFile = (user: UserName) => `.auth/${user}.json`;
