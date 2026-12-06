@@ -49,15 +49,16 @@ mod workstations;
 #[cfg(test)]
 mod tests;
 
-use agents::{create_agent, delete_agent, get_agent, list_agents, set_agent_enabled, update_agent};
+use agents::{create_agent, get_agent, list_agents, set_agent_enabled, update_agent};
 use capabilities::{
     capability_history, create_shortcut, create_skill, delete_shortcut, delete_skill, get_shortcut,
     get_skill, list_shortcuts, list_skills, update_shortcut, update_skill,
 };
 use chat::{
-    add_participant, close_chat, connection_jwt, create_chat, get_chat, get_user,
+    add_participant, close_chat, connection_jwt, create_bot, create_chat, get_chat, get_user,
     list_chat_messages, list_chats, list_users, me, message_artifacts, open_session,
-    post_message_to_parent, remove_participant, send_message, share_message, start_message_thread,
+    post_message_to_parent, remove_participant, send_message, set_user_active, share_message,
+    start_message_thread,
 };
 use error::AppError;
 use llm::{
@@ -183,10 +184,8 @@ pub fn create_router(state: AppState) -> Router {
         )
         // === Агенты: привязаны к пользователю, отвечают за него ===
         .route("/agents", get(list_agents).post(create_agent))
-        .route(
-            "/agents/:id",
-            get(get_agent).delete(delete_agent).patch(update_agent),
-        )
+        // Удаления агента нет — его выключают.
+        .route("/agents/:id", get(get_agent).patch(update_agent))
         .route("/agents/:id/enabled", post(set_agent_enabled))
         // === Подключения к LLM ===
         // Имя, url API, ключ и модель. Агент ссылается на подключение;
@@ -241,9 +240,10 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/shortcuts/:id/history", get(capability_history))
         // === Модель чата ===
-        .route("/users", get(list_users))
+        .route("/users", get(list_users).post(create_bot))
         .route("/users/me", get(me))
         .route("/users/:id", get(get_user))
+        .route("/users/:id/active", post(set_user_active))
         .route("/connection-jwt/", get(connection_jwt))
         .route("/chats", get(list_chats).post(create_chat))
         .route("/chats/:id", get(get_chat))

@@ -1,9 +1,12 @@
-//! Агенты: привязка к пользователю, настройки, выключатель.
+//! Агенты: привязка к пользователю, настройки, выключатель. Удаления нет —
+//! агента выключают.
 //!
-//! Привязать агента к пользователю (и настроить его) может только глобальный
-//! админ: агент отвечает от имени пользователя, и иначе любой участник мог бы
-//! писать за другого. Включать и выключать агента может ещё и пользователь,
-//! к которому он привязан (агент вместо человека, пока тот недоступен).
+//! Агент пишет от имени своего пользователя, поэтому настраивает его тот, за
+//! кого он пишет: человек — агента на себе (привязка и настройки), а ботов
+//! (входа у них нет) — глобальный админ. Агента человека админ не привязывает
+//! и не перенастраивает — иначе писал бы от чужого имени; он может только
+//! выключить любого агента. Включает агента его пользователь, а агента бота —
+//! ещё и админ.
 
 use axum::{
     extract::{Path, State},
@@ -12,7 +15,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{current_user, require_admin, AppError, AppState};
+use super::{current_user, AppError, AppState};
 use crate::trace::{AgentDef, AgentError, AgentSpec};
 
 /// Агент в API: настройки плюс имя пользователя, за которого он отвечает.
@@ -35,12 +38,16 @@ async fn view(state: &AppState, agent: AgentDef) -> AgentView {
     AgentView { agent, user_name }
 }
 
-/// Пользователь агента должен существовать — иначе 400.
-async fn check_user(state: &AppState, user_id: i64) -> Result<(), AppError> {
-    if state.chat_store.get_user(user_id).await?.is_none() {
+/// Может ли `me` настраивать агента пользователя `owner`: свой агент — да;
+/// агент бота — глобальный админ. Неизвестный пользователь — 400.
+async fn can_configure(state: &AppState, me: i64, owner: i64) -> Result<bool, AppError> {
+    let Some(user) = state.chat_store.get_user(owner).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
+    };
+    if owner == me {
+        return Ok(true);
     }
-    Ok(())
+    Ok(user.kind == crate::chat::USER_BOT && state.chat_store.is_super_user(me).await?)
 }
 
 fn agent_error(e: AgentError) -> AppError {
@@ -76,15 +83,17 @@ pub(super) async fn get_agent(
     Ok(Json(view(&state, agent).await))
 }
 
-/// Привязать агента к пользователю: только глобальный админ. У пользователя
-/// уже есть агент — 409.
+/// Привязать агента: пользователь — к себе, глобальный админ — к боту; иначе
+/// 403. У пользователя уже есть агент — 409.
 pub(super) async fn create_agent(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(spec): Json<AgentSpec>,
 ) -> Result<Json<AgentView>, AppError> {
-    require_admin(&state, &headers).await?;
-    check_user(&state, spec.user_id).await?;
+    let me = current_user(&state, &headers).await?;
+    if !can_configure(&state, me, spec.user_id).await? {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
     let id = state
         .trace_store
         .create_agent(&spec)
@@ -98,15 +107,27 @@ pub(super) async fn create_agent(
     Ok(Json(view(&state, agent).await))
 }
 
-/// Заменить настройки агента целиком: только глобальный админ.
+/// Заменить настройки агента целиком: его пользователь или (для бота)
+/// глобальный админ, иначе 403. Перепривязать агента к другому пользователю
+/// нельзя — 400.
 pub(super) async fn update_agent(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(spec): Json<AgentSpec>,
 ) -> Result<Json<AgentView>, AppError> {
-    require_admin(&state, &headers).await?;
-    check_user(&state, spec.user_id).await?;
+    let me = current_user(&state, &headers).await?;
+    let agent = state
+        .trace_store
+        .get_agent(id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if !can_configure(&state, me, agent.user_id).await? {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    if spec.user_id != agent.user_id {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
     if !state
         .trace_store
         .update_agent(id, &spec)
@@ -123,39 +144,30 @@ pub(super) async fn update_agent(
     Ok(Json(view(&state, agent).await))
 }
 
-pub(super) async fn delete_agent(
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<StatusCode, AppError> {
-    require_admin(&state, &headers).await?;
-    if state.trace_store.delete_agent(id).await? {
-        Ok(StatusCode::OK)
-    } else {
-        Err(StatusCode::NOT_FOUND.into())
-    }
-}
-
 #[derive(Deserialize)]
 pub struct SetEnabledRequest {
     pub enabled: bool,
 }
 
-/// Включить или выключить агента: пользователь, к которому он привязан, или
-/// глобальный админ. Чужого агента — 403.
+/// Включить или выключить агента: его пользователь; глобальный админ
+/// выключает любого агента, а включает только агента бота (агент человека
+/// пишет от его имени — включает его сам человек). Иначе 403.
 pub(super) async fn set_agent_enabled(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<SetEnabledRequest>,
 ) -> Result<Json<AgentView>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
+    let me = current_user(&state, &headers).await?;
     let agent = state
         .trace_store
         .get_agent(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-    if agent.user_id != user_id && !state.chat_store.is_super_user(user_id).await? {
+    let allowed = agent.user_id == me
+        || (state.chat_store.is_super_user(me).await?
+            && (!payload.enabled || can_configure(&state, me, agent.user_id).await?));
+    if !allowed {
         return Err(StatusCode::FORBIDDEN.into());
     }
     state

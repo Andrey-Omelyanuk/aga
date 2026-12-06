@@ -1,4 +1,5 @@
-//! Пользователи aga из Keycloak: список realm подтягивается без входа.
+//! Пользователи aga: люди из Keycloak (список realm подтягивается без
+//! входа), боты, заведённые админом, деактивация.
 
 use super::*;
 
@@ -53,8 +54,8 @@ async fn keycloak_user_is_visible_even_if_never_logged_in() {
         client_secret: Some("aga-secret".into()),
         users_url: Some(users_url),
     });
-    // Вошла только alice (sub совпадает с id в Keycloak); coder — учётка
-    // агента без пароля, не входил ни разу.
+    // Вошла только alice (sub совпадает с id в Keycloak); coder не входил
+    // ни разу.
     let alice = auth_headers("kc-alice", &["participant"]);
     let (status, body) = get("/users", &alice, state.clone()).await;
     assert_eq!(status, StatusCode::OK);
@@ -76,5 +77,280 @@ async fn keycloak_user_is_visible_even_if_never_logged_in() {
     let (_, body) = get("/users", &alice, state.clone()).await;
     let again: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
     assert_eq!(again.len(), users.len());
+    cleanup(&file).await;
+}
+
+/// Вход учёткой Keycloak `sub` с логином `username`.
+fn login_as(sub: &str, username: &str, roles: &[&str]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!(
+            "Bearer {}",
+            auth::test_sign_token_as(sub, Some(username), roles)
+        )
+        .parse()
+        .unwrap(),
+    );
+    headers
+}
+
+/// Пользователь из `GET /users/:id`.
+async fn user(state: &AppState, id: i64) -> serde_json::Value {
+    let (status, body) = get(
+        &format!("/users/{id}"),
+        &auth_headers("root", &["admin"]),
+        state.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    serde_json::from_str(&body).unwrap()
+}
+
+async fn set_active(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: i64,
+    active: bool,
+) -> (StatusCode, String) {
+    post_json(
+        &format!("/users/{id}/active"),
+        headers,
+        state.clone(),
+        serde_json::json!({ "active": active }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn admin_creates_bot() {
+    let (state, file) = test_state(true).await;
+    let admin = auth_headers("root", &["admin"]);
+    let (status, body) = post_json(
+        "/users",
+        &admin,
+        state.clone(),
+        serde_json::json!({"name": "helper"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let bot: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(bot["name"], "helper");
+    assert_eq!(bot["kind"], "bot");
+    assert_eq!(bot["active"], true);
+    // Своей учётки в Keycloak у бота нет.
+    assert!(bot["sso_subject"].is_null());
+    let (_, list) = get("/users", &admin, state.clone()).await;
+    assert!(list.contains("\"helper\""));
+    // Имя пустое или с пробелом (`@имя` не набрать) — 400.
+    for name in ["", "  ", "two words"] {
+        let (status, _) = post_json(
+            "/users",
+            &admin,
+            state.clone(),
+            serde_json::json!({ "name": name }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
+    }
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn participant_cannot_create_bot() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let (status, _) = post_json(
+        "/users",
+        &alice,
+        state.clone(),
+        serde_json::json!({"name": "helper"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, list) = get("/users", &alice, state.clone()).await;
+    assert!(!list.contains("\"helper\""));
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn bot_with_name_taken_by_another_user_is_not_created() {
+    let (mut state, file) = test_state(true).await;
+    let (token_url, users_url, _kc) = mock_keycloak().await;
+    state.config.sso = Some(crate::config::SsoConfig {
+        enabled: true,
+        jwks_url: Some("http://unused/certs".into()),
+        authorize_url: None,
+        token_url: Some(token_url),
+        end_session_url: None,
+        client_id: Some("aga".into()),
+        client_secret: Some("aga-secret".into()),
+        users_url: Some(users_url),
+    });
+    let admin = auth_headers("root", &["admin"]);
+    create_bot(&state, "helper").await;
+    // Вошедший человек, ещё не входивший пользователь realm (coder) и
+    // другой бот — имя занято.
+    for name in ["root", "coder", "helper"] {
+        let (status, _) = post_json(
+            "/users",
+            &admin,
+            state.clone(),
+            serde_json::json!({ "name": name }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}");
+    }
+    let (_, body) = get("/users", &admin, state.clone()).await;
+    let users: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    for name in ["root", "coder", "helper"] {
+        assert_eq!(users.iter().filter(|u| u["name"] == name).count(), 1);
+    }
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn keycloak_person_with_bot_login_signs_in_as_that_bot() {
+    let (state, file) = test_state(true).await;
+    let bot = create_bot(&state, "helper").await;
+    // Человек с логином helper (своя учётка Keycloak, sub — её id) входит
+    // под ботом — второго пользователя с тем же именем нет.
+    let person = login_as("kc-helper", "helper", &["participant"]);
+    let (status, body) = get("/users/me", &person, state.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_get(&body, &["id"]).unwrap(), bot);
+    // По виду пользователя интерфейс предупреждает: это пользователь бота.
+    assert_eq!(json_get(&body, &["kind"]).unwrap(), "bot");
+    // Следующий вход той же учёткой — тот же бот.
+    let (_, again) = get("/users/me", &person, state.clone()).await;
+    assert_eq!(json_get(&again, &["id"]).unwrap(), bot);
+    let (_, list) = get("/users", &person, state.clone()).await;
+    let users: Vec<serde_json::Value> = serde_json::from_str(&list).unwrap();
+    assert_eq!(users.iter().filter(|u| u["name"] == "helper").count(), 1);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn admin_deactivates_user() {
+    let (state, file) = test_state(true).await;
+    let admin = auth_headers("root", &["admin"]);
+    let alice = user_id(&state, &auth_headers("alice", &["participant"])).await;
+    let bot = create_bot(&state, "helper").await;
+    for id in [alice, bot] {
+        let (status, body) = set_active(&state, &admin, id, false).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(user(&state, id).await["active"], false);
+        // И активирует снова.
+        set_active(&state, &admin, id, true).await;
+        assert_eq!(user(&state, id).await["active"], true);
+    }
+    let (status, _) = set_active(&state, &admin, 999, false).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn participant_cannot_deactivate_user() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let bob = user_id(&state, &auth_headers("bob", &["participant"])).await;
+    let bot = create_bot(&state, "helper").await;
+    for id in [bob, bot] {
+        let (status, _) = set_active(&state, &alice, id, false).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(user(&state, id).await["active"], true);
+    }
+    cleanup(&file).await;
+}
+
+/// Общий чат alice с bob; bob деактивирован. (id чата, первое сообщение)
+async fn chat_with_deactivated_bob(state: &AppState) -> (i64, i64) {
+    let alice = auth_headers("alice", &["participant"]);
+    let bob = auth_headers("bob", &["participant"]);
+    let bob_id = user_id(state, &bob).await;
+    let chat = create_chat(&alice, state).await;
+    let (status, _) = post_json(
+        &format!("/chats/{chat}/participants"),
+        &alice,
+        state.clone(),
+        serde_json::json!({ "user_id": bob_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = send_chat_message(chat, "привет", &alice, state).await;
+    let first = json_get(&body, &["message", "id"])
+        .unwrap()
+        .as_i64()
+        .unwrap();
+    let (status, _) = set_active(state, &auth_headers("root", &["admin"]), bob_id, false).await;
+    assert_eq!(status, StatusCode::OK);
+    (chat, first)
+}
+
+#[tokio::test]
+async fn deactivated_user_signs_in_and_reads_chats() {
+    let (state, file) = test_state(true).await;
+    let (chat, _) = chat_with_deactivated_bob(&state).await;
+    let bob = auth_headers("bob", &["participant"]);
+    let (status, body) = get("/users/me", &bob, state.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_get(&body, &["active"]).unwrap(), false);
+    let (status, body) = get(&format!("/chats/{chat}"), &bob, state.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("привет"));
+    let (status, _) = get("/chats", &bob, state.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn deactivated_user_cannot_write_in_chats() {
+    let (state, file) = test_state(true).await;
+    let (chat, first) = chat_with_deactivated_bob(&state).await;
+    let bob = auth_headers("bob", &["participant"]);
+    let (status, _) = send_chat_message(chat, "я тут", &bob, &state).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = post_json(
+        &format!("/messages/{first}/thread"),
+        &bob,
+        state.clone(),
+        serde_json::json!({"title": "нить", "body": "текст"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // И нового чата или сессии не заводит.
+    let (status, _) = post_json(
+        "/chats",
+        &bob,
+        state.clone(),
+        serde_json::json!({"title": "свой"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let team = create_team(&bob, &state).await;
+    let (status, body) = post_json(
+        "/projects",
+        &auth_headers("root", &["admin"]),
+        state.clone(),
+        serde_json::json!({"git_url": "https://example.com/d.git", "team_id": team}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let project = json_get(&body, &["id"]).unwrap();
+    let (status, _) = post_json(
+        "/sessions",
+        &bob,
+        state.clone(),
+        serde_json::json!({ "project_id": project }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Глобальный админ, деактивированный, тоже никуда не пишет.
+    let admin = auth_headers("root", &["admin"]);
+    let admin_id = user_id(&state, &admin).await;
+    let other_admin = auth_headers("boss", &["admin"]);
+    set_active(&state, &other_admin, admin_id, false).await;
+    let (status, _) = send_chat_message(chat, "сверху", &admin, &state).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     cleanup(&file).await;
 }

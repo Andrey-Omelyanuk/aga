@@ -206,6 +206,19 @@ async fn join_team(state: &AppState, team: i64, user: i64) {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// Глобальный админ заводит бота с именем `name`; возвращает его id.
+async fn create_bot(state: &AppState, name: &str) -> i64 {
+    let (status, body) = post_json(
+        "/users",
+        &auth_headers("root", &["admin"]),
+        state.clone(),
+        serde_json::json!({ "name": name }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    json_get(&body, &["id"]).unwrap().as_i64().unwrap()
+}
+
 /// id пользователя по логину (пользователь заводится первым запросом с его
 /// токеном — см. `auth_headers`).
 async fn user_id(state: &AppState, headers: &HeaderMap) -> i64 {

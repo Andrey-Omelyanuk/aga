@@ -106,8 +106,34 @@ pub async fn resolve_user(
                 }
                 return Ok(user.id);
             }
+            // Логин совпал с ботом, заведённым в aga (у бота своей учётки в
+            // Keycloak нет): человек входит под этим ботом — привязываем
+            // учётку. Интерфейс предупреждает, что это пользователь бота.
+            if let Some(bot) = chat_store
+                .find_user_by_name(name)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            {
+                let bound = bot.kind == crate::chat::USER_BOT
+                    && chat_store
+                        .bind_bot_to_sso(bot.id, &claims.sub)
+                        .await
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                if !bound {
+                    // Имя занято не ботом — имена уникальны, второго не завести.
+                    return Err(StatusCode::CONFLICT);
+                }
+                let _ = chat_store.set_super_user(bot.id, is_admin).await;
+                return Ok(bot.id);
+            }
             chat_store
-                .insert_user(name, "human", is_admin, Some(&claims.sub), None)
+                .insert_user(
+                    name,
+                    crate::chat::USER_HUMAN,
+                    is_admin,
+                    Some(&claims.sub),
+                    None,
+                )
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
         }
@@ -165,13 +191,23 @@ pub(crate) const TEST_JWKS: &str = r#"{"keys":[{"kty":"RSA","kid":"test-key","us
 
 #[cfg(test)]
 pub(crate) fn test_sign_token(sub: &str, roles: &[&str]) -> String {
+    test_sign_token_as(sub, None, roles)
+}
+
+/// Токен с логином (`preferred_username`), отличным от `sub` — как у
+/// Keycloak, где `sub` — UUID учётки.
+#[cfg(test)]
+pub(crate) fn test_sign_token_as(sub: &str, username: Option<&str>, roles: &[&str]) -> String {
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
     let exp = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp();
-    let claims = serde_json::json!({
+    let mut claims = serde_json::json!({
         "sub": sub,
         "exp": exp,
         "realm_access": { "roles": roles },
     });
+    if let Some(username) = username {
+        claims["preferred_username"] = serde_json::json!(username);
+    }
     jsonwebtoken::encode(
         &Header::new(Algorithm::RS256),
         &claims,

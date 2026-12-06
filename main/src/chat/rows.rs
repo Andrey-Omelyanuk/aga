@@ -16,6 +16,7 @@ pub(crate) fn user_from_row(r: &sqlx::sqlite::SqliteRow) -> ChatUser {
         is_super_user: r.get::<i32, _>("is_super_user") != 0,
         sso_subject: r.get("sso_subject"),
         role: r.get("role"),
+        active: r.get::<i32, _>("active") != 0,
         created_at: parse_dt(&r.get::<String, _>("created_at")),
     }
 }

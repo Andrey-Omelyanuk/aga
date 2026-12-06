@@ -9,6 +9,7 @@ use crate::chat::ChatStore;
 use crate::trace::TraceStore;
 
 /// Может ли пользователь писать в чат.
+/// - Деактивированный — никуда (и его агент молчит: наследует права).
 /// - Суперпользователь (глобальный админ, аноним без SSO) — в любой чат.
 /// - Закрытый чат — никто, кроме суперпользователя.
 /// - Чат проекта (сессия и её нити) — член команды проекта;
@@ -16,6 +17,9 @@ use crate::trace::TraceStore;
 ///   Проект без команды (старая БД) — только суперпользователь.
 /// - Общий чат без проекта — участник чата.
 pub async fn can_write(chat: &ChatStore, trace: &TraceStore, chat_id: i64, user_id: i64) -> bool {
+    if !chat.is_active(user_id).await.unwrap_or(false) {
+        return false;
+    }
     if chat.is_super_user(user_id).await.unwrap_or(false) {
         return true;
     }

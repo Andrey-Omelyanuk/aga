@@ -687,6 +687,9 @@ pub struct Agent {
     /// Имя пользователя, от которого агент пишет в чате (без `@`): упоминание
     /// этого имени — обращение к самому агенту.
     chat_name: Option<String>,
+    /// Можно ли начинать следующий шаг (рантайм: пользователь агента всё ещё
+    /// активен). None — всегда можно.
+    keep_going: Option<KeepGoing>,
 }
 
 /// Итог прогона агента: финальный ответ или вопрос человеку (задача ставится
@@ -698,6 +701,9 @@ pub enum AgentOutcome {
         request_id: String,
         question: String,
     },
+    /// Прогон остановлен до следующего шага (`keep_going` ответил «нет»):
+    /// текущий шаг доделан, нового нет, ответа в чат нет — задача `stopped`.
+    Stopped,
 }
 
 /// Шаг работы для чата: вызов инструмента (тело — команда, скрытая часть —
@@ -730,6 +736,11 @@ impl Step {
 
 /// Наблюдатель шагов работы (рантайм публикует их в чат).
 pub type StepSender = tokio::sync::mpsc::UnboundedSender<Step>;
+
+/// Проверка перед каждым шагом прогона: false — новый шаг не начинается.
+pub type KeepGoing = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
+>;
 
 /// Начать нить от сообщения, на которое отвечает агент: (заголовок, первое
 /// сообщение) → текст результата для модели. Даёт рантайм — агент про чат не
@@ -769,6 +780,7 @@ impl Agent {
             thread_starter: None,
             command_timeout: command_timeout(),
             chat_name: None,
+            keep_going: None,
         }
     }
 
@@ -809,6 +821,13 @@ impl Agent {
     /// `@имя` в вопросе кем-то другим и пересылают вопрос людям (`ask_human`).
     pub fn with_chat_name(mut self, name: &str) -> Self {
         self.chat_name = Some(name.trim_start_matches('@').to_string());
+        self
+    }
+
+    /// Проверка перед каждым шагом: ответила «нет» — агент доделывает
+    /// текущий шаг и новый не начинает (`AgentOutcome::Stopped`).
+    pub fn with_keep_going(mut self, keep_going: KeepGoing) -> Self {
+        self.keep_going = Some(keep_going);
         self
     }
 
@@ -893,6 +912,17 @@ impl Agent {
         let mut answer: Option<String> = None;
 
         for step in 1..=max_steps {
+            // Шаг — запрос к модели и все действия её ответа: начатый
+            // доделывается целиком, следующий не начинается.
+            if let Some(keep_going) = &self.keep_going {
+                if !keep_going().await {
+                    self.trace_store
+                        .add_entry(task_id, step, "stopped", "шаг не начат", None)
+                        .await?;
+                    self.trace_store.complete_task(task_id, "stopped").await?;
+                    return Ok(AgentOutcome::Stopped);
+                }
+            }
             let llm_reply = self
                 .llm_client
                 .chat(&self.role_config.llm, &messages, &tools)

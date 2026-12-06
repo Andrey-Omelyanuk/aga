@@ -72,6 +72,7 @@ impl ChatStore {
                 is_super_user INTEGER NOT NULL DEFAULT 0,
                 sso_subject TEXT,
                 role TEXT,
+                active INTEGER NOT NULL DEFAULT 1,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             "#,
@@ -263,6 +264,14 @@ impl ChatStore {
             .drop_column("workstations", "current_session_id")
             .await?;
 
+        // Деактивированный пользователь входит и читает, но никуда не пишет.
+        store
+            .ensure_column("chat_users", "active", "active INTEGER NOT NULL DEFAULT 1")
+            .await?;
+        // Имена пользователей уникальны: по имени `@имя` находит адресата, а
+        // человек из Keycloak с логином бота входит под этим ботом.
+        store.unique_user_names().await?;
+
         // Аноним-суперпользователь создаётся автоматически.
         if !store.user_exists_by_kind("anonymous").await? {
             store
@@ -271,6 +280,22 @@ impl ChatStore {
         }
 
         Ok(store)
+    }
+
+    /// Уникальность имён пользователей. Старые БД могли накопить тёзок —
+    /// у всех, кроме первого, к имени дописывается `#id` (данные тестовые,
+    /// сообщения остаются за теми же id).
+    async fn unique_user_names(&self) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE chat_users SET name = name || '#' || id
+             WHERE id NOT IN (SELECT MIN(id) FROM chat_users GROUP BY name)",
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_users_name ON chat_users(name)")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     async fn user_exists_by_kind(&self, kind: &str) -> Result<bool, sqlx::Error> {

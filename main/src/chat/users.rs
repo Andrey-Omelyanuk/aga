@@ -1,6 +1,14 @@
 use super::rows::*;
 use super::*;
 
+/// Колонки `chat_users` для `user_from_row`.
+const USER_COLUMNS: &str = "id, name, kind, is_super_user, sso_subject, role, active, created_at";
+
+/// Нарушение уникальности (имя пользователя занято).
+fn unique_violation(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(db) if db.is_unique_violation())
+}
+
 impl ChatStore {
     pub async fn insert_user(
         &self,
@@ -23,10 +31,39 @@ impl ChatStore {
         Ok(result.last_insert_rowid())
     }
 
-    pub async fn get_user(&self, id: i64) -> Result<Option<ChatUser>, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT id, name, kind, is_super_user, sso_subject, role, created_at FROM chat_users WHERE id = ?",
+    /// Завести бота — пользователя без своей учётки в Keycloak. Имя занято
+    /// любым другим пользователем — `UserError::NameTaken`.
+    pub async fn create_bot(&self, name: &str) -> Result<i64, UserError> {
+        self.insert_user(name, USER_BOT, false, None, None)
+            .await
+            .map_err(|e| {
+                if unique_violation(&e) {
+                    UserError::NameTaken
+                } else {
+                    e.into()
+                }
+            })
+    }
+
+    /// Привязать учётку Keycloak (`sso_subject`) к боту с тем же логином:
+    /// человек из Keycloak с логином бота входит под этим ботом. Бот уже
+    /// привязан к другой учётке — false.
+    pub async fn bind_bot_to_sso(&self, id: i64, subject: &str) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE chat_users SET sso_subject = ? WHERE id = ? AND kind = ? AND sso_subject IS NULL",
         )
+        .bind(subject)
+        .bind(id)
+        .bind(USER_BOT)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn get_user(&self, id: i64) -> Result<Option<ChatUser>, sqlx::Error> {
+        let row = sqlx::query(&format!(
+            "SELECT {USER_COLUMNS} FROM chat_users WHERE id = ?"
+        ))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -34,9 +71,9 @@ impl ChatStore {
     }
 
     pub async fn find_user_by_name(&self, name: &str) -> Result<Option<ChatUser>, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT id, name, kind, is_super_user, sso_subject, role, created_at FROM chat_users WHERE name = ?",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT {USER_COLUMNS} FROM chat_users WHERE name = ?"
+        ))
         .bind(name)
         .fetch_optional(&self.pool)
         .await?;
@@ -44,9 +81,9 @@ impl ChatStore {
     }
 
     pub async fn find_user_by_sso(&self, subject: &str) -> Result<Option<ChatUser>, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT id, name, kind, is_super_user, sso_subject, role, created_at FROM chat_users WHERE sso_subject = ?",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT {USER_COLUMNS} FROM chat_users WHERE sso_subject = ?"
+        ))
         .bind(subject)
         .fetch_optional(&self.pool)
         .await?;
@@ -54,9 +91,9 @@ impl ChatStore {
     }
 
     pub async fn list_users(&self) -> Result<Vec<ChatUser>, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT id, name, kind, is_super_user, sso_subject, role, created_at FROM chat_users ORDER BY id",
-        )
+        let rows = sqlx::query(&format!(
+            "SELECT {USER_COLUMNS} FROM chat_users ORDER BY id"
+        ))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(user_from_row).collect())
@@ -79,6 +116,25 @@ impl ChatStore {
         Ok(row
             .map(|r| r.get::<i32, _>("is_super_user") != 0)
             .unwrap_or(false))
+    }
+
+    /// Активен ли пользователь. Неизвестный — нет.
+    pub async fn is_active(&self, id: i64) -> Result<bool, sqlx::Error> {
+        let row = sqlx::query("SELECT active FROM chat_users WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.get::<i32, _>("active") != 0).unwrap_or(false))
+    }
+
+    /// Активировать или деактивировать пользователя. Нет такого — false.
+    pub async fn set_user_active(&self, id: i64, active: bool) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("UPDATE chat_users SET active = ? WHERE id = ?")
+            .bind(active as i32)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Обновить флаг суперпользователя (роль могла измениться в Keycloak).

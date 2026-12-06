@@ -499,7 +499,8 @@ impl AgentRuntime {
             Arc::new(self.stations_for(job.author_id, job.chat_id)),
         )
         .with_thread_starter(self.thread_starter(job))
-        .with_chat_name(&user_name);
+        .with_chat_name(&user_name)
+        .with_keep_going(self.keep_going(job.author_id));
 
         let _ = self
             .chat_store
@@ -578,6 +579,12 @@ impl AgentRuntime {
                     .await;
                 return true;
             }
+            // Пользователь деактивирован посреди работы: шаг доделан, ответа
+            // в чат нет — писать он больше не может.
+            Ok(AgentOutcome::Stopped) => {
+                let _ = poster.await;
+                return true;
+            }
             Ok(AgentOutcome::Answer(text)) => text,
             Err(e) => {
                 tracing::error!("runtime: агент {user_name} упал: {e}");
@@ -618,6 +625,16 @@ impl AgentRuntime {
             user_id,
             chat_id,
         }
+    }
+
+    /// Перед каждым шагом: активен ли ещё пользователь агента. Деактивировали
+    /// посреди работы — агент доделывает текущий шаг и новый не начинает.
+    fn keep_going(&self, user_id: i64) -> crate::agent::KeepGoing {
+        let chat_store = self.chat_store.clone();
+        Arc::new(move || {
+            let chat_store = chat_store.clone();
+            Box::pin(async move { chat_store.is_active(user_id).await.unwrap_or(false) })
+        })
     }
 
     /// Инструмент `start_thread` агента: нить от сообщения, на которое он
@@ -1774,6 +1791,105 @@ mod tests {
         let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
         assert!(!runtime.handle_message(msg.id).await);
         assert_eq!(chat.list_messages(chat_id).await.unwrap().len(), 1);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn agent_of_deactivated_user_does_not_answer_messages_for_them() {
+        let (runtime, alice, chat_id, trace, chat, file, llm) = fixture(ASK_PORT).await;
+        // Агент включён — молчит потому, что его пользователь деактивирован.
+        assert!(trace.agent_for_user(alice).await.unwrap().unwrap().enabled);
+        chat.set_user_active(alice, false).await.unwrap();
+        let bob = user_id(&chat, "bob").await;
+        let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
+        assert!(!runtime.handle_message(msg.id).await);
+        assert_eq!(chat.list_messages(chat_id).await.unwrap().len(), 1);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn agent_answers_again_after_user_is_reactivated() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        chat.set_user_active(alice, false).await.unwrap();
+        let bob = user_id(&chat, "bob").await;
+        let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
+        assert!(!runtime.handle_message(msg.id).await);
+        chat.set_user_active(alice, true).await.unwrap();
+        let msg = say(&chat, chat_id, bob, "@alice а теперь?").await;
+        assert!(runtime.handle_message(msg.id).await);
+        let last = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
+        assert_eq!(last.author_id, alice);
+        assert_eq!(last.body, "Готово");
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn agent_of_deactivated_user_finishes_current_step_and_starts_no_new_one() {
+        let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+        // LLM: на первом же запросе пользователя агента деактивируют (агент
+        // уже в шаге), ответ — вызов инструмента `stations`; второй ответ
+        // был бы финальным текстом.
+        let requests = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = {
+            let requests = Arc::clone(&requests);
+            let chat = chat.clone();
+            axum::Router::new().route(
+                "/v1/chat/completions",
+                axum::routing::post(move || {
+                    let requests = Arc::clone(&requests);
+                    let chat = chat.clone();
+                    async move {
+                        let n = requests.fetch_add(1, Ordering::SeqCst);
+                        let message = if n == 0 {
+                            chat.set_user_active(alice, false).await.unwrap();
+                            serde_json::json!({"role": "assistant", "content": null, "tool_calls": [
+                                {"id": "s1", "type": "function",
+                                 "function": {"name": "stations", "arguments": "{}"}}]})
+                        } else {
+                            serde_json::json!({"role": "assistant", "content": "Готово"})
+                        };
+                        axum::Json(serde_json::json!({ "choices": [{ "message": message }] }))
+                    }
+                }),
+            )
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let conn = trace
+            .create_llm_connection(&crate::trace::LlmConnectionSpec {
+                name: "stop".into(),
+                api_url: format!("http://{addr}/v1"),
+                api_key: None,
+                model_name: "m".into(),
+                native_tools: true,
+                max_tokens: None,
+                temperature: None,
+            })
+            .await
+            .unwrap();
+        trace.set_default_llm(conn).await.unwrap();
+
+        let bob = user_id(&chat, "bob").await;
+        let msg = say(&chat, chat_id, bob, "@alice глянь станции").await;
+        assert!(runtime.handle_message(msg.id).await);
+        // Начатый шаг доделан: вызов `stations` выполнен и лежит в чате.
+        let messages = chat.list_messages(chat_id).await.unwrap();
+        let after: Vec<_> = messages.iter().filter(|m| m.id > msg.id).collect();
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert_eq!(after[0].kind, KIND_STEP);
+        assert_eq!(after[0].author_id, alice);
+        // Нового шага нет: модель больше не спрашивали, финального ответа нет.
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert!(trace
+            .task_statuses()
+            .await
+            .unwrap()
+            .contains(&"stopped".to_string()));
+        server.abort();
         llm.abort();
         cleanup(&file).await;
     }

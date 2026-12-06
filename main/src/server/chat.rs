@@ -8,25 +8,101 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{can_read, can_write, current_user, publish_lifecycle, AppError, AppState};
-use crate::chat::{parse_command, Chat, ChatCommand, Message, SessionError};
+use super::{
+    can_read, can_write, current_user, publish_lifecycle, require_admin, AppError, AppState,
+};
+use crate::chat::{parse_command, Chat, ChatCommand, ChatUser, Message, SessionError, UserError};
 
 // === Модель чата ===
 
-/// Пользователи aga. С SSO сначала подтягиваются пользователи realm
-/// Keycloak (`sso_users`): виден и тот, кто ни разу не входил, — например,
-/// учётка агента без пароля. Сбой Keycloak список не ломает.
+/// Пользователи aga: люди и боты, с видом (`kind`) и активностью. С SSO
+/// сначала подтягиваются пользователи realm Keycloak (`sso_users`): виден и
+/// тот, кто ни разу не входил. Сбой Keycloak список не ломает.
 pub(super) async fn list_users(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat::ChatUser>>, AppError> {
     current_user(&state, &headers).await?;
+    sync_sso_users(&state).await;
+    Ok(Json(state.chat_store.list_users().await?))
+}
+
+/// Подтянуть пользователей realm (с SSO). Сбой Keycloak — только лог.
+async fn sync_sso_users(state: &AppState) {
     if let Some(sso) = state.config.sso.as_ref().filter(|s| s.enabled) {
         if let Err(e) = crate::sso_users::sync(sso, &state.chat_store).await {
             tracing::warn!("пользователи Keycloak не подтянуты: {e}");
         }
     }
-    Ok(Json(state.chat_store.list_users().await?))
+}
+
+#[derive(Deserialize)]
+pub struct CreateBotRequest {
+    pub name: String,
+}
+
+/// Завести бота — пользователя без входа (своей учётки в Keycloak нет):
+/// только глобальный админ (иначе 403). Имя — непустое, без пробелов (иначе
+/// `@имя` не набрать) — 400; занятое любым пользователем, в том числе ещё не
+/// входившим пользователем realm, — 409.
+pub(super) async fn create_bot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateBotRequest>,
+) -> Result<Json<ChatUser>, AppError> {
+    require_admin(&state, &headers).await?;
+    let name = payload.name.trim();
+    if name.is_empty() || name.chars().any(char::is_whitespace) {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    // Логины realm, которые ещё не входили, тоже занимают имя.
+    sync_sso_users(&state).await;
+    let id = match state.chat_store.create_bot(name).await {
+        Ok(id) => id,
+        Err(UserError::NameTaken) => return Err(StatusCode::CONFLICT.into()),
+        Err(UserError::Db(e)) => return Err(AppError::internal(e)),
+    };
+    let user = state
+        .chat_store
+        .get_user(id)
+        .await?
+        .ok_or_else(|| AppError::internal(format!("created bot {id} not found")))?;
+    Ok(Json(user))
+}
+
+#[derive(Deserialize)]
+pub struct SetActiveRequest {
+    pub active: bool,
+}
+
+/// Активировать или деактивировать пользователя (человека или бота): только
+/// глобальный админ (иначе 403). Деактивированный входит и читает, но никуда
+/// не пишет, и его агент молчит. Нет пользователя — 404.
+pub(super) async fn set_user_active(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<SetActiveRequest>,
+) -> Result<Json<ChatUser>, AppError> {
+    require_admin(&state, &headers).await?;
+    if !state.chat_store.set_user_active(id, payload.active).await? {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    let user = state
+        .chat_store
+        .get_user(id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(user))
+}
+
+/// Деактивированный пользователь никуда не пишет — 403.
+async fn require_active(state: &AppState, user_id: i64) -> Result<(), AppError> {
+    if state.chat_store.is_active(user_id).await? {
+        Ok(())
+    } else {
+        Err(StatusCode::FORBIDDEN.into())
+    }
 }
 
 pub(super) async fn get_user(
@@ -90,6 +166,7 @@ pub(super) async fn create_chat(
     Json(payload): Json<CreateChatRequest>,
 ) -> Result<Json<Chat>, AppError> {
     let user_id = current_user(&state, &headers).await?;
+    require_active(&state, user_id).await?;
     let chat = state
         .chat_store
         .create_chat(None, payload.title.as_deref(), user_id)
@@ -193,6 +270,7 @@ pub(super) async fn open_session(
     Json(payload): Json<OpenSessionRequest>,
 ) -> Result<Json<Chat>, AppError> {
     let user_id = current_user(&state, &headers).await?;
+    require_active(&state, user_id).await?;
     if state
         .trace_store
         .get_project(payload.project_id)
@@ -220,6 +298,7 @@ pub(super) async fn close_chat(
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
     let user_id = current_user(&state, &headers).await?;
+    require_active(&state, user_id).await?;
     match state.chat_store.close_session(id, user_id).await {
         Ok(()) => {
             publish_lifecycle(&state, "session_closed", id).await;

@@ -114,14 +114,6 @@ impl TraceStore {
         Ok(())
     }
 
-    pub async fn delete_agent(&self, id: i64) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query("DELETE FROM agents WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() > 0)
-    }
-
     /// Включить или выключить агента. Агента нет — false.
     pub async fn set_agent_enabled(&self, id: i64, enabled: bool) -> Result<bool, sqlx::Error> {
         let result = sqlx::query("UPDATE agents SET enabled = ? WHERE id = ?")

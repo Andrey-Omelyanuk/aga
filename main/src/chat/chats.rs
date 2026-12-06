@@ -164,7 +164,7 @@ impl ChatStore {
 
     pub async fn list_participants(&self, chat_id: i64) -> Result<Vec<ChatUser>, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT u.id, u.name, u.kind, u.is_super_user, u.sso_subject, u.role, u.created_at \
+            "SELECT u.id, u.name, u.kind, u.is_super_user, u.sso_subject, u.role, u.active, u.created_at \
              FROM chat_participants p JOIN chat_users u ON u.id = p.chat_user_id WHERE p.chat_id = ? ORDER BY u.id",
         )
         .bind(chat_id)

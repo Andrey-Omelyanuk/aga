@@ -657,3 +657,43 @@ async fn old_db_sessions_lose_station_link_and_keep_rows() {
     store.open_session(7, Some("новая"), 1).await.unwrap();
     cleanup_db(&path);
 }
+
+#[tokio::test]
+async fn old_db_users_become_active_and_namesakes_get_id_suffix() {
+    // Старая БД: тёзки (имена не были уникальны) и нет колонки active.
+    let path =
+        std::env::temp_dir().join(format!("aga_chat_migrate_test_{}.db", uuid::Uuid::new_v4()));
+    {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::str::FromStr;
+        let options = SqliteConnectOptions::from_str(path.to_str().unwrap())
+            .unwrap()
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        for sql in [
+            "CREATE TABLE chat_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'human', is_super_user INTEGER NOT NULL DEFAULT 0, sso_subject TEXT, role TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+            "INSERT INTO chat_users (name) VALUES ('bob')",
+            "INSERT INTO chat_users (name) VALUES ('bob')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+    }
+    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+    let first = store.get_user(1).await.unwrap().unwrap();
+    let second = store.get_user(2).await.unwrap().unwrap();
+    assert_eq!(first.name, "bob");
+    assert_eq!(second.name, "bob#2");
+    assert!(first.active && second.active);
+    // Дальше имена уникальны: тёзку не завести.
+    assert!(store
+        .insert_user("bob", "human", false, None, None)
+        .await
+        .is_err());
+    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    let _ = std::fs::remove_file(&path);
+}

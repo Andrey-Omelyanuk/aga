@@ -58,6 +58,14 @@ pub fn max_agent_chain() -> i64 {
 pub const KIND_TEXT: &str = "text";
 pub const KIND_STEP: &str = "step";
 
+/// Вид пользователя: человек из Keycloak, бот (заведён админом прямо в aga,
+/// без своей учётки в Keycloak) или аноним-суперпользователь (без SSO).
+pub const USER_HUMAN: &str = "human";
+pub const USER_BOT: &str = "bot";
+
+/// Пользователь aga. Имя уникально среди всех пользователей (люди и боты) —
+/// по нему `@имя` находит адресата. Деактивированный (`active = false`)
+/// входит и читает, но никуда не пишет — и его агент молчит.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatUser {
     pub id: i64,
@@ -66,7 +74,17 @@ pub struct ChatUser {
     pub is_super_user: bool,
     pub sso_subject: Option<String>,
     pub role: Option<String>,
+    pub active: bool,
     pub created_at: DateTime<Utc>,
+}
+
+/// Отказ в заведении бота.
+#[derive(Debug, thiserror::Error)]
+pub enum UserError {
+    #[error("имя занято другим пользователем")]
+    NameTaken,
+    #[error("база данных: {0}")]
+    Db(#[from] sqlx::Error),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
