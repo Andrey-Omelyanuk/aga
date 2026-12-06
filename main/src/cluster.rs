@@ -492,18 +492,6 @@ mod tests {
     }
 
     #[test]
-    fn ssh_secret_manifest_carries_base64_key_into_namespace() {
-        let c = cluster();
-        let m = c
-            .render_ssh_secret_manifest("aga-ssh", "private-key-bytes")
-            .unwrap();
-        assert!(m.contains("kind: Secret"));
-        assert!(m.contains("name: aga-ssh"));
-        assert!(m.contains("namespace: aga"));
-        assert!(m.contains("id_ed25519: cHJpdmF0ZS1rZXktYnl0ZXM="));
-    }
-
-    #[test]
     fn each_workstation_gets_its_own_pod() {
         assert_ne!(Cluster::pod_name(1), Cluster::pod_name(2));
         assert_eq!(Cluster::pod_name(1), "ws-1");

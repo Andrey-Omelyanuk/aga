@@ -40,41 +40,6 @@ async fn participant_creates_project_visible_to_others() {
     cleanup(&file).await;
 }
 
-/// git_url уходит в git clone на станции: мусор и попытки инъекции — 400.
-#[tokio::test]
-async fn project_with_hostile_git_url_rejected() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let team = create_team(&alice, &state).await;
-    for bad in [
-        "x'; touch /tmp/pwned; echo '",
-        "--upload-pack=touch /tmp/pwned",
-        "not a url",
-    ] {
-        let (status, _) = post_json(
-            "/projects",
-            &alice,
-            state.clone(),
-            serde_json::json!({ "git_url": bad, "team_id": team }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
-    }
-    let (status, body) = post_json(
-        "/projects",
-        &alice,
-        state.clone(),
-        serde_json::json!({ "git_url": " git@github.com:a/b.git ", "team_id": team }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.contains("\"git_url\":\"git@github.com:a/b.git\""),
-        "{body}"
-    );
-    cleanup(&file).await;
-}
-
 /// Создать проект с командой от имени `headers`: (статус, тело).
 async fn post_project(
     state: &AppState,

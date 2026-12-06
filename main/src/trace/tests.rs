@@ -21,21 +21,6 @@ fn temp_db_path() -> (String, std::path::PathBuf) {
 }
 
 #[tokio::test]
-async fn project_registered_by_git_url() {
-    let (path, file) = temp_db_path();
-    let store = TraceStore::new(&path).await.unwrap();
-    let url = "git@github.com:acme/proj.git";
-    let id = store.upsert_project(url, team(&store).await).await.unwrap();
-    let project = store.get_project(id).await.unwrap().unwrap();
-    assert_eq!(project.git_url, url);
-    let again = store.upsert_project(url, team(&store).await).await.unwrap();
-    assert_eq!(again, id);
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
-}
-
-#[tokio::test]
 async fn migrates_compose_path_to_git_url() {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;

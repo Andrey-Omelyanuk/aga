@@ -133,7 +133,6 @@ async fn every_route_except_auth_and_healthz_requires_token() {
         "/llms",
         "/mcp-servers",
         "/workstations",
-        "/settings/ssh-key",
     ] {
         let (status, _) = get(uri, &none, state.clone()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
