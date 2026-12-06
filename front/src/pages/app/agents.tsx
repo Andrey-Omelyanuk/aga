@@ -2,7 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page } from '@/components/core/Page';
-import { AgentList } from '@/components/project/AgentList';
+import { AgentList, canConfigure } from '@/components/project/AgentList';
 import { AgentEditor } from '@/components/project/AgentEditor';
 import { Agent, Llm, McpServer, Skill } from '@/models/project';
 import { User } from '@/models/core';
@@ -10,7 +10,8 @@ import me from '@/services/me';
 import { useQuery } from '@/utils/mobx';
 
 /** Агенты: слева список (пользователь, включён ли, кратко настройки) с
- *  выключателем, справа — настройки выбранного; менять их может админ. */
+ *  выключателем, справа — настройки выбранного; менять их может пользователь
+ *  агента, а агента бота — админ. */
 const AgentsPage = observer(() => {
   const { t } = useTranslation();
   const [agents] = useQuery(Agent, { autoupdate: true });
@@ -46,11 +47,10 @@ const AgentsPage = observer(() => {
               key={`${selected.id}-${selected.enabled}`}
               agent={selected}
               users={users.items}
-              agents={agents.items}
               skills={skills.items}
               connections={connections.items}
               mcpServers={mcpServers.items}
-              canEdit={me.is_admin}
+              canEdit={canConfigure(selected.user_id, users.items, me.is_admin, me.user?.id ?? null)}
               onSaved={reload}
             />
           ) : (

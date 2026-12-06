@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/tabs';
 import { Select } from '@/components/ui/select';
+import { UserName } from '@/components/core/UserName';
 import { toaster } from '@/utils/toaster';
 import { agentApi, type Agent } from '@/models/project';
 import type { User } from '@/models/core';
@@ -16,26 +17,52 @@ export interface AgentListProps {
   selectedId: number | null;
   onSelect: (id: number) => void;
   onChanged: () => void;
-  /** Глобальный админ: привязывает агентов и включает/выключает любого. */
+  /** Глобальный админ: настраивает агентов ботов и выключает любого. */
   isAdmin: boolean;
-  /** Текущий пользователь: своего агента он включает и выключает сам. */
+  /** Текущий пользователь: агента на себе он привязывает и настраивает сам. */
   meId: number | null;
 }
 
-/** Выключатель агента: пользователь агента или админ. */
-export function canToggle(agent: Agent, isAdmin: boolean, meId: number | null): boolean {
-  return isAdmin || (meId !== null && agent.user_id === meId);
+const isBotUser = (users: User[], userId: number) =>
+  users.some((u) => u.id === userId && u.kind === 'bot');
+
+/** Настраивать агента (привязка, настройки) может тот, за кого агент пишет:
+ *  человек — своего; агента бота — глобальный админ. */
+export function canConfigure(
+  userId: number,
+  users: User[],
+  isAdmin: boolean,
+  meId: number | null,
+): boolean {
+  return (meId !== null && userId === meId) || (isAdmin && isBotUser(users, userId));
 }
 
-/** Список агентов: пользователь, за которого отвечает агент, включён ли он и
- *  коротко — настройки. Привязать агента к пользователю может только админ. */
+/** Выключатель: пользователь агента — в обе стороны; админ выключает любого,
+ *  а включает только агента бота (агент человека пишет от его имени). */
+export function canToggle(
+  agent: Agent,
+  users: User[],
+  isAdmin: boolean,
+  meId: number | null,
+): boolean {
+  if (canConfigure(agent.user_id, users, isAdmin, meId)) return true;
+  return isAdmin && agent.enabled;
+}
+
+/** Список агентов: пользователь, за которого отвечает агент (у бота —
+ *  значок), включён ли он и коротко — настройки. Привязать агента можно к
+ *  себе, а админу — ещё и к боту. Удаления нет — агента выключают. */
 export const AgentList = observer((props: AgentListProps) => {
   const { t } = useTranslation();
   const { agents, users, selectedId, onSelect, onChanged, isAdmin, meId } = props;
   const [newUser, setNewUser] = useState('');
 
-  // У пользователя не больше одного агента.
-  const free = users.filter((u) => !agents.some((a) => a.user_id === u.id));
+  // У пользователя не больше одного агента; привязать — к себе или (админу)
+  // к боту.
+  const free = users.filter(
+    (u) =>
+      !agents.some((a) => a.user_id === u.id) && canConfigure(u.id, users, isAdmin, meId),
+  );
 
   const bind = async () => {
     if (!newUser) return;
@@ -69,7 +96,7 @@ export const AgentList = observer((props: AgentListProps) => {
 
   return (
     <div>
-      {isAdmin && (
+      {free.length > 0 && (
         <div className="mb-4 flex items-center gap-2">
           <Select
             className="w-full"
@@ -80,7 +107,7 @@ export const AgentList = observer((props: AgentListProps) => {
             <option value="">{t('agents.newAgentUser')}</option>
             {free.map((u) => (
               <option key={u.id} value={String(u.id)}>
-                @{u.name}
+                {u.id === meId ? t('agents.forMe', { name: u.name }) : `@${u.name}`}
               </option>
             ))}
           </Select>
@@ -100,7 +127,11 @@ export const AgentList = observer((props: AgentListProps) => {
             onClick={() => onSelect(agent.id)}
           >
             <CardTitle>
-              @{agent.user_name}{' '}
+              <UserName
+                name={agent.user_name}
+                kind={isBotUser(users, agent.user_id) ? 'bot' : 'human'}
+                at
+              />{' '}
               <Badge variant={agent.enabled ? 'ok' : 'warn'}>
                 {t(agent.enabled ? 'agents.on' : 'agents.off')}
               </Badge>
@@ -112,7 +143,7 @@ export const AgentList = observer((props: AgentListProps) => {
             <CardMeta>
               {t('agents.skills')}: {agent.skills.join(', ') || '—'}
             </CardMeta>
-            {canToggle(agent, isAdmin, meId) && (
+            {canToggle(agent, users, isAdmin, meId) && (
               <div className="mt-2" onClick={(e) => e.stopPropagation()}>
                 <Button variant="outline" size="sm" onClick={() => void toggle(agent)}>
                   {t(agent.enabled ? 'agents.turnOff' : 'agents.turnOn')}

@@ -3,6 +3,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { autoResetId, NUMBER, ObjectInput } from 'mobx-model-ui';
 import { AppHeader } from '@/components/core/AppHeader';
+import { BotLoginWarning } from '@/components/core/BotLoginWarning';
 import { Toaster } from '@/components/core/Toaster';
 import { cn } from '@/lib/utils';
 import { AppContext } from '@/store-hooks';
@@ -54,6 +55,7 @@ const AppLayout = observer(() => {
     <AppContext.Provider value={{ activeProject }}>
       <div className="flex h-dvh flex-col">
         <AppHeader />
+        <BotLoginWarning />
         <main
           className={cn(
             'min-h-0 flex-1',

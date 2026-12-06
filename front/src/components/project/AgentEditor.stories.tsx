@@ -14,7 +14,6 @@ const meta = {
   args: {
     agent: storyAgents[0],
     users: storyUsers,
-    agents: storyAgents,
     skills: storySkills,
     connections: storyConnections,
     mcpServers: storyMcpServers,
@@ -26,7 +25,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** Агент бота у админа (или свой агент у пользователя): настройки правятся. */
 export const Editable: Story = {};
 
-/** Участник: настройки только для просмотра. */
+/** Чужой агент: настройки только для просмотра. */
 export const ReadOnly: Story = { args: { canEdit: false } };

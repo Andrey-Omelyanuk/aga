@@ -1,35 +1,49 @@
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { Select } from '@/components/ui/select';
+import { UserName } from '@/components/core/UserName';
 import { toaster } from '@/utils/toaster';
-import { teamApi, type Team, type TeamRole } from '@/models/project';
+import { formatDateTime } from '@/utils';
+import { teamApi, type Team, type TeamHistoryEntry } from '@/models/project';
 import type { User } from '@/models/core';
 
 export interface TeamEditorProps {
   team: Team;
-  /** Пользователи aga (из SSO): кандидаты в команду. */
+  /** Пользователи aga (люди из SSO и боты): кандидаты в команду. */
   users: User[];
-  /** Править состав может админ команды или глобальный админ. */
+  /** Править состав может только глобальный админ. */
   canManage: boolean;
   onChanged: () => void;
+  /** История состава; по умолчанию — из API (тесты и Storybook подставляют). */
+  loadHistory?: (teamId: number) => Promise<TeamHistoryEntry[]>;
 }
 
-const ROLES: TeamRole[] = ['admin', 'member'];
-
-/** Состав команды: члены с ролями, проекты команды. Админ команды добавляет
- *  и убирает людей и меняет роли; последнего админа ядро не даст убрать. */
+/** Состав команды (только членство, ролей нет), проекты команды и история
+ *  состава: кто, когда и кого добавил или убрал. Добавляет и убирает людей
+ *  глобальный админ, остальные смотрят. */
 export const TeamEditor = observer((props: TeamEditorProps) => {
   const { t } = useTranslation();
-  const { team, users, canManage, onChanged } = props;
+  const { team, users, canManage, onChanged, loadHistory = teamApi.history } = props;
   const [newUser, setNewUser] = useState('');
-  const [newRole, setNewRole] = useState<TeamRole>('member');
+  const [history, setHistory] = useState<TeamHistoryEntry[] | null>(null);
+  // Состав в истории меняется вместе с составом команды — перечитываем.
+  const membersKey = team.members.map((m) => m.user_id).join(',');
 
-  const candidates = users.filter((u) => team.roleOf(u.id) === null);
+  useEffect(() => {
+    let alive = true;
+    loadHistory(team.id)
+      .then((entries) => alive && setHistory(entries))
+      .catch(() => alive && setHistory([]));
+    return () => {
+      alive = false;
+    };
+  }, [team.id, membersKey, loadHistory]);
+
+  const candidates = users.filter((u) => !team.hasMember(u.id));
 
   const run = async (action: () => Promise<unknown>, ok: string) => {
     try {
@@ -43,8 +57,8 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
 
   const add = () => {
     if (!newUser) return;
-    void run(() => teamApi.addMember(team.id, Number(newUser), newRole), 'teams.memberAdded').then(
-      () => setNewUser(''),
+    void run(() => teamApi.addMember(team.id, Number(newUser)), 'teams.memberAdded').then(() =>
+      setNewUser(''),
     );
   };
 
@@ -56,28 +70,7 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
         <div className="mt-2 space-y-1.5">
           {team.members.map((m) => (
             <div key={m.user_id} className="flex items-center gap-2 text-sm" data-testid="team-member">
-              <span className="w-40 truncate">@{m.name}</span>
-              {canManage ? (
-                <Select
-                  className="max-w-36"
-                  aria-label={t('teams.roleOf', { name: m.name })}
-                  value={m.role}
-                  onChange={(e) =>
-                    void run(
-                      () => teamApi.setRole(team.id, m.user_id, e.target.value as TeamRole),
-                      'teams.roleChanged',
-                    )
-                  }
-                >
-                  {ROLES.map((r) => (
-                    <option key={r} value={r}>
-                      {t(`teams.role.${r}`)}
-                    </option>
-                  ))}
-                </Select>
-              ) : (
-                <Badge variant={m.role === 'admin' ? 'warn' : 'info'}>{t(`teams.role.${m.role}`)}</Badge>
-              )}
+              <UserName className="w-40 truncate" name={m.name} kind={m.kind} at />
               {canManage && (
                 <ConfirmButton
                   variant="ghost"
@@ -106,18 +99,6 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
                 </option>
               ))}
             </Select>
-            <Select
-              className="max-w-36"
-              aria-label={t('teams.newMemberRole')}
-              value={newRole}
-              onChange={(e) => setNewRole(e.target.value as TeamRole)}
-            >
-              {ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {t(`teams.role.${r}`)}
-                </option>
-              ))}
-            </Select>
             <Button variant="outline" onClick={add} disabled={!newUser}>
               {t('teams.addMember')}
             </Button>
@@ -134,6 +115,24 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
               <li key={p.id}>{p.git_url}</li>
             ))}
           </ul>
+        )}
+      </Card>
+      <Card data-testid="team-history">
+        <CardMeta>{t('teams.history')}</CardMeta>
+        {history === null ? (
+          <div className="text-sm text-muted-foreground">{t('history.historyLoading')}</div>
+        ) : history.length === 0 ? (
+          <div className="text-sm text-muted-foreground">{t('history.noChangesYet')}</div>
+        ) : (
+          <ol className="mt-1 space-y-0.5 text-sm">
+            {history.map((e) => (
+              <li key={e.id} data-testid="team-history-entry">
+                <span className="text-muted-foreground">{formatDateTime(e.created_at)}</span> @
+                {e.actor_name} {t(e.action === 'added' ? 'teams.historyAdded' : 'teams.historyRemoved')} @
+                {e.user_name}
+              </li>
+            ))}
+          </ol>
         )}
       </Card>
     </div>

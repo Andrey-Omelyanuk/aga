@@ -1,9 +1,16 @@
-import { Team, type Agent, type CatalogItem, type Llm, type McpServer } from '@/models/project';
-import type { User } from '@/models/core';
+import {
+  Team,
+  type Agent,
+  type CatalogItem,
+  type Llm,
+  type McpServer,
+  type TeamHistoryEntry,
+} from '@/models/project';
+import { User } from '@/models/core';
 
-// Данные для историй Storybook: команды, агенты, пользователи. Команда — с
-// прототипом Team (компоненты зовут `roleOf`), без конструктора модели: тот
-// кладёт объект в кэш mobx-model-ui по id.
+// Данные для историй Storybook: команды, агенты, пользователи. Команда и
+// пользователь — с прототипом модели (компоненты зовут `hasMember`, `isBot`),
+// без конструктора: тот кладёт объект в кэш mobx-model-ui по id.
 const asTeam = (data: Pick<Team, 'id' | 'name' | 'members' | 'projects'>): Team =>
   Object.assign(Object.create(Team.prototype) as Team, data);
 
@@ -12,10 +19,10 @@ export const storyTeams: Team[] = [
     id: 1,
     name: 'core',
     members: [
-      { user_id: 2, name: 'alice', role: 'admin' },
-      { user_id: 3, name: 'bob', role: 'member' },
-      { user_id: 4, name: 'coder', role: 'member' },
-      { user_id: 5, name: 'reviewer', role: 'member' },
+      { user_id: 3, name: 'bob', kind: 'human' },
+      { user_id: 2, name: 'alice', kind: 'human' },
+      { user_id: 4, name: 'coder', kind: 'bot' },
+      { user_id: 5, name: 'reviewer', kind: 'bot' },
     ],
     projects: [
       { id: 1, git_url: 'https://example.com/backend.git' },
@@ -26,20 +33,31 @@ export const storyTeams: Team[] = [
     id: 2,
     name: 'ui',
     members: [
-      { user_id: 2, name: 'alice', role: 'admin' },
-      { user_id: 4, name: 'coder', role: 'member' },
+      { user_id: 3, name: 'bob', kind: 'human' },
+      { user_id: 2, name: 'alice', kind: 'human' },
+      { user_id: 4, name: 'coder', kind: 'bot' },
     ],
     projects: [{ id: 3, git_url: 'git@github.com:Andrey-Omelyanuk/mobx-model-ui.git' }],
   }),
 ];
 
-export const storyUsers = [
-  { id: 2, name: 'alice', kind: 'human', is_super_user: false },
-  { id: 3, name: 'bob', kind: 'human', is_super_user: true },
-  { id: 4, name: 'coder', kind: 'human', is_super_user: false },
-  { id: 5, name: 'reviewer', kind: 'human', is_super_user: false },
-  { id: 6, name: 'carol', kind: 'human', is_super_user: false },
-] as User[];
+const asUser = (data: Pick<User, 'id' | 'name' | 'kind' | 'is_super_user' | 'active'>): User =>
+  Object.assign(Object.create(User.prototype) as User, data);
+
+export const storyUsers: User[] = [
+  asUser({ id: 2, name: 'alice', kind: 'human', is_super_user: false, active: true }),
+  asUser({ id: 3, name: 'bob', kind: 'human', is_super_user: true, active: true }),
+  asUser({ id: 4, name: 'coder', kind: 'bot', is_super_user: false, active: true }),
+  asUser({ id: 5, name: 'reviewer', kind: 'bot', is_super_user: false, active: true }),
+  asUser({ id: 6, name: 'carol', kind: 'human', is_super_user: false, active: false }),
+];
+
+export const storyTeamHistory: TeamHistoryEntry[] = [
+  { id: 1, action: 'added', user_id: 3, user_name: 'bob', actor_id: 3, actor_name: 'bob', created_at: '2026-12-05T09:00:00Z' },
+  { id: 2, action: 'added', user_id: 2, user_name: 'alice', actor_id: 3, actor_name: 'bob', created_at: '2026-12-05T09:01:00Z' },
+  { id: 3, action: 'added', user_id: 6, user_name: 'carol', actor_id: 3, actor_name: 'bob', created_at: '2026-12-05T09:02:00Z' },
+  { id: 4, action: 'removed', user_id: 6, user_name: 'carol', actor_id: 3, actor_name: 'bob', created_at: '2026-12-06T10:30:00Z' },
+];
 
 export const storyAgents = [
   {

@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
+import { UserName } from '@/components/core/UserName';
 import { toaster } from '@/utils/toaster';
 import { teamApi, type Team } from '@/models/project';
 
@@ -14,13 +15,14 @@ export interface TeamListProps {
   selectedId: number | null;
   onSelect: (id: number) => void;
   onChanged: () => void;
+  /** Создать команду может только глобальный админ (он станет её членом). */
+  canCreate: boolean;
 }
 
-/** Список команд: состав с ролями и проекты каждой. Создать команду может
- *  любой участник — он становится её админом. */
+/** Список команд: члены и проекты каждой. Ролей внутри команды нет. */
 export const TeamList = observer((props: TeamListProps) => {
   const { t } = useTranslation();
-  const { teams, selectedId, onSelect, onChanged } = props;
+  const { teams, selectedId, onSelect, onChanged, canCreate } = props;
   const [name, setName] = useState('');
 
   const create = async () => {
@@ -38,17 +40,19 @@ export const TeamList = observer((props: TeamListProps) => {
 
   return (
     <div>
-      <div className="mb-4 flex items-center gap-2">
-        <Input
-          placeholder={t('teams.newName')}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void create();
-          }}
-        />
-        <Button onClick={create}>{t('teams.create')}</Button>
-      </div>
+      {canCreate && (
+        <div className="mb-4 flex items-center gap-2">
+          <Input
+            placeholder={t('teams.newName')}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void create();
+            }}
+          />
+          <Button onClick={create}>{t('teams.create')}</Button>
+        </div>
+      )}
 
       {teams.length === 0 ? (
         <EmptyState>{t('teams.empty')}</EmptyState>
@@ -62,8 +66,8 @@ export const TeamList = observer((props: TeamListProps) => {
             <CardTitle>{team.name}</CardTitle>
             <div className="mt-1.5 flex flex-wrap gap-1">
               {team.members.map((m) => (
-                <Badge key={m.user_id} variant={m.role === 'admin' ? 'warn' : 'info'}>
-                  @{m.name} · {t(`teams.role.${m.role}`)}
+                <Badge key={m.user_id} variant="info">
+                  <UserName name={m.name} kind={m.kind} at />
                 </Badge>
               ))}
             </div>

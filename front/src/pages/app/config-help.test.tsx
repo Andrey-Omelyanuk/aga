@@ -122,16 +122,19 @@ describe('ConfigHelpPage', () => {
     act(() => root.unmount());
   });
 
-  it('shows team composition as a diagram: members with roles, agents of users, team projects', async () => {
+  it('shows team composition as a diagram: members without roles (people and bots), agents of users, team projects', async () => {
     const { container, root } = await renderHelp();
     const diagram = container.querySelector('[data-testid="team-diagram"]');
     expect(diagram).not.toBeNull();
     const text = diagram?.textContent ?? '';
-    // Члены команды с ролями: люди и пользователи агентов.
-    expect(text).toContain('@alice · админ');
-    expect(text).toContain('@bob · участник');
-    expect(text).toContain('@coder · участник');
-    expect(text).toContain('пользователи агентов (без пароля)');
+    // Члены команды без ролей: люди и боты (у ботов — значок).
+    expect(text).toContain('@alice');
+    expect(text).toContain('@bob');
+    expect(text).toContain('@coder');
+    expect(text).not.toContain('· админ');
+    expect(text).not.toContain('· участник');
+    expect(text).toContain('боты (без входа, заводит админ)');
+    expect(diagram?.querySelectorAll('[data-testid="bot-icon"]').length).toBe(2);
     // Агент у пользователя: замена человека выключена; свои скиллы,
     // инструменты и подключение к LLM.
     expect(text).toContain('замена, пока человека нет, выключен');
@@ -153,7 +156,8 @@ describe('ConfigHelpPage', () => {
     expect(text).toContain('члены команды');
     expect(text).toContain('ведёт проекты');
     expect(text).toContain('привязан к пользователю, отвечает за него');
-    expect(text).toContain('про агентов не знает');
+    expect(text).toContain('человек из SSO (Keycloak) или бот aga');
+    expect(text).toContain('члены без ролей');
     // Агент получает скиллы по имени, выбирает подключение к LLM.
     expect(text).toContain('выдаётся по имени из каталога');
     expect(text).toContain('выбор подключения; без выбора — дефолтная');

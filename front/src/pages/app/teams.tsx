@@ -9,8 +9,8 @@ import { User } from '@/models/core';
 import me from '@/services/me';
 import { useQuery } from '@/utils/mobx';
 
-/** Команды: слева список (состав с ролями, проекты), справа — состав
- *  выбранной; править его может админ команды или глобальный админ. */
+/** Команды: слева список (члены, проекты), справа — состав выбранной и его
+ *  история; создаёт команды и правит состав только глобальный админ. */
 const TeamsPage = observer(() => {
   const { t } = useTranslation();
   const [teams] = useQuery(Team, { autoupdate: true });
@@ -23,7 +23,6 @@ const TeamsPage = observer(() => {
   };
 
   const selected = teams.items.find((team) => team.id === selectedId) ?? null;
-  const canManage = selected !== null && (me.is_admin || selected.roleOf(me.user?.id) === 'admin');
 
   return (
     <Page queries={[teams, users]}>
@@ -33,6 +32,7 @@ const TeamsPage = observer(() => {
           selectedId={selectedId}
           onSelect={setSelectedId}
           onChanged={reload}
+          canCreate={me.is_admin}
         />
         <div>
           {selected ? (
@@ -40,7 +40,7 @@ const TeamsPage = observer(() => {
               key={selected.id}
               team={selected}
               users={users.items}
-              canManage={canManage}
+              canManage={me.is_admin}
               onChanged={reload}
             />
           ) : (

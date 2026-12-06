@@ -16,14 +16,16 @@ const CONTENT: Record<
   ru: {
     teamTitle: 'Команда и агенты',
     teamIntro:
-      'Команда — пользователи с ролями: админ меняет состав и роли, участник ' +
-      'работает в проектах команды. У проекта одна команда, команда ведёт много ' +
-      'проектов; открывают сессии и пишут в чатах проекта только её члены. ' +
-      'Агент привязывается к пользователю и отвечает на сообщения для него — ' +
-      'обычно под агента заводят отдельного пользователя без пароля, а агента ' +
-      'человека включают вместо него, пока тот недоступен. Агент наследует права ' +
+      'Команда — её члены, ролей внутри команды нет: создаёт команду и ведёт её ' +
+      'состав глобальный админ, каждое изменение состава остаётся в истории. ' +
+      'У проекта одна команда, команда ведёт много проектов; открывают сессии и ' +
+      'пишут в чатах проекта только её члены. Агент привязывается к пользователю ' +
+      'и отвечает на сообщения для него. Бот — пользователь без входа, его ' +
+      'заводит админ прямо в aga и настраивает на нём агента; человек настраивает ' +
+      'агента на себе и включает его, пока сам недоступен. Агент наследует права ' +
       'своего пользователя и сверх них имеет свои: правила, скиллы (по имени из ' +
-      'каталога), инструменты, MCP-серверы и подключение к LLM.',
+      'каталога), инструменты, MCP-серверы и подключение к LLM. Деактивированный ' +
+      'пользователь читает, но никуда не пишет, — молчит и его агент.',
     configTitle: 'Из чего состоит конфиг',
     configIntro: 'Раздел Config веб-клиента состоит из таких частей:',
     sections: [
@@ -33,7 +35,7 @@ const CONTENT: Record<
       },
       {
         name: 'Users',
-        text: 'персонал: пользователи приходят из SSO (Keycloak), в том числе учётки агентов, ни разу не входившие; внутри aga учётки не редактируются',
+        text: 'пользователи: люди приходят из SSO (Keycloak), в том числе ни разу не входившие; ботов заводит админ прямо в aga; админ активирует и деактивирует любого',
       },
       {
         name: 'Skills',
@@ -41,11 +43,11 @@ const CONTENT: Record<
       },
       {
         name: 'Teams',
-        text: 'команды: состав с ролями и проекты команды; создать команду может любой участник',
+        text: 'команды: члены, проекты команды и история состава; создаёт команды и ведёт состав глобальный админ',
       },
       {
         name: 'Agents',
-        text: 'агенты: к какому пользователю привязан, включён ли и его настройки; привязывает и настраивает админ, включает и выключает ещё и сам пользователь',
+        text: 'агенты: к какому пользователю привязан, включён ли и его настройки; человек настраивает агента на себе, агентов ботов — админ; админ может выключить любого, удаления нет',
       },
       {
         name: 'LLM',
@@ -56,14 +58,16 @@ const CONTENT: Record<
   en: {
     teamTitle: 'Teams and agents',
     teamIntro:
-      'A team is a set of users with roles: an admin changes members and roles, ' +
-      'a member works in the team projects. A project has one team, a team runs ' +
-      'many projects; only its members open sessions and write in project chats. ' +
-      'An agent is bound to a user and answers messages for them — usually a ' +
-      'dedicated user without a password is created for the agent, and a ' +
-      'person\'s agent is turned on to stand in while they are away. The agent ' +
+      'A team is its members, with no roles inside: the global admin creates a ' +
+      'team and manages its members, every change stays in the team history. ' +
+      'A project has one team, a team runs many projects; only its members open ' +
+      'sessions and write in project chats. An agent is bound to a user and ' +
+      'answers messages for them. A bot is a user without a login: the admin ' +
+      'creates it right in aga and configures its agent; a person configures an ' +
+      'agent on themselves and turns it on while they are away. The agent ' +
       'inherits its user\'s rights and has its own on top: rules, skills (by ' +
-      'name from the catalog), tools, MCP servers and an LLM connection.',
+      'name from the catalog), tools, MCP servers and an LLM connection. A ' +
+      'deactivated user reads but writes nowhere, and so does their agent.',
     configTitle: 'What the config consists of',
     configIntro: 'The Config section of the web client has these parts:',
     sections: [
@@ -73,7 +77,7 @@ const CONTENT: Record<
       },
       {
         name: 'Users',
-        text: 'the personnel: users come from SSO (Keycloak), including agent accounts that never logged in; accounts are not edited inside aga',
+        text: 'users: people come from SSO (Keycloak), including those who never logged in; bots are created by the admin right in aga; the admin activates and deactivates anyone',
       },
       {
         name: 'Skills',
@@ -81,11 +85,11 @@ const CONTENT: Record<
       },
       {
         name: 'Teams',
-        text: 'teams: members with roles and the team projects; any member can create a team',
+        text: 'teams: members, the team projects and the membership history; the global admin creates teams and manages members',
       },
       {
         name: 'Agents',
-        text: 'agents: which user an agent is bound to, whether it is on, and its settings; the admin binds and configures, the user can also turn it on and off',
+        text: 'agents: which user an agent is bound to, whether it is on, and its settings; a person configures their own agent, the admin configures bots\' agents; the admin can turn any agent off, there is no deleting',
       },
       {
         name: 'LLM',

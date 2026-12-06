@@ -5,6 +5,8 @@ import { api } from '@/services/http-adapter';
 export interface StationGuest {
   user_id: number;
   name: string;
+  /** Вид гостя: у бота — значок у имени. */
+  kind?: string;
   folder: string;
 }
 
@@ -20,6 +22,8 @@ export class Workstation extends Model {
   @field(STRING()) description: string = '';
   @field(NUMBER()) holder_id: number | null = null;
   @field(STRING()) holder_name: string | null = null;
+  /** Вид держателя (`human`/`bot`). */
+  @field() holder_kind: string | null = null;
   @field() guests: StationGuest[] = [];
 
   get isReady(): boolean {

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
+import { UserName } from '@/components/core/UserName';
 import { Workstation } from '@/models/workstation';
 import me from '@/services/me';
 import { toaster } from '@/utils/toaster';
@@ -41,13 +42,21 @@ export const WorkstationCard = observer((props: WorkstationCardProps) => {
         {ws.handle} «{ws.name}» <Badge variant={ws.isReady ? 'ok' : 'warn'}>{ws.state}</Badge>
       </CardTitle>
       <CardMeta>
-        {ws.isFree ? t('workstations.free') : `${t('workstations.holder')} @${ws.holder_name}`}
+        {ws.isFree ? (
+          t('workstations.free')
+        ) : (
+          <>
+            {t('workstations.holder')}{' '}
+            <UserName name={ws.holder_name ?? ''} kind={ws.holder_kind} at />
+          </>
+        )}
       </CardMeta>
       {ws.guests.length > 0 && (
         <ul className="mt-1 text-xs text-muted-foreground">
           {ws.guests.map((g) => (
             <li key={g.user_id}>
-              {t('workstations.guest')} @{g.name} — <code>{g.folder}</code>
+              {t('workstations.guest')} <UserName name={g.name} kind={g.kind} at /> —{' '}
+              <code>{g.folder}</code>
             </li>
           ))}
         </ul>

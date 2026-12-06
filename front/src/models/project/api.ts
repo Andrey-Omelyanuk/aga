@@ -1,6 +1,7 @@
 import http from '@/services/http';
 import type { AgentPayload } from './Agent';
-import type { TeamRole } from './Team';
+import type { TeamHistoryEntry } from './Team';
+import type { User } from '@/models/core';
 import type { CapabilityHistoryEntry } from './Capability';
 
 /** Операции API конфигурации платформы (LLM, MCP, команды, агенты, каталог
@@ -49,29 +50,37 @@ export const mcpApi = {
 };
 
 export const teamApi = {
-  /** Создатель становится админом команды. */
+  /** Только глобальный админ; он становится членом команды. */
   create: (name: string) => http.post('/teams', { name }),
-  addMember: (teamId: number, userId: number, role: TeamRole) =>
-    http.post(`/teams/${teamId}/members`, { user_id: userId, role }),
-  setRole: (teamId: number, userId: number, role: TeamRole) =>
-    http.patch(`/teams/${teamId}/members/${userId}`, { role }),
+  addMember: (teamId: number, userId: number) =>
+    http.post(`/teams/${teamId}/members`, { user_id: userId }),
   removeMember: (teamId: number, userId: number) =>
     http.delete(`/teams/${teamId}/members/${userId}`),
+  /** История состава: кто, когда и кого добавил или убрал. */
+  history: async (teamId: number) =>
+    (await http.get<TeamHistoryEntry[]>(`/teams/${teamId}/history`)).data,
 };
 
 export const agentApi = {
-  /** Привязать агента к пользователю — только админ. */
+  /** Привязать агента: пользователь — к себе, админ — к боту. */
   create: (payload: AgentPayload) => http.post('/agents', payload),
-  /** Настройки заменяются целиком (PATCH). */
+  /** Настройки заменяются целиком (PATCH); пользователь агента не меняется. */
   update: (id: number, payload: AgentPayload) => http.patch(`/agents/${id}`, payload),
-  remove: (id: number) => http.delete(`/agents/${id}`),
-  /** Выключатель: пользователь агента или админ. */
+  /** Выключатель: пользователь агента; админ выключает любого, включает —
+   *  агента бота. Удаления агента нет. */
   setEnabled: (id: number, enabled: boolean) => http.post(`/agents/${id}/enabled`, { enabled }),
 };
 
 export const projectApi = {
-  /** Сменить команду проекта: админ команды проекта или глобальный админ. */
+  /** Сменить команду проекта: только глобальный админ. */
   setTeam: (id: number, teamId: number) => http.post(`/projects/${id}/team`, { team_id: teamId }),
+};
+
+export const userApi = {
+  /** Завести бота (только админ): пользователь без входа, имя уникально. */
+  createBot: async (name: string) => (await http.post<User>('/users', { name })).data,
+  /** Активировать или деактивировать пользователя (только админ). */
+  setActive: (id: number, active: boolean) => http.post(`/users/${id}/active`, { active }),
 };
 
 /** Вид каталога: скиллы или сокращения (и путь API, и путь страницы). */

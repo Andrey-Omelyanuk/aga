@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Chat, ChatMessage, ChatParticipant, ChatThread, messageApi } from '@/models/chat';
 import { formatTime } from '@/utils/dates';
 import { Artifacts } from './Artifacts';
+import { UserName } from '@/components/core/UserName';
 import { Button } from '@/components/ui/button';
 import { toaster } from '@/utils/toaster';
 import me from '@/services/me';
@@ -15,10 +16,10 @@ export interface MessageListProps {
   onChanged?: () => void;
   /** Все пользователи: имя автора, который не участник чата (например, написал
    *  в чужую нить), берётся отсюда — иначе в ленте был бы `#id`. */
-  users?: { id: number; name: string }[];
+  users?: { id: number; name: string; kind?: string }[];
 }
 
-const UsersContext = createContext<{ id: number; name: string }[]>([]);
+const UsersContext = createContext<{ id: number; name: string; kind?: string }[]>([]);
 
 /** Найти цепочку нитей (сверху вниз) до нити, начатой от сообщения originId.
  *  Возвращает id всех нитей-предков и самой нити — их надо раскрыть. */
@@ -131,10 +132,10 @@ const MessageRow = observer(
     // (раньше сравнивалось с id чата — сторона выбиралась случайно).
     const isUser = me.user != null && message.author_id === me.user.id;
     const users = useContext(UsersContext);
-    const author =
-      participants.find((p) => p.id === message.author_id)?.name ??
-      users.find((u) => u.id === message.author_id)?.name ??
-      `#${message.author_id}`;
+    const authorUser =
+      participants.find((p) => p.id === message.author_id) ??
+      users.find((u) => u.id === message.author_id);
+    const author = authorUser?.name ?? `#${message.author_id}`;
     const [showHidden, setShowHidden] = useState(false);
 
     return (
@@ -155,7 +156,7 @@ const MessageRow = observer(
             {message.share_of_id ? ` · ${t('chat.sharePrefix')}${message.share_of_id}` : ''}
           </div>
           <div className="mt-0.5 text-[11px] text-muted-foreground">
-            {author} · {formatTime(message.created_at)}
+            <UserName name={author} kind={authorUser?.kind} /> · {formatTime(message.created_at)}
           </div>
           <div className="mt-0.5 flex items-center gap-2 text-[11px]">
             {message.thread_of_id ? (

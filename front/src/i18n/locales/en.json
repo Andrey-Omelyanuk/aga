@@ -104,19 +104,15 @@
     "members": "Members",
     "projects": "Projects",
     "noProjects": "No projects yet",
-    "role": {
-      "admin": "admin",
-      "member": "member"
-    },
-    "roleOf": "Role of {{name}}",
     "newMember": "— add a user —",
-    "newMemberRole": "Role of the new member",
     "addMember": "Add",
     "memberAdded": "Member added",
     "removeMember": "Remove",
     "memberRemoved": "Member removed",
-    "roleChanged": "Role changed",
-    "changeError": "Failed to change the team"
+    "changeError": "Failed to change the team",
+    "history": "Membership history",
+    "historyAdded": "added",
+    "historyRemoved": "removed"
   },
   "agents": {
     "empty": "No agents yet",
@@ -147,9 +143,7 @@
     "save": "Save agent",
     "saved": "Agent saved",
     "saveFailed": "Failed to save agent",
-    "delete": "Delete agent",
-    "deleted": "Agent deleted",
-    "deleteError": "Failed to delete agent"
+    "forMe": "myself (@{{name}})"
   },
   "history": {
     "historyTitle": "Change history",
@@ -266,5 +260,20 @@
     "keyKeepPlaceholder": "New key (empty — keep current)",
     "clearKey": "Remove key",
     "adminOnly": "Only an administrator can change these settings."
+  },
+  "users": {
+    "bot": "bot",
+    "botLoginWarning": "You are signed in as the bot user @{{name}}: your messages go out under its name, and its agent answers when it is addressed.",
+    "newBotName": "New bot name",
+    "createBot": "Create bot",
+    "botCreated": "Bot created",
+    "botCreateError": "Could not create the bot: the name is empty, has a space or is taken",
+    "admin": "admin",
+    "inactive": "deactivated",
+    "kindBot": "bot",
+    "kindHuman": "person",
+    "activate": "Activate",
+    "deactivate": "Deactivate",
+    "activeError": "Could not change the user"
   }
 }

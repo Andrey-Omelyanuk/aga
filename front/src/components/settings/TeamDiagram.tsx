@@ -1,11 +1,12 @@
+import { UserName } from '@/components/core/UserName';
+
 // Языки справки. Пока два: русский (по умолчанию) и английский.
 export type HelpLang = 'ru' | 'en';
 
 interface DiagramLabels {
   team: string;
   people: string;
-  agentUsers: string;
-  role: Record<'admin' | 'member', string>;
+  bots: string;
   projects: string;
   agent: string;
   standIn: string;
@@ -20,8 +21,7 @@ const LABELS: Record<HelpLang, DiagramLabels> = {
   ru: {
     team: 'Команда',
     people: 'люди',
-    agentUsers: 'пользователи агентов (без пароля)',
-    role: { admin: 'админ', member: 'участник' },
+    bots: 'боты (без входа, заводит админ)',
     projects: 'Проекты команды',
     agent: 'агент',
     standIn: 'замена, пока человека нет',
@@ -34,8 +34,7 @@ const LABELS: Record<HelpLang, DiagramLabels> = {
   en: {
     team: 'Team',
     people: 'people',
-    agentUsers: 'agent users (no password)',
-    role: { admin: 'admin', member: 'member' },
+    bots: 'bots (no login, created by the admin)',
     projects: 'Team projects',
     agent: 'agent',
     standIn: 'stands in while the person is away',
@@ -49,7 +48,7 @@ const LABELS: Record<HelpLang, DiagramLabels> = {
 
 interface MemberNode {
   name: string;
-  role: 'admin' | 'member';
+  bot?: boolean;
   /** Агент, привязанный к пользователю (если есть). */
   agent?: {
     skills: string[];
@@ -60,25 +59,24 @@ interface MemberNode {
   };
 }
 
-// Пример команды: люди и пользователи агентов с ролями. Статическая схема
+// Пример команды: люди и боты, ролей внутри команды нет. Статическая схема
 // состава, а не реальные данные платформы.
 const PEOPLE: MemberNode[] = [
   {
     name: 'alice',
-    role: 'admin',
     agent: { skills: [], tools: ['cat', 'grep'], llm: 'default', standIn: true },
   },
-  { name: 'bob', role: 'member' },
+  { name: 'bob' },
 ];
-const AGENT_USERS: MemberNode[] = [
+const BOTS: MemberNode[] = [
   {
     name: 'coder',
-    role: 'member',
+    bot: true,
     agent: { skills: ['git-workflow'], tools: ['git', 'make'], llm: 'ollama-local' },
   },
   {
     name: 'reviewer',
-    role: 'member',
+    bot: true,
     agent: { skills: ['review'], tools: ['git', 'grep'], llm: 'default' },
   },
 ];
@@ -88,7 +86,7 @@ function MemberBox({ node, labels }: { node: MemberNode; labels: DiagramLabels }
   return (
     <div className="w-48 rounded-lg border border-input bg-background p-2.5 text-xs shadow-sm">
       <div className="mb-1 font-semibold text-foreground">
-        @{node.name} · {labels.role[node.role]}
+        <UserName name={node.name} kind={node.bot ? 'bot' : 'human'} at />
       </div>
       {node.agent && (
         <div className="space-y-0.5 border-t border-border pt-1 text-muted-foreground">
@@ -124,8 +122,8 @@ function Group({ title, nodes, labels }: { title: string; nodes: MemberNode[]; l
   );
 }
 
-// Диаграмма состава команды: члены с ролями (люди и пользователи агентов),
-// агенты у пользователей, проекты команды. HTML-разметка без библиотек.
+// Диаграмма состава команды: члены (люди и боты), агенты у пользователей,
+// проекты команды. HTML-разметка без библиотек.
 export const TeamDiagram = ({ lang }: { lang: HelpLang }) => {
   const labels = LABELS[lang];
   return (
@@ -139,7 +137,7 @@ export const TeamDiagram = ({ lang }: { lang: HelpLang }) => {
       </div>
       <div className="flex flex-col items-center gap-4 lg:flex-row lg:items-start lg:justify-center">
         <Group title={labels.people} nodes={PEOPLE} labels={labels} />
-        <Group title={labels.agentUsers} nodes={AGENT_USERS} labels={labels} />
+        <Group title={labels.bots} nodes={BOTS} labels={labels} />
       </div>
       <div className="mt-4 border-t border-input pt-3 text-center text-xs text-muted-foreground">
         <span className="font-medium text-foreground">{labels.projects}:</span> {PROJECTS.join(', ')}

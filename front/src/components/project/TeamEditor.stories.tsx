@@ -1,18 +1,24 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { TeamEditor } from './TeamEditor';
-import { storyTeams, storyUsers } from './fixtures.stories-data';
+import { storyTeamHistory, storyTeams, storyUsers } from './fixtures.stories-data';
 
 const meta = {
   title: 'project/TeamEditor',
   component: TeamEditor,
-  args: { team: storyTeams[0], users: storyUsers, canManage: true, onChanged: () => {} },
+  args: {
+    team: storyTeams[0],
+    users: storyUsers,
+    canManage: true,
+    onChanged: () => {},
+    loadHistory: async () => storyTeamHistory,
+  },
 } satisfies Meta<typeof TeamEditor>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Админ команды: роли выбором, добавление и удаление членов. */
-export const TeamAdmin: Story = {};
+/** Глобальный админ: добавление и удаление членов; ниже — история состава. */
+export const Admin: Story = {};
 
-/** Участник: состав только для просмотра. */
-export const Member: Story = { args: { canManage: false } };
+/** Участник: состав и история только для просмотра. */
+export const Participant: Story = { args: { canManage: false } };

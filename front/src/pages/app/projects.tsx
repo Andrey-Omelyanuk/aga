@@ -15,9 +15,9 @@ const ProjectsPage = observer(() => {
   };
   const myId = me.user?.id;
   // Проект создаётся с командой, где состоит автор (админу — любая).
-  const myTeams = me.is_admin ? teams.items : teams.items.filter((tm) => tm.roleOf(myId) !== null);
-  const canChangeTeam = (p: Project) =>
-    me.is_admin || teams.items.find((tm) => tm.id === p.team_id)?.roleOf(myId) === 'admin';
+  const myTeams = me.is_admin ? teams.items : teams.items.filter((tm) => tm.hasMember(myId));
+  // Команду проекта меняет только глобальный админ (ролей в команде нет).
+  const canChangeTeam = () => me.is_admin;
 
   return (
     <Page queries={[projects, teams]}>

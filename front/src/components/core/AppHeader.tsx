@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
+import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
 import me from '@/services/me';
 import { useApp } from '@/store-hooks';
@@ -99,7 +100,7 @@ export const AppHeader = observer(() => {
             className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground transition-colors hover:text-foreground/80"
             title={t('navigation.profile')}
           >
-            <span className="max-w-[6rem] truncate sm:max-w-none">{me.user.name}</span>
+            <UserName className="max-w-[6rem] truncate sm:max-w-none" name={me.user.name} kind={me.user.kind} />
             {me.user.is_super_user && <Badge variant="warn">admin</Badge>}
           </NavLink>
         )}

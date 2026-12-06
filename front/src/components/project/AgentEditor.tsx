@@ -3,9 +3,9 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Card, CardTitle } from '@/components/ui/card';
-import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { UserName } from '@/components/core/UserName';
 import { toaster } from '@/utils/toaster';
 import {
   agentApi,
@@ -19,14 +19,13 @@ import type { User } from '@/models/core';
 
 export interface AgentEditorProps {
   agent: Agent;
-  /** Пользователи aga: агента можно перепривязать к пользователю без агента. */
+  /** Пользователи aga: по ним видно, бот ли пользователь агента. */
   users: User[];
-  /** Все агенты — чтобы не предлагать пользователей, у которых агент уже есть. */
-  agents: Agent[];
   skills: CatalogItem[];
   connections: Llm[];
   mcpServers: McpServer[];
-  /** Настройки меняет только глобальный админ; остальным — просмотр. */
+  /** Настройки меняет пользователь агента, а агента бота — глобальный админ;
+   *  остальным — просмотр (см. `canConfigure`). */
   canEdit: boolean;
   onSaved: () => void;
 }
@@ -42,11 +41,13 @@ const payloadOf = (a: Agent): AgentPayload => ({
   enabled: a.enabled,
 });
 
-/** Настройки агента: пользователь, правила, инструменты, скиллы и MCP-серверы
- *  каталога по имени, подключение к LLM, лимит шагов. Сохраняется целиком. */
+/** Настройки агента: правила, инструменты, скиллы и MCP-серверы каталога по
+ *  имени, подключение к LLM (любое из списка админа), лимит шагов.
+ *  Сохраняется целиком; пользователь агента не меняется, удаления нет — агента
+ *  выключают. */
 export const AgentEditor = observer((props: AgentEditorProps) => {
   const { t } = useTranslation();
-  const { agent, users, agents, skills, connections, mcpServers, canEdit, onSaved } = props;
+  const { agent, users, skills, connections, mcpServers, canEdit, onSaved } = props;
   const [draft, setDraft] = useState<AgentPayload>(() => payloadOf(agent));
   const [toolDraft, setToolDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -55,9 +56,7 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
   const toggleIn = (list: string[], name: string, on: boolean) =>
     on ? [...list.filter((n) => n !== name), name] : list.filter((n) => n !== name);
 
-  const userOptions = users.filter(
-    (u) => u.id === agent.user_id || !agents.some((a) => a.user_id === u.id),
-  );
+  const owner = users.find((u) => u.id === agent.user_id);
 
   const addTool = () => {
     const tool = toolDraft.trim();
@@ -79,34 +78,12 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
     }
   };
 
-  const remove = async () => {
-    try {
-      await agentApi.remove(agent.id);
-      toaster.show({ message: t('agents.deleted'), intent: 'success' });
-      onSaved();
-    } catch {
-      toaster.show({ message: t('agents.deleteError'), intent: 'danger' });
-    }
-  };
-
   return (
     <Card>
-      <CardTitle>@{agent.user_name}</CardTitle>
+      <CardTitle>
+        <UserName name={agent.user_name} kind={owner?.kind} at />
+      </CardTitle>
       <fieldset disabled={!canEdit} className="space-y-3">
-        <label className="flex items-center gap-2 text-sm text-muted-foreground">
-          <span className="w-32">{t('agents.user')}</span>
-          <Select
-            className="max-w-52"
-            value={String(draft.user_id)}
-            onChange={(e) => patch({ user_id: Number(e.target.value) })}
-          >
-            {userOptions.map((u) => (
-              <option key={u.id} value={String(u.id)}>
-                @{u.name}
-              </option>
-            ))}
-          </Select>
-        </label>
         <label className="flex items-center gap-2 text-sm text-muted-foreground">
           <span className="w-32">{t('agents.llmConnection')}</span>
           <Select
@@ -226,9 +203,6 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
           <Button onClick={save} disabled={saving}>
             {t('agents.save')}
           </Button>
-          <ConfirmButton variant="ghost" name={`@${agent.user_name}`} onConfirm={remove}>
-            {t('agents.delete')}
-          </ConfirmButton>
         </div>
       )}
     </Card>

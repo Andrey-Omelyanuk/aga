@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/tabs';
 import { ChatList } from '@/components/chat/ChatList';
 import { MessageList } from '@/components/chat/MessageList';
+import { UserName } from '@/components/core/UserName';
 import { Chat, collectThreadIds, loadChatDetail } from '@/models/chat';
 import { Agent, Shortcut } from '@/models/project';
 import { User } from '@/models/core';
@@ -32,6 +33,8 @@ interface MentionItem {
   id: number;
   name: string;
   hint?: string;
+  /** Вид пользователя у `@`-подсказки: у бота — значок. */
+  kind?: string;
 }
 
 const ChatPage = observer(() => {
@@ -167,7 +170,7 @@ const ChatPage = observer(() => {
       const others = people(users.items).filter(
         (u) => !participants.some((p) => p.id === u.id),
       );
-      return [...participants, ...others].map((p) => ({ id: p.id, name: p.name }));
+      return [...participants, ...others].map((p) => ({ id: p.id, name: p.name, kind: p.kind }));
     }
     return [];
   }, [queryPart, trigger, shortcuts.items, users.items, currentChat?.participants]);
@@ -311,7 +314,7 @@ const ChatPage = observer(() => {
                   >
                     <span className="shrink-0 font-semibold text-foreground">
                       {trigger}
-                      {item.name}
+                      <UserName name={item.name} kind={item.kind} />
                     </span>
                     {item.hint ? (
                       <span className="truncate text-xs text-muted-foreground">{item.hint}</span>

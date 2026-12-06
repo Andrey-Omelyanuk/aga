@@ -26,8 +26,8 @@ export interface ChatMessage {
 export interface ChatParticipant {
   id: number;
   name: string;
-  /** Вид участника: 'human' (человек) или 'agent'. Подсказка по «@» предлагает
-   *  только людей. */
+  /** Вид участника: 'human' (человек) или 'bot' (бот — у имени значок).
+   *  Устаревший вид 'agent' подсказка по «@» не предлагает. */
   kind?: string;
 }
 
