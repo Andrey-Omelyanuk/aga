@@ -60,6 +60,7 @@ docker run --rm --network host --ipc host \
   -e HOME=/tmp -e CI=1 -e PATH="/e2e/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
   -e E2E_LLM_MODEL="${E2E_LLM_MODEL:-}" \
   -e E2E_CORE="$CORE" -e E2E_KEYCLOAK="$KEYCLOAK" -e E2E_KC_CLIENT_SECRET \
+  -e E2E_BASE_URL="http://dev.localhost${AGA_DEV_URL_PORT:-}" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD/e2e":/e2e -w /e2e "$PLAYWRIGHT_IMAGE" \
   sh -c '[ -d node_modules/@playwright/test ] || npm ci --no-audit --no-fund --loglevel=error; exec npx playwright test "$@"' \

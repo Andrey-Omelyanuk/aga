@@ -170,8 +170,10 @@ test('agent (ollama): bob asks @alice, the agent answers as alice live in the ch
 test('agent: a message without @alice does not wake the agent', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
-  // Чат загружен — виден ответ агента из прошлого шага; считаем ответы после этого.
-  await expect(agentReply(bob).first()).toBeVisible();
+  // Чат открыт — есть поле ввода; считаем ответы агента после этого. (Не
+  // ответ агента из прошлого шага: тот идёт к настоящей LLM и без неё
+  // пропускается — тогда сессия ещё пуста.)
+  await expect(bob.getByPlaceholder('Введите сообщение...')).toBeVisible();
   const before = await agentReply(bob).count();
   await send(bob, 'заметка без упоминания');
   // Агент молчит: за 20 с новых сообщений от его имени нет.
@@ -316,7 +318,8 @@ test('files: alice’s agent puts a file into project files with aga — bob see
 test('files: alice attaches a file to a message — bob sees it at the message', async ({ browser }) => {
   const alice = await as(browser, 'alice');
   await inSession(alice);
-  await alice.getByLabel('Прикрепить файл').setInputFiles({
+  // Поле файла скрыто за кнопкой 📎 (у обоих одна подпись) — берём само поле.
+  await alice.locator('input[type="file"]').setInputFiles({
     name: 'notes.txt',
     mimeType: 'text/plain',
     buffer: Buffer.from('e2e-attachment'),
