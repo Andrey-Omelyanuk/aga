@@ -30,6 +30,19 @@ pub fn command_timeout() -> Duration {
     }))
 }
 
+/// Закрыть значения секретов в тексте `***`. Слишком короткие (меньше 4
+/// символов) не закрываются — иначе пропадали бы обычные слова и числа.
+pub fn mask_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_string();
+    let mut sorted: Vec<&String> = secrets.iter().filter(|s| s.chars().count() >= 4).collect();
+    // Длинные — раньше: секрет внутри другого секрета не оставит хвост.
+    sorted.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for secret in sorted {
+        out = out.replace(secret.as_str(), "***");
+    }
+    out
+}
+
 /// Длинный текст: первые `head` и последние `tail` символов с пометкой `note`
 /// между ними; короче `max` — как есть.
 pub fn truncate_middle(text: &str, max: usize, head: usize, tail: usize, note: &str) -> String {
@@ -75,7 +88,12 @@ pub enum Executor {
     #[default]
     Sh,
     /// Исполнение внутри пода воркстейшна через `kubectl exec`.
-    KubectlExec { namespace: String, pod: String },
+    /// `kubectl` — путь к бинарю (`AGA_K8S_KUBECTL` кластера).
+    KubectlExec {
+        kubectl: String,
+        namespace: String,
+        pod: String,
+    },
     /// Исполнение внутри контейнера воркстейшна через `docker exec` (dev).
     DockerExec { container: String },
 }
@@ -136,12 +154,16 @@ pub fn exec_command(
             c.arg("-c").arg(command);
             c
         }
-        Executor::KubectlExec { namespace, pod } => {
+        Executor::KubectlExec {
+            kubectl,
+            namespace,
+            pod,
+        } => {
             let mut args = kubectl_exec_args(namespace, pod, command);
             if interactive {
                 args.insert(1, "-i".to_string());
             }
-            let mut c = Command::new("kubectl");
+            let mut c = Command::new(kubectl);
             c.args(args);
             c
         }
@@ -1297,6 +1319,12 @@ impl Agent {
                     .add_entry(task_id, step, "command", command, None)
                     .await?;
                 let output = self.execute_command(command, place.as_ref()).await?;
+                // Секреты проекта станции — `***` и в трассе, и в чате, и для
+                // модели. Это защита от случайной утечки, не граница.
+                let output = match &place {
+                    Some(place) => mask_secrets(&output, &place.secrets),
+                    None => output,
+                };
                 self.trace_store
                     .add_entry(task_id, step, "command_output", &output, None)
                     .await?;
@@ -1988,6 +2016,8 @@ mod tests {
         asked: Arc<std::sync::Mutex<Vec<String>>>,
         refuse: Option<String>,
         mcp_refuse: Option<String>,
+        /// Секреты проекта станции (закрываются в выводе).
+        secrets: Vec<String>,
     }
 
     impl Stations for FakeStations {
@@ -1997,6 +2027,7 @@ mod tests {
         ) -> crate::workstation::BoxFuture<Result<Placement, String>> {
             self.asked.lock().unwrap().push(station);
             let refuse = self.refuse.clone();
+            let secrets = self.secrets.clone();
             Box::pin(async move {
                 match refuse {
                     Some(reason) => Err(reason),
@@ -2005,6 +2036,7 @@ mod tests {
                         access: StationAccess::Holder,
                         core: None,
                         revoke: None,
+                        secrets,
                     }),
                 }
             })
@@ -2020,6 +2052,7 @@ mod tests {
                         access: StationAccess::Holder,
                         core: None,
                         revoke: None,
+                        secrets: Vec::new(),
                     }),
                 }
             })
@@ -2043,8 +2076,105 @@ mod tests {
             asked: asked.clone(),
             refuse: refuse.map(str::to_string),
             mcp_refuse: mcp_refuse.map(str::to_string),
+            secrets: Vec::new(),
         });
         (stations, asked)
+    }
+
+    /// Прогон с командой `echo <секрет>` на станции, где у проекта есть этот
+    /// секрет: (шаг в чат, запросы к модели, трасса).
+    async fn run_printing_secret() -> (Step, Vec<serde_json::Value>, String) {
+        let secret = "s3cr3t-token-42";
+        let (url, llm, bodies) = mock_llm_seq(vec![
+            station_shell_call("c1", &format!("echo key={secret}"), Some("ws-1")),
+            serde_json::json!("Готово"),
+        ])
+        .await;
+        let (store, file) = store().await;
+        let root = temp_dir("station_secret");
+        let stations = Arc::new(FakeStations {
+            asked: Arc::default(),
+            refuse: None,
+            mcp_refuse: None,
+            secrets: vec![secret.to_string()],
+        });
+        let agent = Agent::with_stations(
+            role(&["echo"], Some(url), true),
+            LlmClient::new(),
+            store.clone(),
+            stations,
+        )
+        .with_station_root(&root.to_string_lossy());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        agent.run("t-secret", task(), Some(tx)).await.unwrap();
+        let step = rx.recv().await.unwrap();
+        let trace = serde_json::to_string(&store.get_trace("t-secret").await.unwrap()).unwrap();
+        let bodies = bodies.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(&root);
+        llm.abort();
+        cleanup(&file).await;
+        (step, bodies, trace)
+    }
+
+    #[tokio::test]
+    async fn secret_value_is_replaced_with_stars_in_agent_step_in_chat() {
+        let (step, _, _) = run_printing_secret().await;
+        assert_eq!(step.hidden.trim(), "key=***");
+    }
+
+    #[tokio::test]
+    async fn secret_value_is_replaced_with_stars_in_command_output_given_to_model() {
+        let (_, bodies, _) = run_printing_secret().await;
+        let second = serde_json::to_string(&bodies[1]).unwrap();
+        assert!(second.contains("key=***"), "{second}");
+        assert!(!second.contains("s3cr3t-token-42\\n"), "{second}");
+        assert!(
+            !bodies[1]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["role"] == "tool"
+                    && m["content"].as_str().unwrap_or("").contains("s3cr3t"))
+        );
+    }
+
+    #[tokio::test]
+    async fn secret_value_is_replaced_with_stars_in_trace() {
+        let (_, _, trace) = run_printing_secret().await;
+        let trace: serde_json::Value = serde_json::from_str(&trace).unwrap();
+        let outputs: Vec<&str> = trace["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["entry_type"] == "command_output")
+            .map(|e| e["content"].as_str().unwrap())
+            .collect();
+        // Вывод команды — со `***`; секрет остаётся только в самой команде
+        // агента (её написала модель — значение ей и так известно).
+        assert_eq!(outputs, vec!["key=***\n"]);
+    }
+
+    #[test]
+    fn short_secrets_are_not_masked_and_longer_ones_win() {
+        let masked = mask_secrets(
+            "a=12 b=abcd c=abcdef",
+            &["12".into(), "abcd".into(), "abcdef".into()],
+        );
+        assert_eq!(masked, "a=12 b=*** c=***");
+    }
+
+    #[test]
+    fn common_prompt_tells_holder_to_warn_guests_and_wait_before_restart() {
+        let prompt = COMMON_PROMPT;
+        assert!(prompt.contains("restart_station"), "{prompt}");
+        assert!(
+            prompt.contains("Перед перезапуском предупреди гостей станции в чате"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("если кому-то нужно срочно закончить, дождись их"),
+            "{prompt}"
+        );
     }
 
     fn station_shell_call(id: &str, command: &str, station: Option<&str>) -> serde_json::Value {

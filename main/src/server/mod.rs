@@ -11,6 +11,8 @@
 //! - `git` — git проектов по smart HTTP для станций (доступ команды агента);
 //! - `files` — файлы проекта, чата и личные: по правам, по адресу с секретом,
 //!   со станции;
+//! - `env` — переменные окружения и секреты проекта, оповещение держателей
+//!   станций проекта;
 //! - `error` — `AppError`: ошибка хендлеров (причина 500 — в лог, не клиенту).
 //!
 //! Здесь — состояние (`AppState`), вся таблица маршрутов (`create_router`),
@@ -40,6 +42,7 @@ use crate::trace::TraceStore;
 mod agents;
 mod capabilities;
 mod chat;
+mod env;
 mod error;
 mod files;
 mod git;
@@ -199,6 +202,8 @@ pub fn create_router(state: AppState) -> Router {
                 .put(files::station_put)
                 .layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
+        .route("/station/env", get(env::station_list))
+        .route("/station/env/:name", axum::routing::put(env::station_set))
         .route(
             "/station/attach",
             post(files::station_attach).layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
@@ -221,6 +226,16 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/projects/:id/external/push", post(push_project_external))
         .route("/projects/:id/external/pull", post(pull_project_external))
+        // Переменные проекта (член команды) и секреты (админ).
+        .route("/projects/:id/env", get(env::list_env))
+        .route(
+            "/projects/:id/env/:name",
+            axum::routing::put(env::set_variable),
+        )
+        .route(
+            "/projects/:id/secrets/:name",
+            axum::routing::put(env::set_secret),
+        )
         // Файлы ядра: проекта, чата и личные (по правам).
         .route(
             "/files/:area/:owner",

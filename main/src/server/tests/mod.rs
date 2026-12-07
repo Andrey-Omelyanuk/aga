@@ -10,6 +10,7 @@ use tower::ServiceExt;
 mod agents;
 mod capabilities;
 mod chat;
+mod env;
 mod error;
 mod files;
 mod git;

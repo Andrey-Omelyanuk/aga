@@ -6,6 +6,7 @@
 //! - `tasks` — задачи, трасса, токены LLM, прерванные задачи;
 //! - `human` — human-запросы (`ask_human`);
 //! - `projects` — проекты: имя, команда, git в ядре, внешний репозиторий;
+//! - `env` — переменные окружения и секреты проекта;
 //! - `teams` — команды: члены, история состава, команда проекта;
 //! - `agents` — агенты, привязанные к пользователям: настройки, промпт и
 //!   LLM-конфиг агента, выключатель;
@@ -20,6 +21,7 @@ use sqlx::SqlitePool;
 
 mod agents;
 mod capabilities;
+mod env;
 mod human;
 mod llm;
 mod mcp;
@@ -29,6 +31,7 @@ mod tasks;
 mod teams;
 mod types;
 
+pub use env::{EnvError, ProjectVar};
 use migrations::*;
 pub use teams::Actor;
 pub use types::*;
@@ -165,6 +168,22 @@ impl TraceStore {
         migrate_drop_team_roles(&pool).await?;
         migrate_projects_team_column(&pool).await?;
         migrate_projects_to_names(&pool).await?;
+        // Переменные окружения и секреты проекта (одно пространство имён).
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS project_env (
+                project_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                value TEXT NOT NULL,
+                is_secret INTEGER NOT NULL DEFAULT 0,
+                updated_by INTEGER,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (project_id, name)
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
         // История состава команды: кто, когда и кого добавил или убрал. Имена
         // — снимок на момент правки (переименование учётки историю не
         // искажает). Проекты команды в историю не пишутся.
@@ -365,6 +384,7 @@ impl TraceStore {
     pub(crate) async fn clear_all(&self) -> Result<(), sqlx::Error> {
         // Дети раньше родителей (внешние ключи без каскада в части таблиц).
         for table in [
+            "project_env",
             "trace_entries",
             "human_requests",
             "tasks",

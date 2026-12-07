@@ -49,6 +49,9 @@ pub(crate) fn workstation_from_row(r: &sqlx::sqlite::SqliteRow) -> Workstation {
         holder_name: r.get("holder_name"),
         holder_kind: r.get("holder_kind"),
         guests: Vec::new(),
+        project_id: r.get("taken_project_id"),
+        project_name: None,
+        taken_chat_id: r.get("taken_chat_id"),
         created_at: parse_dt(&r.get::<String, _>("created_at")),
     }
 }

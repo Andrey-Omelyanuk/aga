@@ -32,7 +32,18 @@ pub(super) async fn list_workstations(
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat::Workstation>>, AppError> {
     current_user(&state, &headers).await?;
-    Ok(Json(state.chat_store.list_workstations().await?))
+    let mut list = state.chat_store.list_workstations().await?;
+    // Проект станции — по имени: под него станцию заняли.
+    for ws in &mut list {
+        if let Some(project) = ws.project_id {
+            ws.project_name = state
+                .trace_store
+                .get_project(project)
+                .await?
+                .map(|p| p.name);
+        }
+    }
+    Ok(Json(list))
 }
 
 #[derive(Deserialize)]

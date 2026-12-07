@@ -20,9 +20,44 @@ pub const STATION_ROOT: &str = "/work";
 pub const GIT_ANY_OWNER: &str =
     "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'";
 
-/// Команда хозяина станции: от root, без песочницы, cwd — рабочая область.
+/// Окружение проекта станции: переменные и секреты проекта, под который её
+/// заняли. Ядро пишет файл при занятии и перезапуске станции; каждая команда
+/// его читает — новые значения видны только после перезапуска.
+pub const STATION_ENV_FILE: &str = "/etc/aga/env";
+
+/// Прочитать окружение проекта станции, если оно есть.
+const SOURCE_STATION_ENV: &str = "{ [ ! -r /etc/aga/env ] || . /etc/aga/env; }";
+
+/// Признак конца перезапуска станции (`aga-restart` в образе станции).
+pub const RESTART_DONE: &str = "/run/aga-restart.done";
+
+/// Команда хозяина станции: от root, без песочницы, cwd — рабочая область,
+/// в окружении — переменные и секреты проекта станции.
 pub fn holder_command(root: &str, command: &str) -> String {
-    format!("cd {} && {GIT_ANY_OWNER} && {command}", shell_quote(root))
+    format!(
+        "cd {} && {SOURCE_STATION_ENV} && {GIT_ANY_OWNER} && {command}",
+        shell_quote(root)
+    )
+}
+
+/// Файл окружения станции: `export ИМЯ='значение'` построчно.
+pub fn station_env_content(env: &[(String, String)]) -> String {
+    env.iter()
+        .map(|(name, value)| format!("export {name}={}\n", shell_quote(value)))
+        .collect()
+}
+
+/// Перезапуск станции с новым окружением проекта: файл окружения
+/// переписывается (только root), затем `aga-restart` в фоне останавливает
+/// всё, кроме PID 1, и поднимает Docker станции заново — файлы остаются.
+/// Конец перезапуска — файл `RESTART_DONE`.
+pub fn station_restart_command(env: &[(String, String)]) -> String {
+    format!(
+        "set -e; mkdir -p /etc/aga; umask 077; printf '%s' {} > /etc/aga/env.new; \
+         mv /etc/aga/env.new {STATION_ENV_FILE}; rm -f {RESTART_DONE}; \
+         nohup setsid /usr/local/bin/aga-restart >/var/log/aga-restart.log 2>&1 </dev/null &",
+        shell_quote(&station_env_content(env))
+    )
 }
 
 /// Доступ команды к ресурсам ядра (git проектов): адрес ядра, как его видят
@@ -60,7 +95,7 @@ pub fn station_command(
     match (access, core) {
         (StationAccess::Holder | StationAccess::Guest, None) => holder_command(root, command),
         (StationAccess::Holder | StationAccess::Guest, Some(core)) => format!(
-            "cd {} && {} && {command}",
+            "cd {} && {SOURCE_STATION_ENV} && {} && {command}",
             shell_quote(root),
             core_access_exports(core)
         ),
@@ -233,5 +268,97 @@ mod tests {
             vec!["holder-met", "guest-met"],
             "{out}"
         );
+    }
+
+    #[test]
+    fn commands_on_station_read_project_env_of_station() {
+        for command in [
+            holder_command(STATION_ROOT, "env"),
+            station_command(&StationAccess::Guest, STATION_ROOT, None, "env"),
+        ] {
+            assert!(command.contains(". /etc/aga/env"), "{command}");
+        }
+        assert_eq!(
+            station_env_content(&[("MODE".into(), "it's".into())]),
+            "export MODE='it'\\''s'\n"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn station_live_commands_get_project_variables_and_secrets_from_station_env() {
+        let env = station_env_content(&[
+            ("MODE".into(), "dev mode".into()),
+            ("TOKEN".into(), "t0k'en".into()),
+        ]);
+        let out = run_in_station(&format!(
+            "mkdir -p /etc/aga && printf '%s' {} > /etc/aga/env\n{}",
+            shell_quote(&env),
+            guest("echo \"$MODE|$TOKEN\"")
+        ));
+        assert_eq!(out.trim(), "dev mode|t0k'en", "{out}");
+    }
+
+    /// Станция образа в фоне (как под: entrypoint, свой Docker): имя
+    /// контейнера. Ждёт готовности (конец перезапуска при старте).
+    fn start_station() -> String {
+        let image =
+            std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
+        let name = format!("aga-restart-test-{}", uuid::Uuid::new_v4().simple());
+        let ok = std::process::Command::new("docker")
+            .args(["run", "-d", "--rm", "--privileged", "--name", &name, &image])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        wait_done(&name);
+        name
+    }
+
+    fn exec(name: &str, script: &str) -> String {
+        let out = std::process::Command::new("docker")
+            .args(["exec", name, "sh", "-c", script])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    }
+
+    fn wait_done(name: &str) {
+        for _ in 0..120 {
+            if exec(name, &format!("test -f {RESTART_DONE} && echo yes")).trim() == "yes" {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("станция {name} не готова");
+    }
+
+    #[test]
+    #[ignore]
+    fn station_live_restart_keeps_files_stops_processes_and_applies_new_env() {
+        let name = start_station();
+        exec(&name, "echo keep > /work/keep.txt");
+        let ok = std::process::Command::new("docker")
+            .args(["exec", "-d", &name, "sleep", "1234"])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        assert!(exec(&name, "ps").contains("sleep 1234"));
+        let restart = station_restart_command(&[("MODE".into(), "new".into())]);
+        exec(&name, &restart);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        wait_done(&name);
+        let files = exec(&name, "cat /work/keep.txt");
+        let procs = exec(&name, "ps");
+        let mode = exec(&name, &holder_command(STATION_ROOT, "echo $MODE"));
+        let docker = exec(&name, "docker info >/dev/null 2>&1 && echo docker-ok");
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &name])
+            .output();
+        assert_eq!(files.trim(), "keep");
+        assert!(!procs.contains("sleep 1234"), "{procs}");
+        assert_eq!(mode.trim(), "new");
+        assert_eq!(docker.trim(), "docker-ok");
     }
 }

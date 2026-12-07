@@ -29,6 +29,9 @@ pub struct Placement {
     /// оно держится ради `Drop`.
     #[allow(dead_code)]
     pub revoke: Option<Arc<OnDrop>>,
+    /// Значения секретов проекта станции: в выводе команды они закрываются
+    /// `***` — в чате, для модели и в трассе.
+    pub secrets: Vec<String>,
 }
 
 /// Действие при отбрасывании: отзыв доступа команды к ядру.
@@ -74,6 +77,7 @@ pub const STATION_TOOLS: &[&str] = &[
     "release_station",
     "hand_over_station",
     "describe_station",
+    "restart_station",
     "invite_to_station",
     "remove_guest",
     "leave_station",
@@ -142,6 +146,15 @@ pub fn station_tool_specs() -> Vec<serde_json::Value> {
             &["station", "description"],
         ),
         tool(
+            "restart_station",
+            "Перезапустить свою станцию с текущими переменными и секретами её проекта \
+             (после сообщения об их изменении): процессы на станции остановятся, файлы и гости \
+             останутся. Перед перезапуском предупреди гостей в чате (@имя) и дождись тех, \
+             кому нужно закончить.",
+            serde_json::json!({"station": station}),
+            &["station"],
+        ),
+        tool(
             "invite_to_station",
             "Пустить участника на свою станцию гостем: он работает на ней наравне с тобой \
              (root, пишет куда угодно) одновременно с тобой, но гостей, отпускание и передачу \
@@ -182,6 +195,7 @@ pub fn executor_for_workstation(ws_id: Option<i64>, cluster: &Cluster) -> Execut
             let name = Cluster::pod_name(id);
             match cluster.backend {
                 crate::cluster::Backend::K8s => Executor::KubectlExec {
+                    kubectl: cluster.kubectl.clone(),
                     namespace: cluster.namespace.clone(),
                     pod: name,
                 },
@@ -210,7 +224,7 @@ mod tests {
     #[test]
     fn workstation_executor_targets_its_pod() {
         match executor_for_workstation(Some(5), &cluster(crate::cluster::Backend::K8s)) {
-            Executor::KubectlExec { namespace, pod } => {
+            Executor::KubectlExec { namespace, pod, .. } => {
                 assert_eq!(namespace, "aga");
                 assert_eq!(pod, "ws-5");
             }

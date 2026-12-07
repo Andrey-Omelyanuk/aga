@@ -322,6 +322,19 @@ impl ChatStore {
         // Гость больше не ограничен папкой: колонка папки старых БД уходит.
         store.drop_column("workstation_guests", "folder").await?;
 
+        // Станция работает на проект чата, где её заняли. Не `project_id`:
+        // эту колонку старых БД миграция выше удаляет.
+        store
+            .ensure_column(
+                "workstations",
+                "taken_project_id",
+                "taken_project_id INTEGER",
+            )
+            .await?;
+        store
+            .ensure_column("workstations", "taken_chat_id", "taken_chat_id INTEGER")
+            .await?;
+
         // Доступ команды знает чат агента (проект и файлы чата).
         store
             .ensure_column("station_tokens", "chat_id", "chat_id INTEGER")

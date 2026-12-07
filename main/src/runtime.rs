@@ -652,6 +652,7 @@ impl AgentRuntime {
     fn stations_for(&self, user_id: i64, chat_id: i64) -> RuntimeStations {
         RuntimeStations {
             chat_store: self.chat_store.clone(),
+            trace_store: self.trace_store.clone(),
             cluster: self.cluster.clone(),
             centrifuge: self.centrifuge.clone(),
             core_url: self.station_core_url.clone(),
@@ -713,6 +714,8 @@ impl AgentRuntime {
 #[derive(Clone)]
 struct RuntimeStations {
     chat_store: ChatStore,
+    /// Проекты: их переменные и секреты — окружение станции.
+    trace_store: TraceStore,
     cluster: Cluster,
     centrifuge: CentrifugeClient,
     /// Адрес ядра, как его видят станции (`AGA_STATION_CORE_URL`): с ним
@@ -737,6 +740,10 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
 /// описание. Своя станция и свободная готовая помечены — маленькие модели
 /// иначе пропускают `take_station` и зовут `shell` на чужой.
 fn station_line(ws: &Workstation, me: i64) -> String {
+    let project = match &ws.project_name {
+        Some(name) => format!(", проект «{name}»"),
+        None => String::new(),
+    };
     let holder = match &ws.holder_name {
         Some(_) if ws.holder_id == Some(me) => "держатель — ты".to_string(),
         Some(name) => format!("держатель @{name}"),
@@ -755,7 +762,7 @@ fn station_line(ws: &Workstation, me: i64) -> String {
         ws.description.as_str()
     };
     format!(
-        "{} «{}» — {}, {holder}{guests}\n  описание: {description}",
+        "{} «{}» — {}, {holder}{project}{guests}\n  описание: {description}",
         Cluster::pod_name(ws.id),
         ws.name,
         ws.state
@@ -763,6 +770,62 @@ fn station_line(ws: &Workstation, me: i64) -> String {
 }
 
 impl RuntimeStations {
+    /// Имена проектов станций — для списка агенту.
+    async fn with_project_names(&self, mut list: Vec<Workstation>) -> Vec<Workstation> {
+        for ws in &mut list {
+            if let Some(project) = ws.project_id {
+                ws.project_name = self
+                    .trace_store
+                    .get_project(project)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|p| p.name);
+            }
+        }
+        list
+    }
+
+    /// Перезапустить станцию с окружением её проекта (переменные и секреты;
+    /// без проекта — пустое): файл окружения переписывается, процессы
+    /// останавливаются, Docker станции поднимается заново, файлы остаются.
+    /// Ждёт конца перезапуска (до 90 с).
+    async fn restart(&self, ws_id: i64, project_id: Option<i64>) -> Result<(), String> {
+        let env = match project_id {
+            Some(project) => self
+                .trace_store
+                .project_env(project)
+                .await
+                .map_err(|e| e.to_string())?,
+            None => Vec::new(),
+        };
+        let executor = executor_for_workstation(Some(ws_id), &self.cluster);
+        let out = crate::agent::run_as(
+            &executor,
+            &crate::scope::station_restart_command(&env),
+            crate::agent::RunAs::Root,
+        )
+        .await
+        .map_err(|e| format!("перезапуск не запустился: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "перезапуск не запустился: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let done = format!("test -f {}", crate::scope::RESTART_DONE);
+        for _ in 0..90 {
+            let ready = crate::agent::run_as(&executor, &done, crate::agent::RunAs::Root)
+                .await
+                .is_ok_and(|o| o.status.success());
+            if ready {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        Err("станция не поднялась после перезапуска за 90 с".into())
+    }
+
     /// Доступ команды к ресурсам ядра от имени пользователя агента: токен на
     /// время команды (не дольше предела команды с запасом) и его отзыв, когда
     /// место команды отброшено. Адрес ядра для станций не задан — доступа нет.
@@ -834,6 +897,7 @@ impl RuntimeStations {
                 .list_workstations()
                 .await
                 .map_err(|e| e.to_string())?;
+            let list = self.with_project_names(list).await;
             if list.is_empty() {
                 return Ok("Станций нет: их поднимает человек.".to_string());
             }
@@ -863,6 +927,18 @@ impl RuntimeStations {
         match tool {
             "take_station" => {
                 store.take_workstation(ws.id, user).await.map_err(err)?;
+                // Станция работает на проект чата, где её заняли: при занятии
+                // она перезапускается с переменными и секретами проекта.
+                let project = store.project_id_for_chat(self.chat_id).await.ok().flatten();
+                store
+                    .bind_station(ws.id, project, self.chat_id)
+                    .await
+                    .map_err(|e| format!("{name}: {e}"))?;
+                if let Err(e) = self.restart(ws.id, project).await {
+                    return Ok(format!(
+                        "Станция {name} твоя, но перезапуск с окружением проекта не удался: {e}"
+                    ));
+                }
                 Ok(format!(
                     "Станция {name} твоя: ты хозяин (команды от root, cwd /work). \
                      Описание сейчас: {}",
@@ -894,6 +970,9 @@ impl RuntimeStations {
                     .hand_over_workstation(ws.id, user, to)
                     .await
                     .map_err(err)?;
+                // Проект станции прежний; сообщения новому держателю об
+                // изменениях окружения — в чат, где станцию передали.
+                let _ = store.set_station_chat(ws.id, self.chat_id).await;
                 let to_name = to_name.trim_start_matches('@');
                 let note = str_arg(args, "message").unwrap_or("");
                 self.say(format!("@{to_name} передаю тебе станцию {name}. {note}").trim())
@@ -916,6 +995,18 @@ impl RuntimeStations {
                 .await;
                 Ok(format!(
                     "@{guest_name} — гость станции {name}: работает на ней наравне с тобой; в чат ушло сообщение."
+                ))
+            }
+            "restart_station" => {
+                if ws.holder_id != Some(user) {
+                    return Err(err(StationError::NotHolder));
+                }
+                self.restart(ws.id, ws.project_id)
+                    .await
+                    .map_err(|e| format!("{name}: {e}"))?;
+                Ok(format!(
+                    "Станция {name} перезапущена: процессы остановлены, файлы и гости на месте, \
+                     окружение — текущие переменные и секреты проекта."
                 ))
             }
             "remove_guest" => {
@@ -953,11 +1044,21 @@ impl Stations for RuntimeStations {
                     e => format!("{name}: {e}"),
                 })?;
             let (core, revoke) = this.core_access().await?;
+            // Значения секретов проекта станции — закрыть их в выводе команды.
+            let secrets = match ws.project_id {
+                Some(project) => this
+                    .trace_store
+                    .project_secret_values(project)
+                    .await
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
             Ok(Placement {
                 executor: executor_for_workstation(Some(ws.id), &this.cluster),
                 access,
                 core,
                 revoke,
+                secrets,
             })
         })
     }
@@ -976,6 +1077,7 @@ impl Stations for RuntimeStations {
                     access: crate::chat::StationAccess::Holder,
                     core: None,
                     revoke: None,
+                    secrets: Vec::new(),
                 }),
                 None => Err(
                     "stdio MCP-сервер запускается на твоей станции, а своей станции у тебя нет \
@@ -1106,10 +1208,23 @@ mod tests {
         let _ = std::fs::remove_file(format!("{}-shm", file.display()));
     }
 
+    /// Кластер с kubectl-заглушкой: каждый вызов пишется строкой в
+    /// `kubectl.log` рядом с ней, ответ — успех (станция «перезапускается»
+    /// сразу). Так видно, что рантайм делает на станции.
     fn cluster() -> Cluster {
+        let dir = std::env::temp_dir().join(format!("aga_rt_kubectl_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("kubectl");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/kubectl.log\"\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         Cluster {
             backend: crate::cluster::Backend::K8s,
-            kubectl: "kubectl".into(),
+            kubectl: fake.to_string_lossy().into_owned(),
             namespace: "default".into(),
             template: "/nonexistent.yaml".into(),
             image: "img".into(),
@@ -2465,7 +2580,7 @@ mod tests {
         let list = tool(&runtime, bob, chat_id, "stations", serde_json::json!({})).await;
         assert!(
             list.contains(&format!(
-                "{} «build» — ready, держатель @alice, гости: @bob\n  описание: Rust 1.98 и Docker",
+                "{} «build» — ready, держатель @alice, проект «rt», гости: @bob\n  описание: Rust 1.98 и Docker",
                 st(build)
             )),
             "{list}"
@@ -2980,6 +3095,312 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(revoked);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    /// Что рантайм выполнил на станциях (лог kubectl-заглушки).
+    fn station_log(runtime: &AgentRuntime) -> String {
+        let log = std::path::Path::new(&runtime.cluster.kubectl).with_file_name("kubectl.log");
+        std::fs::read_to_string(log).unwrap_or_default()
+    }
+
+    /// Последнее окружение, с которым станцию перезапустили (содержимое файла
+    /// окружения в команде перезапуска).
+    fn last_restart(runtime: &AgentRuntime) -> String {
+        let log = station_log(runtime);
+        let Some(start) = log.rfind("mkdir -p /etc/aga") else {
+            return String::new();
+        };
+        let tail = &log[start..];
+        let end = tail
+            .find(RESTART)
+            .map(|i| i + RESTART.len())
+            .unwrap_or(tail.len());
+        // Строка вызова kubectl — перед началом команды.
+        let head = log[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        format!("{}{}", &log[head..start], &tail[..end])
+    }
+
+    /// Запуск перезапуска станции в логе kubectl-заглушки.
+    const RESTART: &str = "/usr/local/bin/aga-restart";
+
+    async fn project_of(chat: &ChatStore, chat_id: i64) -> i64 {
+        chat.project_id_for_chat(chat_id).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn agent_takes_station_for_project_of_its_chat() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let ws = ready_station(&chat, "build").await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        let station = chat.get_workstation(ws).await.unwrap().unwrap();
+        assert_eq!(station.project_id, Some(project_of(&chat, chat_id).await));
+        assert_eq!(station.taken_chat_id, Some(chat_id));
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn station_project_shows_in_station_list_for_agent() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let ws = ready_station(&chat, "build").await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        let list = tool(&runtime, alice, chat_id, "stations", serde_json::json!({})).await;
+        assert!(
+            list.contains(&format!(
+                "{} «build» — ready, держатель — ты, проект «rt»",
+                st(ws)
+            )),
+            "{list}"
+        );
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn station_taken_in_chat_without_project_stays_without_project() {
+        let (runtime, alice, _chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let general = chat.create_chat(None, Some("общий"), alice).await.unwrap();
+        let ws = ready_station(&chat, "build").await;
+        tool(
+            &runtime,
+            alice,
+            general.id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        let station = chat.get_workstation(ws).await.unwrap().unwrap();
+        assert_eq!(station.holder_id, Some(alice));
+        assert_eq!(station.project_id, None);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn taken_station_restarts_with_variables_and_secrets_of_its_project() {
+        let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+        let project = project_of(&chat, chat_id).await;
+        trace
+            .set_project_var(project, "API_URL", "https://api.example", false, alice)
+            .await
+            .unwrap();
+        trace
+            .set_project_var(project, "DB_PASSWORD", "pa55word", true, 1)
+            .await
+            .unwrap();
+        let ws = ready_station(&chat, "build").await;
+        let answer = tool(
+            &runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        assert!(
+            answer.starts_with(&format!("Станция {} твоя: ты хозяин", st(ws))),
+            "{answer}"
+        );
+        let restart = last_restart(&runtime);
+        assert!(
+            restart.contains(&format!("exec -n default {}", st(ws))),
+            "{restart}"
+        );
+        assert!(restart.contains("export API_URL="), "{restart}");
+        assert!(restart.contains("https://api.example"), "{restart}");
+        assert!(restart.contains("export DB_PASSWORD="), "{restart}");
+        assert!(restart.contains("pa55word"), "{restart}");
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn holder_restarts_station() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let ws = ready_station(&chat, "build").await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        let before = station_log(&runtime).matches(RESTART).count();
+        let answer = tool(
+            &runtime,
+            alice,
+            chat_id,
+            "restart_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        assert!(
+            answer.starts_with(&format!("Станция {} перезапущена", st(ws))),
+            "{answer}"
+        );
+        assert_eq!(station_log(&runtime).matches(RESTART).count(), before + 1);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn guest_does_not_restart_station() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        let ws = station_with_guest(&runtime, &chat, alice, chat_id).await;
+        let before = station_log(&runtime).matches(RESTART).count();
+        let refused = tool(
+            &runtime,
+            bob,
+            chat_id,
+            "restart_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        assert!(refused.starts_with("Отказ"), "{refused}");
+        assert_eq!(station_log(&runtime).matches(RESTART).count(), before);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn after_restart_station_has_new_values_of_variables_and_secrets() {
+        let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+        let project = project_of(&chat, chat_id).await;
+        trace
+            .set_project_var(project, "MODE", "old-mode", false, alice)
+            .await
+            .unwrap();
+        trace
+            .set_project_var(project, "TOKEN", "old-token", true, 1)
+            .await
+            .unwrap();
+        let ws = ready_station(&chat, "build").await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        trace
+            .set_project_var(project, "MODE", "new-mode", false, alice)
+            .await
+            .unwrap();
+        trace
+            .set_project_var(project, "TOKEN", "new-token", true, 1)
+            .await
+            .unwrap();
+        // До перезапуска станция ничего нового не получала.
+        assert!(!station_log(&runtime).contains("new-mode"));
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "restart_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        let restart = last_restart(&runtime);
+        assert!(
+            restart.contains("new-mode") && restart.contains("new-token"),
+            "{restart}"
+        );
+        assert!(!restart.contains("old-mode"), "{restart}");
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn after_restart_guests_stay_on_station() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let bob = user_id(&chat, "bob").await;
+        let ws = station_with_guest(&runtime, &chat, alice, chat_id).await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "restart_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        let guests = chat.get_workstation(ws).await.unwrap().unwrap().guests;
+        assert_eq!(
+            guests.iter().map(|g| g.user_id).collect::<Vec<_>>(),
+            vec![bob]
+        );
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn handed_over_station_stays_under_its_project() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let ws = ready_station(&chat, "build").await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "hand_over_station",
+            serde_json::json!({"station": st(ws), "to": "@bob", "message": "продолжи"}),
+        )
+        .await;
+        let station = chat.get_workstation(ws).await.unwrap().unwrap();
+        assert_eq!(station.holder_id, Some(user_id(&chat, "bob").await));
+        assert_eq!(station.project_id, Some(project_of(&chat, chat_id).await));
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn released_station_has_no_project() {
+        let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        let ws = ready_station(&chat, "build").await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "take_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        tool(
+            &runtime,
+            alice,
+            chat_id,
+            "release_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        let station = chat.get_workstation(ws).await.unwrap().unwrap();
+        assert_eq!(station.project_id, None);
+        assert_eq!(station.taken_chat_id, None);
         llm.abort();
         cleanup(&file).await;
     }

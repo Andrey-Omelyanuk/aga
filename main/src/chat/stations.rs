@@ -10,7 +10,8 @@ use super::*;
 use chrono::Utc;
 
 const WORKSTATION_SELECT: &str = "SELECT w.id, w.name, w.state, w.secret, w.description, \
-     w.holder_id, u.name AS holder_name, u.kind AS holder_kind, w.created_at \
+     w.holder_id, u.name AS holder_name, u.kind AS holder_kind, w.taken_project_id, \
+     w.taken_chat_id, w.created_at \
      FROM workstations w LEFT JOIN chat_users u ON u.id = w.holder_id";
 
 impl ChatStore {
@@ -182,6 +183,49 @@ impl ChatStore {
         }
     }
 
+    /// Станция работает на проект чата, где её заняли (или передали): его
+    /// переменные и секреты — в окружении станции, туда же — сообщения
+    /// держателю об их изменении. Проекта нет — станция без проекта.
+    pub async fn bind_station(
+        &self,
+        id: i64,
+        project_id: Option<i64>,
+        chat_id: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE workstations SET taken_project_id = ?, taken_chat_id = ? WHERE id = ?")
+            .bind(project_id)
+            .bind(chat_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Чат, где станцию передали: проект станции не меняется.
+    pub async fn set_station_chat(&self, id: i64, chat_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE workstations SET taken_chat_id = ? WHERE id = ?")
+            .bind(chat_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Занятые станции проекта (у них есть держатель).
+    pub async fn project_stations(&self, project_id: i64) -> Result<Vec<Workstation>, sqlx::Error> {
+        let rows = sqlx::query(&format!(
+            "{WORKSTATION_SELECT} WHERE w.taken_project_id = ? AND w.holder_id IS NOT NULL ORDER BY w.id"
+        ))
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            out.push(self.with_guests(workstation_from_row(r)).await?);
+        }
+        Ok(out)
+    }
+
     /// Снять держателя и гостей: станция свободна, файлы и описание на месте.
     async fn free(&self, id: i64) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
@@ -189,10 +233,14 @@ impl ChatStore {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE workstations SET holder_id = NULL WHERE id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        // Отпущенная станция — без проекта: следующий займёт её под свой.
+        sqlx::query(
+            "UPDATE workstations SET holder_id = NULL, taken_project_id = NULL, \
+             taken_chat_id = NULL WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await
     }
 
