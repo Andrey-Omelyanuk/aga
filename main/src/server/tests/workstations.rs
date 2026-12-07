@@ -348,13 +348,15 @@ async fn opening_session_neither_takes_station_nor_deploys_project() {
 async fn station_has_no_aga_ssh_key() {
     let (mut state, file) = test_state(true).await;
     // kubectl — заглушка: записывает аргументы и манифест, отвечает успехом.
+    // stdin читает только `apply` (манифест): у остальных вызовов stdin может
+    // быть унаследован от процесса тестов и не закрыться.
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("kubectl.log");
     let fake = dir.path().join("kubectl");
     std::fs::write(
         &fake,
         format!(
-            "#!/bin/sh\necho \"$@\" >> {0}\ncat >> {0}\nexit 0\n",
+            "#!/bin/sh\necho \"$@\" >> {0}\n[ \"$1\" != apply ] || cat >> {0}\nexit 0\n",
             log.display()
         ),
     )
