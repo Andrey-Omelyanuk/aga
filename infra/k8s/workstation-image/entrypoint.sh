@@ -54,4 +54,7 @@ else
 fi
 
 echo "workstation ready"
-sleep infinity
+# PID 1 — сам sleep: перезапуск станции (aga-restart) останавливает всё,
+# кроме PID 1, и станция при этом не гаснет.
+touch /run/aga-restart.done
+exec sleep infinity

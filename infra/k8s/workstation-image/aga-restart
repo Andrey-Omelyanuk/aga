@@ -1,0 +1,19 @@
+#!/bin/sh
+# Перезапуск станции: все процессы, кроме PID 1 (`sleep infinity`
+# entrypoint'а), останавливаются, Docker станции (DinD) поднимается заново.
+# Файлы остаются. Новое окружение проекта ядро записало в /etc/aga/env до
+# вызова — команды после перезапуска читают его оттуда. Конец — файл
+# /run/aga-restart.done (его ждёт ядро).
+rm -f /run/aga-restart.done
+kill -TERM -1 2>/dev/null || true
+sleep 2
+kill -KILL -1 2>/dev/null || true
+rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
+dockerd >/var/log/dockerd.log 2>&1 &
+i=0
+until docker info >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -gt 120 ] && break
+  sleep 1
+done
+touch /run/aga-restart.done
