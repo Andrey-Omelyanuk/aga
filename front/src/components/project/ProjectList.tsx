@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { DeleteObjectButton } from '@/components/core/inputs';
 import { EmptyState } from '@/components/ui/tabs';
 import { toaster } from '@/utils/toaster';
 import { CoreFiles } from '@/components/files/CoreFiles';
@@ -16,10 +15,7 @@ import { errorText, Project, projectApi, type Team } from '@/models/project';
 export interface ProjectListProps {
   projects: Project[];
   teams: Team[];
-  onDeleted?: () => void;
   onChanged?: () => void;
-  /** Удалять проекты может только админ. */
-  canDelete?: boolean;
   /** Сменить команду проекта: только глобальный админ. */
   canChangeTeam?: (project: Project) => boolean;
   /** Git проекта в ядре и внешний репозиторий ведёт только админ. */
@@ -71,7 +67,7 @@ const ProjectGit = observer(
           ) : (
             <span className="text-muted-foreground">{t('projects.noGit')}</span>
           )}
-          {canManage && !project.has_git && (
+          {canManage && !project.frozen && !project.has_git && (
             <Button
               variant="secondary"
               onClick={() => run(() => projectApi.createGit(project.id), 'projects.gitCreated', 'projects.gitCreateError')}
@@ -85,7 +81,7 @@ const ProjectGit = observer(
           <span>{project.external_url ?? '—'}</span>
           {project.has_external_key && <Badge variant="info">{t('projects.keySet')}</Badge>}
         </div>
-        {canManage && (
+        {canManage && !project.frozen && (
           <div className="flex flex-wrap items-center gap-2">
             <Input
               className="max-w-72"
@@ -130,12 +126,15 @@ const ProjectGit = observer(
             >
               {t('projects.push')}
             </Button>
-            <Button
-              variant="outline"
-              onClick={() => run(() => projectApi.pull(project.id, branch.trim()), 'projects.pulled', 'projects.pullError')}
-            >
-              {t('projects.pull')}
-            </Button>
+            {/* Подтягивание меняет проект — у замороженного его нет; отправка — есть. */}
+            {!project.frozen && (
+              <Button
+                variant="outline"
+                onClick={() => run(() => projectApi.pull(project.id, branch.trim()), 'projects.pulled', 'projects.pullError')}
+              >
+                {t('projects.pull')}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -148,9 +147,7 @@ export const ProjectList = observer((props: ProjectListProps) => {
   const {
     projects,
     teams,
-    onDeleted,
     onChanged,
-    canDelete = false,
     canChangeTeam = () => false,
     canManageGit = false,
     canWriteFiles = () => false,
@@ -159,6 +156,15 @@ export const ProjectList = observer((props: ProjectListProps) => {
   if (projects.length === 0) {
     return <EmptyState>{t('projects.empty')}</EmptyState>;
   }
+
+  const setFrozen = async (project: Project, frozen: boolean) => {
+    try {
+      await projectApi.setFrozen(project.id, frozen);
+      onChanged?.();
+    } catch {
+      toaster.show({ message: t('projects.freezeError'), intent: 'danger' });
+    }
+  };
 
   const changeTeam = async (project: Project, teamId: number) => {
     try {
@@ -176,11 +182,13 @@ export const ProjectList = observer((props: ProjectListProps) => {
         const team = teams.find((tm) => tm.id === p.team_id);
         return (
           <Card key={p.id} data-testid={`project-${p.id}`}>
-            <CardTitle>{p.name}</CardTitle>
+            <CardTitle>
+              {p.name} {p.frozen && <Badge variant="warn">{t('projects.frozen')}</Badge>}
+            </CardTitle>
             <CardMeta>{t('projects.projectNumber')}{p.id}</CardMeta>
             <div className="mt-1.5 flex items-center gap-2 text-sm">
               <span className="text-muted-foreground">{t('projects.team')}:</span>
-              {canChangeTeam(p) ? (
+              {canChangeTeam(p) && !p.frozen ? (
                 <Select
                   className="max-w-48"
                   aria-label={t('projects.team')}
@@ -200,18 +208,23 @@ export const ProjectList = observer((props: ProjectListProps) => {
             </div>
             <ProjectGit project={p} canManage={canManageGit} onChanged={onChanged} />
             <Section title={t('files.projectFiles')}>
-              <CoreFiles area="project" owner={p.id} canWrite={canWriteFiles(p)} />
+              <CoreFiles area="project" owner={p.id} canWrite={canWriteFiles(p) && !p.frozen} />
             </Section>
             <Section title={t('projects.env')}>
               <ProjectEnv
                 projectId={p.id}
-                canSetVariables={canWriteFiles(p)}
-                canSetSecrets={canManageGit}
+                canSetVariables={canWriteFiles(p) && !p.frozen}
+                canSetSecrets={canManageGit && !p.frozen}
               />
             </Section>
-            {canDelete && (
+            {canManageGit && (
               <div className="mt-2">
-                <DeleteObjectButton obj={p} name={p.name} onDeleted={onDeleted} />
+                <Button
+                  variant="outline"
+                  onClick={() => void setFrozen(p, !p.frozen)}
+                >
+                  {p.frozen ? t('projects.unfreeze') : t('projects.freeze')}
+                </Button>
               </div>
             )}
           </Card>

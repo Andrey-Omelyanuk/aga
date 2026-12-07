@@ -86,6 +86,8 @@ export const projectApi = {
   pull: (id: number, branch: string) => http.post(`/projects/${id}/external/pull`, { branch }),
   /** Переменные и секреты проекта (у секрета значения нет). */
   env: async (id: number): Promise<ProjectVar[]> => (await http.get(`/projects/${id}/env`)).data,
+  /** Заморозить или разморозить проект: только админ. */
+  setFrozen: (id: number, frozen: boolean) => http.post(`/projects/${id}/frozen`, { frozen }),
   /** Задать переменную: член команды проекта. */
   setVariable: (id: number, name: string, value: string) =>
     http.put(`/projects/${id}/env/${encodeURIComponent(name)}`, { value }),

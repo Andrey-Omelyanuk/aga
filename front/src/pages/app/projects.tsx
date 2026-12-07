@@ -25,9 +25,7 @@ const ProjectsPage = observer(() => {
       <ProjectList
         projects={projects.items}
         teams={teams.items}
-        onDeleted={reload}
         onChanged={reload}
-        canDelete={me.is_admin}
         canChangeTeam={canChangeTeam}
         canManageGit={me.is_admin}
         canWriteFiles={(p) =>

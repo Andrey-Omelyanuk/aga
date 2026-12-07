@@ -131,4 +131,41 @@ describe('ProjectList: git проекта', () => {
     });
     act(() => root.unmount());
   });
+
+  it('замороженный проект помечен в списке проектов', async () => {
+    const { container, root } = await render([project({ frozen: true })], false);
+    expect(container.querySelector('[data-testid="project-1"]')?.textContent).toContain('projects.frozen');
+    act(() => root.unmount());
+  });
+
+  it('админ замораживает и размораживает проект; участнику кнопки нет; удаления нет ни у кого', async () => {
+    vi.mocked(http.post).mockResolvedValue({ data: {} });
+    const { container, root } = await render([project({})], true);
+    expect([...container.querySelectorAll('button')].some((b) => /удал|delete/i.test(b.textContent ?? ''))).toBe(false);
+    await act(async () => button(container, 'projects.freeze')!.click());
+    expect(http.post).toHaveBeenCalledWith('/projects/1/frozen', { frozen: true });
+    act(() => root.unmount());
+    Project.getModelDescriptor().cache.clear();
+    Team.getModelDescriptor().cache.clear();
+    const frozen = await render([project({ frozen: true })], true);
+    await act(async () => button(frozen.container, 'projects.unfreeze')!.click());
+    expect(http.post).toHaveBeenCalledWith('/projects/1/frozen', { frozen: false });
+    act(() => frozen.root.unmount());
+    Project.getModelDescriptor().cache.clear();
+    Team.getModelDescriptor().cache.clear();
+    const participant = await render([project({})], false);
+    expect(button(participant.container, 'projects.freeze')).toBeUndefined();
+    act(() => participant.root.unmount());
+  });
+
+  it('у замороженного проекта нет правки: git, внешний адрес, подтягивание; отправка во внешний — есть', async () => {
+    const { container, root } = await render(
+      [project({ frozen: true, has_git: true, git_path: '/git/1.git', external_url: 'git@github.com:acme/app.git' })],
+      true,
+    );
+    expect(container.querySelector('input[aria-label="projects.externalUrl"]')).toBeNull();
+    expect(button(container, 'projects.pull')).toBeUndefined();
+    expect(button(container, 'projects.push')).toBeDefined();
+    act(() => root.unmount());
+  });
 });

@@ -73,7 +73,11 @@
     "setVariable": "Set variable",
     "setSecret": "Set secret",
     "varSaved": "Saved; on project stations — after restart",
-    "varError": "Failed to save"
+    "varError": "Failed to save",
+    "frozen": "frozen",
+    "freeze": "Freeze",
+    "unfreeze": "Unfreeze",
+    "freezeError": "Failed to change freezing"
   },
   "chat": {
     "sessionNumber": "Session #",
@@ -111,7 +115,8 @@
     "openInChat": "Open in chat",
     "close": "Close",
     "projectNumber": "Project #",
-    "noProject": "No project"
+    "noProject": "No project",
+    "projectFrozen": "The project is frozen — read only"
   },
   "files": {
     "selectWorkstation": "Select a workstation...",

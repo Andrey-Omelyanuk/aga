@@ -28,6 +28,9 @@ const SessionsPage = observer(() => {
     return p ? p.name : `${t('sessions.projectNumber')}${id}`;
   };
 
+  // В замороженном проекте сессий не открывают.
+  const frozen = !!activeProject.options.items.find((x) => x.id === activeProject.value)?.frozen;
+
   const open = async () => {
     const projectId = activeProject.value;
     if (projectId === undefined || projectId === null) {
@@ -47,9 +50,10 @@ const SessionsPage = observer(() => {
     <Page queries={[chats]}>
       <div className="mb-4 flex items-center gap-2">
         <StringInput input={titleInput} placeholder={t('sessions.sessionName')} />
-        <Button onClick={open}>
+        <Button onClick={open} disabled={frozen}>
           {t('sessions.openSession')}
         </Button>
+        {frozen && <span className="text-sm text-muted-foreground">{t('sessions.projectFrozen')}</span>}
       </div>
       {chats.items.length === 0 && <EmptyState>{t('sessions.noSessions')}</EmptyState>}
       {chats.items.map((chat) => (
