@@ -316,6 +316,36 @@ test('files: alice attaches a file to a message — bob sees it at the message',
   await anon.close();
 });
 
+test('env: bob sets a variable and a secret — the holder of ws-1 hears of it, restarts, the secret stays hidden', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await bob.goto('/config/projects');
+  const project = bob.getByTestId('project-3');
+  await project.getByRole('button', { name: /Переменные и секреты/ }).click();
+  await project.getByLabel('Задать переменную: ИМЯ').fill('E2E_MODE');
+  await project.getByLabel('Задать переменную: значение').fill('on');
+  await project.getByRole('button', { name: 'Задать переменную' }).click();
+  await project.getByLabel('Задать секрет: ИМЯ').fill('E2E_TOKEN');
+  await project.getByLabel('Задать секрет: значение').fill('tok-e2e-123');
+  await project.getByRole('button', { name: 'Задать секрет' }).click();
+  // Переменная видна со значением, секрет — только именем.
+  await expect(project.getByTestId('project-env-3')).toContainText('E2E_MODE= on');
+  await expect(project.getByTestId('project-env-3')).toContainText('E2E_TOKEN');
+  await expect(project.getByTestId('project-env-3')).not.toContainText('tok-e2e-123');
+
+  // Держателю ws-1 (alice заняла её в этой сессии) — сообщение с упоминанием.
+  await inSession(bob);
+  await expect(messages(bob, `@alice переменные проекта «${PROJECT}» изменились`)).toBeVisible();
+  await expect(messages(bob, `@alice секреты проекта «${PROJECT}» изменились`)).toBeVisible();
+
+  // Новые значения — только после перезапуска станции держателем.
+  await send(bob, `@alice перезапусти станцию ${WS}`);
+  await expect(agentReply(bob, /Готово \(e2e mock\).*перезапущена/s).last()).toBeVisible({ timeout: 3 * 60_000 });
+  await send(bob, `@alice покажи окружение ${WS}`);
+  const reply = agentReply(bob, /Готово \(e2e mock\).*mode=on token=\*\*\*/s).last();
+  await expect(reply).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(bob.getByText('tok-e2e-123')).toHaveCount(0);
+});
+
 test('work: a command outside the tool list is refused, the agent sees why', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);

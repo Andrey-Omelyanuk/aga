@@ -13,6 +13,8 @@
 //   «передай станцию bob»  → hand_over_station bob (будит агента bob);
 //   «создай файл»          → shell: echo e2e-content > project/e2e-created.txt;
 //   «положи файл»          → shell: aga files put — файл в файлы проекта (через ядро);
+//   «перезапусти станцию»  → restart_station (окружение проекта — заново);
+//   «покажи окружение»     → shell: echo переменной и секрета проекта;
 //   «запусти curl»         → shell: curl … (нет в списке инструментов — отказ);
 //   «запиши в /etc»        → shell: запись в /etc (только root) — гость пишет куда угодно;
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
@@ -47,6 +49,8 @@ const TOOLS = [
   ['передай станцию bob', (st) => call('hand_over_station', { station: st, to: 'bob', message: 'продолжи e2e' })],
   ['создай файл', (st) => shell(st, 'echo e2e-content > project/e2e-created.txt')],
   ['положи файл', (st) => shell(st, 'echo e2e-file > /tmp/e2e.md && aga files put /tmp/e2e.md project:docs/e2e.md')],
+  ['перезапусти станцию', (st) => call('restart_station', { station: st })],
+  ['покажи окружение', (st) => shell(st, 'echo "mode=$E2E_MODE token=$E2E_TOKEN"')],
   ['запусти curl', (st) => shell(st, 'curl -s http://example.com')],
   ['запиши в /etc', (st) => shell(st, 'echo guest-wrote > /etc/aga-e2e-guest && cat /etc/aga-e2e-guest')],
 ];
