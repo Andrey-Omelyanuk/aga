@@ -45,6 +45,7 @@ pub(super) const PROJECTS_DDL: &str = r#"
         has_git INTEGER NOT NULL DEFAULT 0,
         external_url TEXT,
         external_key TEXT,
+        frozen INTEGER NOT NULL DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
@@ -168,6 +169,7 @@ impl TraceStore {
         migrate_drop_team_roles(&pool).await?;
         migrate_projects_team_column(&pool).await?;
         migrate_projects_to_names(&pool).await?;
+        migrate_projects_frozen_column(&pool).await?;
         // Переменные окружения и секреты проекта (одно пространство имён).
         sqlx::query(
             r#"

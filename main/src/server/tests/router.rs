@@ -46,18 +46,6 @@ async fn participant_cannot_change_platform_settings() {
     let mcp_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
         .as_i64()
         .unwrap();
-    let team = state
-        .trace_store
-        .create_team(
-            "t",
-            crate::trace::Actor {
-                id: 1,
-                name: "anonymous",
-            },
-        )
-        .await
-        .unwrap();
-    let project_id = state.trace_store.create_project("a", team).await.unwrap();
 
     let forbidden = [
         post_json("/llms", &alice, state.clone(), llm.clone())
@@ -107,7 +95,6 @@ async fn participant_cannot_change_platform_settings() {
     assert!(body.contains("\"has_api_key\":false"), "{body}");
     let (status, _) = get("/llms", &alice, state.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    let _ = (&admin, project_id);
     cleanup(&file).await;
 }
 

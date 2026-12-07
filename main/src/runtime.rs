@@ -1963,6 +1963,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_does_not_answer_in_chats_of_frozen_project() {
+        let (runtime, _alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+        let project = chat.project_id_for_chat(chat_id).await.unwrap().unwrap();
+        // Сообщение написано до заморозки — после неё агент на него молчит.
+        let bob = user_id(&chat, "bob").await;
+        let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
+        trace.set_project_frozen(project, true).await.unwrap();
+        assert!(!runtime.handle_message(msg.id).await);
+        assert_eq!(chat.list_messages(chat_id).await.unwrap().len(), 1);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
     async fn agent_answers_again_after_user_is_reactivated() {
         let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
         chat.set_user_active(alice, false).await.unwrap();

@@ -77,8 +77,8 @@ use mcp::{
     update_mcp_server,
 };
 use projects::{
-    create_project, create_project_git, delete_project, get_project, list_projects,
-    pull_project_external, push_project_external, set_project_external, set_project_team,
+    create_project, create_project_git, get_project, list_projects, pull_project_external,
+    push_project_external, set_project_external, set_project_frozen, set_project_team,
 };
 use sso::{auth_callback, auth_login, auth_logout, auth_refresh};
 use teams::{add_team_member, create_team, get_team, list_teams, remove_team_member, team_history};
@@ -216,7 +216,9 @@ pub fn create_router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/trace/:task_id", get(get_trace))
         .route("/projects", get(list_projects).post(create_project))
-        .route("/projects/:id", get(get_project).delete(delete_project))
+        // Удаления проекта нет — админ его замораживает.
+        .route("/projects/:id", get(get_project))
+        .route("/projects/:id/frozen", post(set_project_frozen))
         .route("/projects/:id/team", post(set_project_team))
         // Git проекта в ядре (заводит админ) и внешний репозиторий (ведёт админ).
         .route("/projects/:id/git", post(create_project_git))

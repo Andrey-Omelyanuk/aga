@@ -2,7 +2,7 @@ use super::*;
 use sqlx::Row;
 
 const PROJECT_SELECT: &str = "SELECT id, name, team_id, has_git, external_url, external_key, \
-     created_at, updated_at FROM projects";
+     frozen, created_at, updated_at FROM projects";
 
 fn project_from_row(r: &sqlx::sqlite::SqliteRow) -> Project {
     Project {
@@ -12,6 +12,7 @@ fn project_from_row(r: &sqlx::sqlite::SqliteRow) -> Project {
         has_git: r.get::<i64, _>("has_git") != 0,
         external_url: r.get("external_url"),
         external_key: r.get("external_key"),
+        frozen: r.get::<i64, _>("frozen") != 0,
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
     }
@@ -101,12 +102,26 @@ impl TraceStore {
         Ok(rows.iter().map(project_from_row).collect())
     }
 
-    /// Удалить проект
-    pub async fn delete_project(&self, project_id: i64) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+    /// Заморозить или разморозить проект. Удаления проектов нет — их
+    /// замораживают.
+    pub async fn set_project_frozen(
+        &self,
+        project_id: i64,
+        frozen: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE projects SET frozen = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(frozen as i64)
             .bind(project_id)
             .execute(&self.pool)
             .await?;
-        Ok(result.rows_affected() > 0)
+        Ok(())
+    }
+
+    /// Заморожен ли проект (нет проекта — нет).
+    pub async fn project_frozen(&self, project_id: i64) -> Result<bool, sqlx::Error> {
+        Ok(self
+            .get_project(project_id)
+            .await?
+            .is_some_and(|p| p.frozen))
     }
 }

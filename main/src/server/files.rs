@@ -72,6 +72,14 @@ async fn can_write_project(state: &AppState, project_id: i64, user_id: i64) -> b
     crate::access::in_project_team(&state.trace_store, project_id, user_id).await
 }
 
+/// В файлы замороженного проекта ничего не загружается (409 с причиной).
+async fn refuse_frozen_project(state: &AppState, project_id: i64) -> Result<(), AppError> {
+    match state.trace_store.get_project(project_id).await? {
+        Some(p) => super::projects::refuse_frozen(&p),
+        None => Ok(()),
+    }
+}
+
 /// Корневой чат (нити делят файлы со своим корнем).
 async fn root_chat(state: &AppState, chat_id: i64) -> Result<i64, AppError> {
     let chat = state
@@ -183,7 +191,11 @@ pub(super) async fn put_file(
     body: Bytes,
 ) -> Result<Json<FileEntry>, AppError> {
     let user_id = current_user(&state, &headers).await?;
-    let area = match readable_area(&state, user_id, &area, owner).await? {
+    let area = readable_area(&state, user_id, &area, owner).await?;
+    if let FileArea::Project(id) = area {
+        refuse_frozen_project(&state, id).await?;
+    }
+    let area = match area {
         FileArea::Project(id) if can_write_project(&state, id, user_id).await => {
             FileArea::Project(id)
         }
@@ -446,6 +458,11 @@ pub(super) async fn station_put(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
+    if let FileArea::Project(id) = area {
+        if let Err(e) = refuse_frozen_project(&state, id).await {
+            return e.into_response();
+        }
+    }
     let allowed = match area {
         FileArea::Project(id) => can_write_project(&state, id, user_id).await,
         FileArea::User(_) => state.chat_store.is_active(user_id).await.unwrap_or(false),

@@ -288,14 +288,13 @@ pub(super) async fn open_session(
 ) -> Result<Json<Chat>, AppError> {
     let user_id = current_user(&state, &headers).await?;
     require_active(&state, user_id).await?;
-    if state
+    let project = state
         .trace_store
         .get_project(payload.project_id)
         .await?
-        .is_none()
-    {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
+        .ok_or(StatusCode::NOT_FOUND)?;
+    // В замороженном проекте сессий не открывают.
+    super::projects::refuse_frozen(&project)?;
     if !state.chat_store.is_super_user(user_id).await?
         && !crate::access::in_project_team(&state.trace_store, payload.project_id, user_id).await
     {

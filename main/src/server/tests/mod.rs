@@ -13,6 +13,7 @@ mod chat;
 mod env;
 mod error;
 mod files;
+mod freeze;
 mod git;
 mod llm;
 mod mcp;

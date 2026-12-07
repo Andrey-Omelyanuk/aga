@@ -117,11 +117,12 @@ pub(super) async fn set_variable(
     Json(payload): Json<ValueRequest>,
 ) -> Result<Json<Vec<ProjectVar>>, AppError> {
     let user_id = current_user(&state, &headers).await?;
-    state
+    let project = state
         .trace_store
         .get_project(project_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
+    super::projects::refuse_frozen(&project)?;
     if !can_set_variable(&state, project_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -142,11 +143,12 @@ pub(super) async fn set_secret(
     Json(payload): Json<ValueRequest>,
 ) -> Result<Json<Vec<ProjectVar>>, AppError> {
     let user_id = super::require_admin(&state, &headers).await?;
-    state
+    let project = state
         .trace_store
         .get_project(project_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
+    super::projects::refuse_frozen(&project)?;
     state
         .trace_store
         .set_project_var(project_id, &name, &payload.value, true, user_id)
@@ -231,6 +233,11 @@ pub(super) async fn station_set(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    if let Ok(Some(p)) = state.trace_store.get_project(project).await {
+        if let Err(e) = super::projects::refuse_frozen(&p) {
+            return e.into_response();
+        }
+    }
     if !can_set_variable(&state, project, user_id).await {
         return text(
             StatusCode::FORBIDDEN,

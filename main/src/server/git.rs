@@ -103,6 +103,15 @@ pub(super) async fn git_http(
         Ok(Some(u)) => u.name,
         _ => format!("#{user_id}"),
     };
+    if push && project.frozen {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            &format!(
+                "push запрещён: проект «{}» заморожен — его можно только читать",
+                project.name
+            ),
+        );
+    }
     if push && !can_push(&state, project_id, user_id).await {
         return refuse(
             StatusCode::FORBIDDEN,

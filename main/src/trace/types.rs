@@ -55,6 +55,8 @@ pub struct Project {
     pub external_url: Option<String>,
     /// Ключ к внешнему репозиторию: наружу не отдаётся (write-only).
     pub external_key: Option<String>,
+    /// Замороженный проект только читают: ничего в нём не меняется.
+    pub frozen: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

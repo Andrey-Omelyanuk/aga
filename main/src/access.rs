@@ -10,6 +10,7 @@ use crate::trace::TraceStore;
 
 /// Может ли пользователь писать в чат.
 /// - Деактивированный — никуда (и его агент молчит: наследует права).
+/// - Чат замороженного проекта — никто, даже суперпользователь.
 /// - Суперпользователь (глобальный админ, аноним без SSO) — в любой чат.
 /// - Закрытый чат — никто, кроме суперпользователя.
 /// - Чат проекта (сессия и её нити) — член команды проекта;
@@ -19,6 +20,12 @@ use crate::trace::TraceStore;
 pub async fn can_write(chat: &ChatStore, trace: &TraceStore, chat_id: i64, user_id: i64) -> bool {
     if !chat.is_active(user_id).await.unwrap_or(false) {
         return false;
+    }
+    // Чаты замороженного проекта только читают — даже глобальный админ.
+    if let Ok(Some(project_id)) = chat.project_id_for_chat(chat_id).await {
+        if trace.project_frozen(project_id).await.unwrap_or(false) {
+            return false;
+        }
     }
     if chat.is_super_user(user_id).await.unwrap_or(false) {
         return true;

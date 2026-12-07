@@ -5,6 +5,8 @@
 //! только из файлов и чатов. Git-репозиторий в ядре заводит админ; адрес
 //! внешнего репозитория, ключ к нему, отправку туда и подтягивание оттуда
 //! ведёт только админ. Сменить команду проекта может только глобальный админ.
+//! Удаления проектов нет: админ замораживает проект — его только читают
+//! (отправить git замороженного проекта во внешний репозиторий можно).
 
 use axum::{
     extract::{Path, State},
@@ -30,6 +32,8 @@ pub struct ProjectInfo {
     pub external_url: Option<String>,
     /// Ключ к внешнему репозиторию задан (сам ключ наружу не отдаётся).
     pub has_external_key: bool,
+    /// Замороженный проект только читают.
+    pub frozen: bool,
 }
 
 impl From<crate::trace::Project> for ProjectInfo {
@@ -44,6 +48,7 @@ impl From<crate::trace::Project> for ProjectInfo {
             has_git: p.has_git,
             external_url: p.external_url,
             has_external_key: p.external_key.is_some(),
+            frozen: p.frozen,
         }
     }
 }
@@ -134,17 +139,40 @@ pub(super) async fn get_project(
     Ok(Json(project(&state, id).await?.into()))
 }
 
-pub(super) async fn delete_project(
+#[derive(Deserialize)]
+pub struct FrozenRequest {
+    pub frozen: bool,
+}
+
+/// Отказ правки замороженного проекта: его можно только читать.
+pub(super) fn refuse_frozen(project: &crate::trace::Project) -> Result<(), AppError> {
+    if project.frozen {
+        return Err(AppError::Text(
+            StatusCode::CONFLICT,
+            format!(
+                "проект «{}» заморожен: его можно только читать",
+                project.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Заморозить или разморозить проект: только админ (403). Удаления проектов
+/// нет — замороженный проект только читают.
+pub(super) async fn set_project_frozen(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<StatusCode, AppError> {
+    Json(payload): Json<FrozenRequest>,
+) -> Result<Json<ProjectInfo>, AppError> {
     require_admin(&state, &headers).await?;
-    if state.trace_store.delete_project(id).await? {
-        Ok(StatusCode::OK)
-    } else {
-        Err(StatusCode::NOT_FOUND.into())
-    }
+    project(&state, id).await?;
+    state
+        .trace_store
+        .set_project_frozen(id, payload.frozen)
+        .await?;
+    Ok(Json(project(&state, id).await?.into()))
 }
 
 // === Команда проекта ===
@@ -158,7 +186,7 @@ pub(super) async fn set_project_team(
     Json(payload): Json<SetTeamRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
     require_admin(&state, &headers).await?;
-    project(&state, id).await?;
+    refuse_frozen(&project(&state, id).await?)?;
     if state.trace_store.get_team(payload.team_id).await?.is_none() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
@@ -179,7 +207,9 @@ pub(super) async fn create_project_git(
     headers: HeaderMap,
 ) -> Result<Json<ProjectInfo>, AppError> {
     require_admin(&state, &headers).await?;
-    if project(&state, id).await?.has_git {
+    let p = project(&state, id).await?;
+    refuse_frozen(&p)?;
+    if p.has_git {
         return Err(StatusCode::CONFLICT.into());
     }
     state
@@ -201,6 +231,7 @@ pub(super) async fn set_project_external(
 ) -> Result<Json<ProjectInfo>, AppError> {
     require_admin(&state, &headers).await?;
     let current = project(&state, id).await?;
+    refuse_frozen(&current)?;
     let url = match payload.url.map(|u| u.trim().to_string()) {
         None => current.external_url.clone(),
         Some(u) if u.is_empty() => None,
@@ -283,6 +314,8 @@ pub(super) async fn pull_project_external(
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
     let p = external_ready(&state, &headers, id, branch).await?;
+    // Подтягивание меняет репозиторий проекта; отправка — нет, её можно.
+    refuse_frozen(&p)?;
     match state.git.pull_external(id, external(&p), branch).await {
         Ok(()) => Ok(StatusCode::OK),
         Err(GitError::NotFastForward(reason)) => Err(AppError::Text(StatusCode::CONFLICT, reason)),

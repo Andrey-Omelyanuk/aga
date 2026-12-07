@@ -312,3 +312,18 @@ fn project_name_from_url(url: &str) -> String {
         name.to_string()
     }
 }
+
+/// Миграция БД до заморозки проектов: колонки `frozen` ещё нет.
+pub(super) async fn migrate_projects_frozen_column(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let has = sqlx::query("PRAGMA table_info(projects)")
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .any(|r| r.get::<String, _>("name") == "frozen");
+    if !has {
+        sqlx::query("ALTER TABLE projects ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
