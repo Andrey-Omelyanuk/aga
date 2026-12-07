@@ -111,6 +111,24 @@ test('projects: mobx-model-ui keeps its git in core, mobile has none; only the a
   await expect(alice.getByRole('button', { name: 'Отправить во внешний' })).toHaveCount(0);
 });
 
+test('freeze: bob freezes mobile — it is marked, no session opens, nothing to delete; then unfreezes', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await bob.goto('/config/projects');
+  const mobile = bob.getByTestId('project-2');
+  await expect(bob.getByRole('button', { name: /Удалить/ })).toHaveCount(0);
+  await mobile.getByRole('button', { name: 'Заморозить' }).click();
+  await expect(mobile).toContainText('заморожен');
+
+  const alice = await as(browser, 'alice');
+  await alice.goto('/sessions');
+  await alice.locator('header select').selectOption({ label: 'mobile' });
+  await expect(alice.getByRole('button', { name: 'Открыть сессию' })).toBeDisabled();
+  await expect(alice.getByText('Проект заморожен — его можно только читать')).toBeVisible();
+
+  await mobile.getByRole('button', { name: 'Разморозить' }).click();
+  await expect(mobile).not.toContainText('заморожен');
+});
+
 test('session: alice opens a session by the project — no station to choose', async ({ browser }) => {
   const alice = await as(browser, 'alice');
   await alice.goto('/sessions');
