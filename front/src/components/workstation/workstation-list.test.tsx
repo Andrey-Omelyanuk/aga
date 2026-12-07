@@ -79,6 +79,18 @@ describe('WorkstationList', () => {
     act(() => root.unmount());
   });
 
+  it('проект станции виден в списке станций', async () => {
+    const ws = heldStation();
+    ws.project_id = 7;
+    ws.project_name = 'backend';
+    const { container, root } = await renderList([ws, freeStation()]);
+    expect(container.querySelector('[data-testid="station-3"] [data-testid="station-project"]')?.textContent).toContain(
+      'workstations.project «backend»',
+    );
+    expect(container.querySelector('[data-testid="station-4"] [data-testid="station-project"]')).toBeNull();
+    act(() => root.unmount());
+  });
+
   it('файлы и изменения станции открываются из списка станций', async () => {
     const { container, root } = await renderList([heldStation()]);
     const files = container.querySelector('a[href="/files?ws=3"]');

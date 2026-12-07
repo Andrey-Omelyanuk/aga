@@ -10,6 +10,7 @@ import { DeleteObjectButton } from '@/components/core/inputs';
 import { EmptyState } from '@/components/ui/tabs';
 import { toaster } from '@/utils/toaster';
 import { CoreFiles } from '@/components/files/CoreFiles';
+import { ProjectEnv } from './ProjectEnv';
 import { errorText, Project, projectApi, type Team } from '@/models/project';
 
 export interface ProjectListProps {
@@ -27,20 +28,15 @@ export interface ProjectListProps {
   canWriteFiles?: (project: Project) => boolean;
 }
 
-/** Файлы проекта — свёрнуты, по клику раскрываются. */
-const ProjectFiles = ({ project, canWrite }: { project: Project; canWrite: boolean }) => {
-  const { t } = useTranslation();
+/** Раздел карточки проекта — свёрнут, по клику раскрывается. */
+const Section = ({ title, children }: { title: string; children: React.ReactNode }) => {
   const [open, setOpen] = useState(false);
   return (
     <div className="mt-1.5 text-sm">
       <button className="link" onClick={() => setOpen((v) => !v)}>
-        {open ? '▾' : '▸'} {t('files.projectFiles')}
+        {open ? '▾' : '▸'} {title}
       </button>
-      {open && (
-        <div className="mt-1 pl-3">
-          <CoreFiles area="project" owner={project.id} canWrite={canWrite} />
-        </div>
-      )}
+      {open && <div className="mt-1 pl-3">{children}</div>}
     </div>
   );
 };
@@ -203,7 +199,16 @@ export const ProjectList = observer((props: ProjectListProps) => {
               )}
             </div>
             <ProjectGit project={p} canManage={canManageGit} onChanged={onChanged} />
-            <ProjectFiles project={p} canWrite={canWriteFiles(p)} />
+            <Section title={t('files.projectFiles')}>
+              <CoreFiles area="project" owner={p.id} canWrite={canWriteFiles(p)} />
+            </Section>
+            <Section title={t('projects.env')}>
+              <ProjectEnv
+                projectId={p.id}
+                canSetVariables={canWriteFiles(p)}
+                canSetSecrets={canManageGit}
+              />
+            </Section>
             {canDelete && (
               <div className="mt-2">
                 <DeleteObjectButton obj={p} name={p.name} onDeleted={onDeleted} />

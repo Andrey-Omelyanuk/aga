@@ -50,6 +50,12 @@ export const WorkstationCard = observer((props: WorkstationCardProps) => {
             <UserName name={ws.holder_name ?? ''} kind={ws.holder_kind} at />
           </>
         )}
+        {ws.project_name && (
+          <span data-testid="station-project">
+            {' · '}
+            {t('workstations.project')} «{ws.project_name}»
+          </span>
+        )}
       </CardMeta>
       {ws.guests.length > 0 && (
         <ul className="mt-1 text-xs text-muted-foreground">

@@ -84,7 +84,22 @@ export const projectApi = {
   push: (id: number, branch: string) => http.post(`/projects/${id}/external/push`, { branch }),
   /** Подтянуть ветку из внешнего репозитория (только перемоткой вперёд). */
   pull: (id: number, branch: string) => http.post(`/projects/${id}/external/pull`, { branch }),
+  /** Переменные и секреты проекта (у секрета значения нет). */
+  env: async (id: number): Promise<ProjectVar[]> => (await http.get(`/projects/${id}/env`)).data,
+  /** Задать переменную: член команды проекта. */
+  setVariable: (id: number, name: string, value: string) =>
+    http.put(`/projects/${id}/env/${encodeURIComponent(name)}`, { value }),
+  /** Задать секрет: только админ. */
+  setSecret: (id: number, name: string, value: string) =>
+    http.put(`/projects/${id}/secrets/${encodeURIComponent(name)}`, { value }),
 };
+
+/** Переменная или секрет проекта: значение секрета ядро не отдаёт. */
+export interface ProjectVar {
+  name: string;
+  value: string | null;
+  is_secret: boolean;
+}
 
 /** Причина отказа ядра текстом (операции с внешним репозиторием). */
 export function errorText(e: unknown): string {

@@ -64,7 +64,16 @@
     "pushed": "Branch sent to external repository",
     "pushError": "Failed to send",
     "pulled": "Branch pulled from external repository",
-    "pullError": "Failed to pull"
+    "pullError": "Failed to pull",
+    "env": "Variables and secrets",
+    "envEmpty": "No variables",
+    "secret": "secret",
+    "varName": "NAME",
+    "varValue": "value",
+    "setVariable": "Set variable",
+    "setSecret": "Set secret",
+    "varSaved": "Saved; on project stations — after restart",
+    "varError": "Failed to save"
   },
   "chat": {
     "sessionNumber": "Session #",
@@ -197,7 +206,8 @@
     "noDescription": "No description",
     "files": "Files",
     "changes": "Changes",
-    "free_action": "Free"
+    "free_action": "Free",
+    "project": "project"
   },
   "config": {
     "copyFailed": "Failed to copy",

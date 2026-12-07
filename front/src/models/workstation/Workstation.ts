@@ -24,6 +24,10 @@ export class Workstation extends Model {
   /** Вид держателя (`human`/`bot`). */
   @field() holder_kind: string | null = null;
   @field() guests: StationGuest[] = [];
+  /** Проект, под который станцию заняли (его переменные и секреты — в
+   *  окружении станции). */
+  @field() project_id: number | null = null;
+  @field() project_name: string | null = null;
 
   get isReady(): boolean {
     return this.state === 'ready';
