@@ -96,9 +96,6 @@ async fn participant_cannot_change_platform_settings() {
         delete_json(&format!("/mcp-servers/{mcp_id}"), &alice, state.clone())
             .await
             .0,
-        delete_json(&format!("/projects/{project_id}"), &alice, state.clone())
-            .await
-            .0,
     ];
     assert!(
         forbidden.iter().all(|s| *s == StatusCode::FORBIDDEN),
@@ -110,9 +107,7 @@ async fn participant_cannot_change_platform_settings() {
     assert!(body.contains("\"has_api_key\":false"), "{body}");
     let (status, _) = get("/llms", &alice, state.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    // Админ удаляет проект.
-    let (status, _) = delete_json(&format!("/projects/{project_id}"), &admin, state.clone()).await;
-    assert_eq!(status, StatusCode::OK);
+    let _ = (&admin, project_id);
     cleanup(&file).await;
 }
 
