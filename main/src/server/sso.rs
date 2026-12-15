@@ -1,6 +1,6 @@
-//! SSO (Keycloak): вход веб-клиента — `/auth/login`, `/auth/callback`,
-//! `/auth/refresh`, `/auth/logout` — и помощники флоу (redirect_uri, cookie
-//! `state`+PKCE, атрибут `Secure`).
+//! Вход веб-клиента: локальный логин/пароль (`POST /auth/login`) и
+//! опциональный SSO (Keycloak): `/auth/login` GET, `/auth/callback`,
+//! `/auth/refresh`, `/auth/logout` — плюс `/auth/config` с режимами входа.
 
 use axum::{
     extract::{Query, State},
@@ -11,8 +11,54 @@ use axum::{
 use serde::Deserialize;
 
 use super::{AppError, AppState};
+use crate::auth;
 
-// === SSO (Keycloak): вход веб-клиента ===
+// === Вход веб-клиента: локальный и SSO ===
+
+/// Публичные режимы входа для страницы входа SPA.
+pub(super) async fn auth_config(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "local_enabled": state.config.local_auth_enabled() && state.local_auth.is_some(),
+        "sso_enabled": state.config.sso_enabled(),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct LocalLoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+/// Локальный вход по логину/паролю из БД (своя страница входа веб-клиента).
+/// Возвращает пару токенов (access/refresh) и ставит cookie `aga_token` для
+/// прямых клиентов API. Неверная пара — 401; локальный вход выключен — 404.
+pub(super) async fn auth_local_login(
+    State(state): State<AppState>,
+    Json(payload): Json<LocalLoginRequest>,
+) -> Result<Response, AppError> {
+    let local = state.local_auth.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    let username = payload.username.trim();
+    if username.is_empty() || payload.password.is_empty() {
+        return Err(StatusCode::UNAUTHORIZED.into());
+    }
+    let user_id = auth::authenticate_local(&state.chat_store, username, &payload.password)
+        .await
+        .map_err(AppError::internal)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = local.access_token(user_id);
+    let refresh_token = local.refresh_token(user_id);
+    let mut resp = Json(serde_json::json!({
+        "access_token": token,
+        "refresh_token": refresh_token,
+        "expires_in": auth::LOCAL_ACCESS_TTL_SECS,
+    }))
+    .into_response();
+    resp.headers_mut().insert(
+        axum::http::header::SET_COOKIE,
+        format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax").parse()?,
+    );
+    Ok(resp)
+}
 
 /// Абсолютный `redirect_uri` для SSO-флоу: `{scheme}://{host}/auth/callback`.
 /// scheme берётся из `X-Forwarded-Proto` (когда запрос идёт через ingress/прокси),
@@ -228,6 +274,33 @@ pub(super) async fn auth_refresh(
     State(state): State<AppState>,
     Json(payload): Json<RefreshRequest>,
 ) -> Result<Response, AppError> {
+    // Локальный refresh-токен (HMAC-JWT из БД-секрета) — без Keycloak.
+    if let Some(local) = state.local_auth.as_ref() {
+        if let Some(user_id) = local.verify_refresh(&payload.refresh_token) {
+            let exists = state
+                .chat_store
+                .get_user(user_id)
+                .await
+                .map_err(AppError::internal)?
+                .is_some();
+            if !exists {
+                return Err(StatusCode::UNAUTHORIZED.into());
+            }
+            let token = local.access_token(user_id);
+            let refresh_token = local.refresh_token(user_id);
+            let mut resp = Json(serde_json::json!({
+                "access_token": token,
+                "refresh_token": refresh_token,
+                "expires_in": auth::LOCAL_ACCESS_TTL_SECS,
+            }))
+            .into_response();
+            resp.headers_mut().insert(
+                axum::http::header::SET_COOKIE,
+                format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax").parse()?,
+            );
+            return Ok(resp);
+        }
+    }
     let sso = state
         .config
         .sso

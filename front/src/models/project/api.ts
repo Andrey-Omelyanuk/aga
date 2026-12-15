@@ -110,10 +110,16 @@ export function errorText(e: unknown): string {
 }
 
 export const userApi = {
+  /** Завести человека для локального входа (только админ): логин и пароль. */
+  createUser: async (name: string, password: string, isSuperUser = false) =>
+    (await http.post<User>('/users/local', { name, password, is_super_user: isSuperUser })).data,
   /** Завести бота (только админ): пользователь без входа, имя уникально. */
   createBot: async (name: string) => (await http.post<User>('/users', { name })).data,
   /** Активировать или деактивировать пользователя (только админ). */
   setActive: (id: number, active: boolean) => http.post(`/users/${id}/active`, { active }),
+  /** Сменить пароль локальной учётки (только админ). */
+  setPassword: (id: number, password: string) =>
+    http.post(`/users/${id}/password`, { password }),
 };
 
 /** Вид каталога: скиллы или сокращения (и путь API, и путь страницы). */

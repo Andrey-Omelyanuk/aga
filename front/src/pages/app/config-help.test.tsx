@@ -156,7 +156,7 @@ describe('ConfigHelpPage', () => {
     expect(text).toContain('члены команды');
     expect(text).toContain('ведёт проекты');
     expect(text).toContain('привязан к пользователю, отвечает за него');
-    expect(text).toContain('человек из SSO (Keycloak) или бот aga');
+    expect(text).toContain('локальная учётка, человек из SSO (опционально) или бот aga');
     expect(text).toContain('члены без ролей');
     // Агент получает скиллы по имени, выбирает подключение к LLM.
     expect(text).toContain('выдаётся по имени из каталога');

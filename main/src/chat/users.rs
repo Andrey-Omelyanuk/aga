@@ -147,7 +147,7 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Обновить отображаемое имя человека (логин из Keycloak).
+    /// Обновить отображаемое имя человека (логин из SSO).
     pub async fn update_user_name(&self, id: i64, name: &str) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE chat_users SET name = ? WHERE id = ?")
             .bind(name)
@@ -155,5 +155,90 @@ impl ChatStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Завести человека для локального входа (логин + хеш пароля). Имя
+    /// занято любым другим пользователем — `UserError::NameTaken`.
+    pub async fn insert_local_user(
+        &self,
+        name: &str,
+        is_super_user: bool,
+        password_hash: &str,
+    ) -> Result<i64, UserError> {
+        let result = sqlx::query(
+            "INSERT INTO chat_users (name, kind, is_super_user, sso_subject, role, password_hash) \
+             VALUES (?, ?, ?, NULL, NULL, ?)",
+        )
+        .bind(name)
+        .bind(USER_HUMAN)
+        .bind(is_super_user as i32)
+        .bind(password_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            if unique_violation(&e) {
+                UserError::NameTaken
+            } else {
+                e.into()
+            }
+        })?;
+        Ok(result.last_insert_rowid())
+    }
+
+    /// Хеш пароля пользователя по имени (только у людей с локальной учёткой).
+    pub async fn find_user_password(
+        &self,
+        name: &str,
+    ) -> Result<Option<(i64, String)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT id, password_hash FROM chat_users WHERE name = ? AND password_hash IS NOT NULL",
+        )
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| (r.get("id"), r.get("password_hash"))))
+    }
+
+    /// Задать (или сменить) пароль локальной учётки.
+    pub async fn set_user_password(
+        &self,
+        id: i64,
+        password_hash: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("UPDATE chat_users SET password_hash = ? WHERE id = ?")
+            .bind(password_hash)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Секрет подписи локальных токенов (генерируется один раз и живёт в БД).
+    pub async fn local_auth_secret(&self) -> Result<Vec<u8>, sqlx::Error> {
+        use base64::Engine;
+        let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        loop {
+            let row = sqlx::query("SELECT value FROM auth_settings WHERE key = 'local_jwt_secret'")
+                .fetch_optional(&self.pool)
+                .await?;
+            if let Some(row) = row {
+                let value: String = row.get("value");
+                if let Ok(secret) = engine.decode(value.as_bytes()) {
+                    if secret.len() >= 32 {
+                        return Ok(secret);
+                    }
+                }
+            }
+            let mut bytes = Vec::with_capacity(32);
+            bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+            bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+            let encoded = engine.encode(&bytes);
+            sqlx::query(
+                "INSERT OR IGNORE INTO auth_settings (key, value) VALUES ('local_jwt_secret', ?)",
+            )
+            .bind(encoded)
+            .execute(&self.pool)
+            .await?;
+        }
     }
 }

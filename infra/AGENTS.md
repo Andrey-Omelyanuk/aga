@@ -1,14 +1,15 @@
 # Infra
 
 Образы ядра и фронта, dev-стенд (docker compose) и k8s-стенд (minikube): ядро,
-веб-клиент, Keycloak и воркстейшны в одном кластере. Docker Compose в проекте
+веб-клиент и воркстейшны в одном кластере; Keycloak (SSO) опционален.
+Docker Compose в проекте
 есть только для локальной разработки (`dev-compose.yml`), стенд — в k8s.
 
 ## Boundaries
 - **Делает:** docker-образ ядра (`main/Dockerfile`, включая kubectl и docker CLI),
   docker-образ веб-клиента (`front/Dockerfile`, nginx), параметризация через `.env`,
   dev-стенд без кластера (`dev-compose.yml`: ядро + агент-рантайм (`aga agent`) +
-  Keycloak + веб-клиент + ws-1/ws-2, SSO как в стенде),
+  веб-клиент + ws-1/ws-2; Keycloak — профиль `sso`, `make dev-up SSO=1`),
   манифесты стенда
   (`k8s/core/`, `k8s/front/`), воркстейшны как поды Kubernetes (`k8s/`).
 - **Не делает:** не содержит логики приложения (это `main/src/` и `front/`),
@@ -36,8 +37,8 @@
   веб-клиент (`front`, vite dev-server с HMR, образ `node:22`, bind-mount
   `../front`, host-порт `${AGA_FRONT_PORT:-8081}:80`; прод-сборка nginx из
   `dist/` — отдельно, `make build` + k8s/front),
-  Keycloak (SSO dev-стенда, тот же realm `aga`, host-порт
-  `${KEYCLOAK_PORT:-8082}:8080`, админ `admin` / `AGA_KC_ADMIN_PASSWORD`),
+  Keycloak (опциональный SSO dev-стенда — профиль `sso`, тот же realm `aga`,
+  host-порт `${KEYCLOAK_PORT:-8082}:8080`, админ `admin` / `AGA_KC_ADMIN_PASSWORD`),
   nginx-прокси `*.localhost` (`proxy`, `dev-proxy/nginx.conf`, host-порт
   `${AGA_PROXY_PORT:-80}`) + 2 воркстейшна (`ws-1`, `ws-2`, privileged, пустые
   git-репо в отдельных named volumes `ws-1-data`/`ws-2-data` — на хосте файлов
@@ -54,12 +55,13 @@
   unidirectional-SSE (`CENTRIFUGO_UNI_SSE=true`) — транспорт подписки
   агент-рантайма; ключи — `AGA_CENTRIFUGO_*` из `.env`, те же попадают в
   центрифуго-блок dev-roles.yaml). Прокси маршрутизирует как ingress
-  в k8s: `dev.localhost` → front, `api.localhost` → core, `auth.localhost` →
-  Keycloak, `pub-sub.localhost` → centrifugo.
+  `dev.localhost` → front, `api.localhost` → core, `auth.localhost` →
+  Keycloak (при `SSO=1`), `pub-sub.localhost` → centrifugo.
   Все host-порты опубликованы только на `127.0.0.1` — стенд не виден из LAN.
   Конфиг ядра — `infra/dev-roles.yaml` (0600, генерируется `make dev-roles`
-  через `stand-roles.sh` из `main/config/roles.yaml`: centrifuge- и sso-блоки —
-  стендовые, секреты из `.env`, Keycloak этого compose).
+  через `stand-roles.sh` из `main/config/roles.yaml`: centrifuge-блок —
+  стендовый, локальный вход включён; sso-блок — только при `SSO=1`, секреты
+  из `.env`, Keycloak этого compose).
   SSH-ключа aga нет: git проектов хранит ядро (`/var/lib/aga/git` на томе
   `aga-data`), станции ходят туда по HTTP — рантайм знает адрес ядра для
   станций (`AGA_STATION_CORE_URL=http://core:8080`, общая сеть compose).
@@ -107,17 +109,18 @@
   (`ollama`); подключение к ней создаёт в БД сид (`make dev-seed`) или
   вручную. В k8s-стенде подключение к внешней LLM создаётся в БД вручную
   или сидом.
-- Стенд включает SSO: `deploy.sh` заменяет sso-блок `main/config/roles.yaml` на
-  стендовый (Keycloak в кластере). Локальный `make run` — без SSO (аноним-супер);
-  dev-стенд — со SSO (Keycloak в compose, `make dev-roles` генерирует
-  `infra/dev-roles.yaml`). Ядро при включённом SSO ждёт JWKS с ретраями и не
-  стартует без него (анонимный доступ закрыт).
+- По умолчанию стенд использует локальный вход (своя страница входа, учётки в
+  БД aga; `stand-roles.sh` пишет `auth.local: true`). SSO/Keycloak опционален:
+  в dev — `make dev-up SSO=1` (профиль compose `sso`), в k8s — `AGA_K8S_SSO=1`
+  у `deploy.sh` (тогда применяется Deployment Keycloak и sso-блок
+  стендовый). Ядро при включённом SSO ждёт JWKS с ретраями и не стартует без
+  него (fail-closed).
 - Изоляция воркстейшна — см. раздел ниже; не считать станцию песочницей
   уровня ВМ.
 - Веб-клиент разнесён с API по сервисам: `dev.localhost` → фронт,
-  `api.localhost` → ядро, `auth.localhost` → Keycloak, `pub-sub.localhost` →
-  Centrifugo (см. `k8s/core/70-ingress.yaml`). В dev-compose те же маршруты —
-  `dev-proxy/nginx.conf`.
+  `api.localhost` → ядро, `pub-sub.localhost` → Centrifugo, `auth.localhost` →
+  Keycloak (при включённом SSO) (см. `k8s/core/70-ingress.yaml`). В
+  dev-compose те же маршруты — `dev-proxy/nginx.conf`.
 
 ## Изоляция воркстейшна (как есть)
 - Под/контейнер станции — `privileged` (ради DinD). Privileged-контейнер —

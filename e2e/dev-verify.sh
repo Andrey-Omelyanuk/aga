@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Быстрая проверка, что dev-стенд поднят: Keycloak, ядро с SSO, воркстейшны,
-# маленькая LLM, фронт и прокси *.localhost; порты стенда — только на loopback,
-# Keycloak принимает лишь redirect_uri ядра. Сценариев здесь нет — они в
-# e2e/run.sh. Подробно — e2e/README.md.
+# Быстрая проверка, что dev-стенд поднят: ядро с локальным входом (и SSO, если
+# AGA_STAND_SSO=1), воркстейшны, маленькая LLM, фронт и прокси *.localhost;
+# порты стенда — только на loopback. Сценариев здесь нет — они в e2e/run.sh.
+# Подробно — e2e/README.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+SSO="${AGA_STAND_SSO:-0}"
 # Порты опубликованы только на 127.0.0.1 (dev-compose.yml).
 CORE="${CORE:-http://127.0.0.1:${PORT:-8080}}"
 FRONT="http://127.0.0.1:${AGA_FRONT_PORT:-8081}"
@@ -32,15 +33,29 @@ wait_for() {
   return 1
 }
 
-echo "Waiting for Keycloak realm (auth.localhost)..."
-wait_for 120 sh -c "curl -s ${LOCAL[*]} $AUTH/realms/aga | grep -q '\"realm\"'" \
-  || fail "Keycloak realm aga"
-# Ядро поднимает HTTP только после JWKS Keycloak — ждём и его.
+if [ "$SSO" = "1" ]; then
+  echo "Waiting for Keycloak realm (auth.localhost)..."
+  wait_for 120 sh -c "curl -s ${LOCAL[*]} $AUTH/realms/aga | grep -q '\"realm\"'" \
+    || fail "Keycloak realm aga"
+fi
+# Ядро поднимает HTTP только после JWKS Keycloak (если SSO включён) — ждём и его.
 wait_for 120 sh -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' $CORE/users)\" = 401 ]" \
   || fail "core API"
 
-[ "$(code "$CORE/users")" = "401" ] && ok "core SSO: anonymous rejected" || fail "core SSO"
-[ "$(code "$CORE/auth/login")" = "307" ] && ok "core auth/login redirect" || fail "core auth/login"
+[ "$(code "$CORE/users")" = "401" ] && ok "core auth: anonymous rejected" || fail "core auth"
+CFG="$(curl -fsS "$CORE/auth/config")"
+echo "$CFG" | grep -q '"local_enabled":true' && ok "core auth/config: local login" || fail "core auth/config local"
+if [ "$SSO" = "1" ]; then
+  echo "$CFG" | grep -q '"sso_enabled":true' && ok "core auth/config: sso" || fail "core auth/config sso"
+  [ "$(code "$CORE/auth/login")" = "307" ] && ok "core auth/login redirect" || fail "core auth/login"
+else
+  echo "$CFG" | grep -q '"sso_enabled":false' && ok "core auth/config: sso disabled" || fail "core auth/config sso disabled"
+  [ "$(code "$CORE/auth/login")" = "404" ] && ok "core auth/login SSO disabled" || fail "core auth/login should be 404 without SSO"
+fi
+BAD_LOGIN=$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+  -d '{"username":"__no_such_user__","password":"wrong"}' "$CORE/auth/login")
+[ "$BAD_LOGIN" = "401" ] && ok "core local login rejects bad credentials" || fail "core local login ($BAD_LOGIN)"
+
 for ws in ws-1 ws-2; do
   docker exec "$ws" sh -c "test -d /work/project/.git" && ok "$ws" || fail "$ws"
 done
@@ -51,17 +66,19 @@ wait_for 900 sh -c "docker exec aga-ollama ollama list | grep -q 'granite4:tiny-
 ok "ollama small LLM"
 
 curl -fsS "$FRONT/" >/dev/null && ok "front" || fail "front"
-curl -s "${LOCAL[@]}" "$AUTH/realms/aga" | grep -q '"realm"' \
-  && ok "proxy auth.localhost (keycloak)" || fail "proxy auth.localhost"
 curl -fsS "${LOCAL[@]}" "$DEV/" >/dev/null && ok "proxy dev.localhost" || fail "proxy dev.localhost"
-[ "$(code "$API/users")" = "401" ] && ok "proxy api.localhost (SSO)" || fail "proxy api.localhost"
+[ "$(code "$API/users")" = "401" ] && ok "proxy api.localhost (auth)" || fail "proxy api.localhost"
 
-# Вход через api.localhost: Keycloak принимает redirect_uri ядра
-# (<api>/auth/callback из realm) и отвергает чужой.
-LOGIN=$(curl -s -o /dev/null -w '%{redirect_url}' "${LOCAL[@]}" "$API/auth/login")
-[ "$(code "$LOGIN")" = "200" ] && ok "keycloak accepts core redirect_uri" || fail "keycloak redirect_uri ($LOGIN)"
-FOREIGN=$(echo "$LOGIN" | sed 's|redirect_uri=[^&]*|redirect_uri=http%3A%2F%2Fevil.example%2Fauth%2Fcallback|')
-[ "$(code "$FOREIGN")" = "400" ] && ok "keycloak rejects foreign redirect_uri" || fail "keycloak accepted foreign redirect_uri"
+if [ "$SSO" = "1" ]; then
+  curl -s "${LOCAL[@]}" "$AUTH/realms/aga" | grep -q '"realm"' \
+    && ok "proxy auth.localhost (keycloak)" || fail "proxy auth.localhost"
+  # Вход через api.localhost: Keycloak принимает redirect_uri ядра
+  # (<api>/auth/callback из realm) и отвергает чужой.
+  LOGIN=$(curl -s -o /dev/null -w '%{redirect_url}' "${LOCAL[@]}" "$API/auth/login")
+  [ "$(code "$LOGIN")" = "200" ] && ok "keycloak accepts core redirect_uri" || fail "keycloak redirect_uri ($LOGIN)"
+  FOREIGN=$(echo "$LOGIN" | sed 's|redirect_uri=[^&]*|redirect_uri=http%3A%2F%2Fevil.example%2Fauth%2Fcallback|')
+  [ "$(code "$FOREIGN")" = "400" ] && ok "keycloak rejects foreign redirect_uri" || fail "keycloak accepted foreign redirect_uri"
+fi
 
 # Порты стенда не торчат наружу: всё опубликованное — на 127.0.0.1.
 EXPOSED=$(docker ps --filter label=com.docker.compose.project=aga-dev --format '{{.Names}} {{.Ports}}' \

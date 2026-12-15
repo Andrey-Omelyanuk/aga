@@ -4,9 +4,8 @@ import { execFileSync } from 'node:child_process';
 // проверяется, делается через UI.
 
 export const CORE = process.env.E2E_CORE ?? 'http://localhost:8080';
-export const KEYCLOAK = process.env.E2E_KEYCLOAK ?? 'http://localhost:8082';
 
-/** Учётки realm Keycloak стенда, совпадают с сидом (`aga seed`). Учётки
+/** Локальные учётки стенда, совпадают с сидом (`aga seed`). Учётки
  *  агентов (coder, reviewer) — без пароля, войти под ними нельзя. */
 export const USERS = {
   alice: { login: 'alice', password: 'alice-pass' }, // participant
@@ -22,18 +21,12 @@ export const authFile = (user: UserName) => `.auth/${user}.json`;
 
 async function token(user: UserName): Promise<string> {
   const { login, password } = USERS[user];
-  const res = await fetch(`${KEYCLOAK}/realms/aga/protocol/openid-connect/token`, {
+  const res = await fetch(`${CORE}/auth/login`, {
     method: 'POST',
-    body: new URLSearchParams({
-      grant_type: 'password',
-      client_id: 'aga',
-      // Секрет клиента генерирует make init (.env); run.sh берёт его из aga-keycloak.
-      client_secret: process.env.E2E_KC_CLIENT_SECRET ?? '',
-      username: login,
-      password,
-    }),
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: login, password }),
   });
-  if (!res.ok) throw new Error(`Keycloak token for ${user}: ${res.status}`);
+  if (!res.ok) throw new Error(`login for ${user}: ${res.status}`);
   return (await res.json()).access_token;
 }
 

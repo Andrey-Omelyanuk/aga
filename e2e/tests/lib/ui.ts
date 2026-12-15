@@ -7,16 +7,13 @@ export async function as(browser: Browser, user: UserName): Promise<Page> {
   return context.newPage();
 }
 
-/** Вход через форму Keycloak, как человек: кнопка SSO → форма → назад в SPA. */
-export async function loginViaKeycloak(page: Page, user: UserName) {
+/** Вход через свою страницу входа (локальная учётка: логин/пароль). */
+export async function loginViaLocal(page: Page, user: UserName) {
   const { login, password } = USERS[user];
   await page.goto('/');
-  await page.getByRole('button', { name: 'Войти через SSO' }).click();
-  await expect(page).toHaveURL(/auth\.localhost/);
-  await page.locator('#username').fill(login);
-  await page.locator('#password').fill(password);
-  await page.locator('#kc-login').click();
-  await expect(page).toHaveURL(/dev\.localhost/);
+  await page.getByLabel('Логин').fill(login);
+  await page.getByLabel('Пароль').fill(password);
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
   await expect(profileLink(page)).toContainText(login);
 }
 

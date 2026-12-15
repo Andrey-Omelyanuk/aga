@@ -12,12 +12,11 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     chat.clear_all().await?;
 
     // --- Юзеры: anonymous создаёт ChatStore, участники — фикстура.
-    // alice/bob — люди, те же учётки, что в Keycloak (см.
-    // infra/k8s/core/keycloak-realm.json): фиксированные sso_subject = id из
-    // realm, пароли alice-pass / bob-pass; вход через SSO находит этих юзеров,
-    // поэтому сессии/чаты сида принадлежат реальным учёткам. coder/reviewer —
-    // боты: их заводит админ прямо в aga, в Keycloak их нет и входа у них нет;
-    // агента на боте настраивает админ.
+    // alice/bob — люди с локальными учётками: пароли alice-pass / bob-pass
+    // (хеш в password_hash), плюс фиксированные sso_subject (id из realm
+    // infra/k8s/core/keycloak-realm.json) — если включён опциональный SSO, вход
+    // через Keycloak находит этих же юзеров. coder/reviewer — боты: их заводит
+    // админ прямо в aga, входа у них нет; агента на боте настраивает админ.
     let anonymous = chat
         .insert_user("anonymous", "anonymous", true, None, None)
         .await?;
@@ -38,6 +37,10 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             Some("2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b"),
             Some("participant"),
         )
+        .await?;
+    chat.set_user_password(alice, &crate::auth::hash_password("alice-pass"))
+        .await?;
+    chat.set_user_password(bob, &crate::auth::hash_password("bob-pass"))
         .await?;
     let coder = chat.create_bot("coder").await?;
     let reviewer = chat.create_bot("reviewer").await?;
@@ -360,7 +363,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     tracing::info!(
         "Тестовый набор восстановлен: users={}, teams={} (core)/{} (ui), \
-         projects={}/{}/{} ws, chats={}; вход в Keycloak: alice/alice-pass, bob/bob-pass",
+         projects={}/{}/{} ws, chats={}; вход в aga: alice/alice-pass, bob/bob-pass",
         5,
         core,
         ui,

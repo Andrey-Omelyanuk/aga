@@ -76,7 +76,21 @@ impl ChatStore {
                 sso_subject TEXT,
                 role TEXT,
                 active INTEGER NOT NULL DEFAULT 1,
+                password_hash TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // Служебные настройки аутентификации (секрет подписи локальных
+        // токенов); создаётся при первом обращении.
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS auth_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             )
             "#,
         )
@@ -343,6 +357,10 @@ impl ChatStore {
         // Деактивированный пользователь входит и читает, но никуда не пишет.
         store
             .ensure_column("chat_users", "active", "active INTEGER NOT NULL DEFAULT 1")
+            .await?;
+        // Локальный вход: хеш пароля (учётки людей, не ботов).
+        store
+            .ensure_column("chat_users", "password_hash", "password_hash TEXT")
             .await?;
         // Имена пользователей уникальны: по имени `@имя` находит адресата, а
         // человек из Keycloak с логином бота входит под этим ботом.

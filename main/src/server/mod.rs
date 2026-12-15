@@ -62,10 +62,10 @@ use capabilities::{
     get_skill, list_shortcuts, list_skills, update_shortcut, update_skill,
 };
 use chat::{
-    add_participant, close_chat, connection_jwt, create_bot, create_chat, get_chat, get_user,
-    list_chat_messages, list_chats, list_users, me, message_artifacts, open_session,
-    post_message_to_parent, remove_participant, send_message, set_user_active, share_message,
-    start_message_thread,
+    add_participant, close_chat, connection_jwt, create_bot, create_chat, create_local_user,
+    get_chat, get_user, list_chat_messages, list_chats, list_users, me, message_artifacts,
+    open_session, post_message_to_parent, remove_participant, send_message, set_user_active,
+    set_user_password, share_message, start_message_thread,
 };
 use error::AppError;
 use llm::{
@@ -80,7 +80,7 @@ use projects::{
     create_project, create_project_git, get_project, list_projects, pull_project_external,
     push_project_external, set_project_external, set_project_frozen, set_project_team,
 };
-use sso::{auth_callback, auth_login, auth_logout, auth_refresh};
+use sso::{auth_callback, auth_config, auth_local_login, auth_login, auth_logout, auth_refresh};
 use teams::{add_team_member, create_team, get_team, list_teams, remove_team_member, team_history};
 use workstations::{
     create_workstation, delete_workstation, get_trace, list_workstations, mark_workstation_down,
@@ -98,6 +98,9 @@ pub struct AppState {
     /// Верификатор JWT против JWKS; обновляется фоновой задачей (Keycloak
     /// пересоздаёт ключ подписи при переимпорте realm). None — SSO выключен.
     pub sso_verifier: Arc<RwLock<Option<auth::JwtVerifier>>>,
+    /// Локальный вход (логин/пароль из БД): подпись и проверка HMAC-токенов.
+    /// None — локальный вход выключен (`auth.local: false`).
+    pub local_auth: Option<auth::LocalAuth>,
     /// Origin веб-клиента (front/): CORS-источник и адрес возврата токена после SSO.
     pub front_url: String,
     /// Git-репозитории проектов в ядре.
@@ -110,7 +113,13 @@ pub struct AppState {
 /// участник из токена. Недействительный токен — 401.
 async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<i64, StatusCode> {
     let verifier = state.sso_verifier.read().await;
-    auth::resolve_user(headers, &state.chat_store, verifier.as_ref()).await
+    auth::resolve_user(
+        headers,
+        &state.chat_store,
+        verifier.as_ref(),
+        state.local_auth.as_ref(),
+    )
+    .await
 }
 
 /// Текущий пользователь с именем для истории изменений каталога: имя
@@ -208,8 +217,9 @@ pub fn create_router(state: AppState) -> Router {
             "/station/attach",
             post(files::station_attach).layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
-        // === SSO (Keycloak): вход веб-клиента ===
-        .route("/auth/login", get(auth_login))
+        // === Вход веб-клиента: локальный (логин/пароль) и опциональный SSO ===
+        .route("/auth/config", get(auth_config))
+        .route("/auth/login", get(auth_login).post(auth_local_login))
         .route("/auth/callback", get(auth_callback))
         .route("/auth/refresh", post(auth_refresh))
         .route("/auth/logout", get(auth_logout));
@@ -318,9 +328,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/shortcuts/:id/history", get(capability_history))
         // === Модель чата ===
         .route("/users", get(list_users).post(create_bot))
+        .route("/users/local", post(create_local_user))
         .route("/users/me", get(me))
         .route("/users/:id", get(get_user))
         .route("/users/:id/active", post(set_user_active))
+        .route("/users/:id/password", post(set_user_password))
         .route("/connection-jwt/", get(connection_jwt))
         .route("/chats", get(list_chats).post(create_chat))
         .route("/chats/:id", get(get_chat))
@@ -373,7 +385,11 @@ async fn require_token(
 ) -> Result<Response, StatusCode> {
     {
         let verifier = state.sso_verifier.read().await;
-        auth::check_token(request.headers(), verifier.as_ref())?;
+        auth::check_token(
+            request.headers(),
+            verifier.as_ref(),
+            state.local_auth.as_ref(),
+        )?;
     }
     Ok(next.run(request).await)
 }

@@ -35,7 +35,7 @@ const CONTENT: Record<
       },
       {
         name: 'Users',
-        text: 'пользователи: люди приходят из SSO (Keycloak), в том числе ни разу не входившие; ботов заводит админ прямо в aga; админ активирует и деактивирует любого',
+        text: 'пользователи: локальные учётки (логин/пароль в aga), люди из опционального SSO (Keycloak) и боты; админ заводит людей и ботов, активирует и деактивирует любого',
       },
       {
         name: 'Skills',
@@ -77,7 +77,7 @@ const CONTENT: Record<
       },
       {
         name: 'Users',
-        text: 'users: people come from SSO (Keycloak), including those who never logged in; bots are created by the admin right in aga; the admin activates and deactivates anyone',
+        text: 'users: local accounts (login/password in aga), people from optional SSO (Keycloak) and bots; the admin creates people and bots, activates and deactivates anyone',
       },
       {
         name: 'Skills',

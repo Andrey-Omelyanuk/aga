@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Интеграционная проверка стенда в Kubernetes: ядро, Keycloak и воркстейшны
+# Интеграционная проверка стенда в Kubernetes: ядро и воркстейшны
 # поднимаются в кластере (minikube), ядро на хосте не запускается вовсе.
+# SSO (Keycloak) опционален; по умолчанию — локальный вход (учётки в БД).
 #
 # Требует:
 #   - kubectl на кластер (minikube и подобные);
@@ -13,11 +14,10 @@
 #   2. проект с git в ядре; ядро в кластере создаёт воркстейшн — под ws-<id> готов
 #   3. команды агента воркстейшна выполняются внутри его пода (из пода ядра)
 #   4. данные ядра переживают перезапуск пода (PVC)
-#   5. на стенде поднят Keycloak; у воркстейшна нет доступа к кластеру;
-#      агент-рантайм может только exec (свой SA); сеть станции — NetworkPolicy:
-#      ядро (git проектов) доступно, Keycloak — нет
-#   6. недействительный токен отклоняется, действительный работает под участником
-#   7. веб-клиент (front) и страница входа Keycloak отвечают извне
+#   5. у воркстейшна нет доступа к кластеру; агент-рантайм может только exec
+#      (свой SA); сеть станции — NetworkPolicy: ядро (git проектов) доступно
+#   6. недействительный токен отклоняется, локальный вход работает под участником
+#   7. веб-клиент (front) и API отвечают извне
 #   8. ядро работает в кластере, а не на хосте
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,13 +25,9 @@ cd "$(dirname "$0")/.."
 NS="${AGA_K8S_NAMESPACE:-aga}"
 KUBECTL="${AGA_K8S_KUBECTL:-kubectl}"
 CORE_PORT="${CORE_PORT:-18080}"
-KC_PORT="${KC_PORT:-18081}"
 FRONT_PORT="${FRONT_PORT:-18082}"
 SERVER="http://localhost:${CORE_PORT}"
-KC_SERVER="http://localhost:${KC_PORT}"
 FRONT_SERVER="http://localhost:${FRONT_PORT}"
-# Публичный адрес ядра — из него redirect_uri SSO (как в core/deploy.sh).
-API_URL="${AGA_K8S_API_URL:-http://api.localhost}"
 EXT_IP="localhost"
 # Тег образов — git sha (infra/image-tag.sh), deploy.sh подставляет его в манифесты.
 TAG="${AGA_IMAGE_TAG:-$(bash infra/image-tag.sh)}"
@@ -59,7 +55,7 @@ if command -v minikube >/dev/null 2>&1; then
   EXT_IP=$(minikube ip)
 fi
 
-echo "==> bring up the stand (core + front + Keycloak in cluster)"
+echo "==> bring up the stand (core + front in cluster)"
 bash infra/k8s/core/deploy.sh
 bash infra/k8s/front/deploy.sh
 
@@ -71,15 +67,17 @@ $KUBECTL get pod -n "$NS" -l app=aga-core -o jsonpath='{.items[0].metadata.name}
 $KUBECTL rollout status deploy/aga-front -n "$NS" --timeout=300s
 $KUBECTL get pod -n "$NS" -l app=aga-front -o jsonpath='{.items[0].metadata.name}' >/dev/null
 
-# Повторный прогон: рестарт гарантирует свежий JWKS (ключи Keycloak могли
-# смениться) и последний загруженный образ.
+# Повторный прогон: рестарт гарантирует последний загруженный образ.
 $KUBECTL rollout restart deploy/aga-core -n "$NS" >/dev/null
 $KUBECTL rollout status deploy/aga-core -n "$NS" --timeout=300s
 
-echo "==> port-forward core + keycloak + front"
+# Локальные учётки alice/bob — сид (как на dev-стенде).
+$KUBECTL exec -n "$NS" deploy/aga-core -- /app/aga seed --yes >/dev/null
+$KUBECTL rollout restart deploy/aga-core -n "$NS" >/dev/null
+$KUBECTL rollout status deploy/aga-core -n "$NS" --timeout=300s
+
+echo "==> port-forward core + front"
 $KUBECTL port-forward -n "$NS" svc/aga "$CORE_PORT":8080 >/dev/null 2>&1 &
-PF_PIDS="$PF_PIDS $!"
-$KUBECTL port-forward -n "$NS" svc/keycloak "$KC_PORT":8080 >/dev/null 2>&1 &
 PF_PIDS="$PF_PIDS $!"
 $KUBECTL port-forward -n "$NS" svc/aga-front "$FRONT_PORT":80 >/dev/null 2>&1 &
 PF_PIDS="$PF_PIDS $!"
@@ -94,37 +92,20 @@ done
 code=$(curl -s -o /dev/null -w '%{http_code}' "$SERVER/users")
 [ "$code" = "401" ] || [ "$code" = "200" ]
 
-echo "==> keycloak realm is up (5)"
-for _ in $(seq 1 90); do
-  if curl -sf "$KC_SERVER/realms/aga" >/dev/null 2>&1; then break; fi
-  sleep 1
-done
-curl -sf "$KC_SERVER/realms/aga" | jq -e '.realm == "aga"' >/dev/null
-
 echo "==> web client (front) answers, login page reachable from outside (7)"
 for _ in $(seq 1 60); do
   if curl -sf "$FRONT_SERVER/" 2>/dev/null | grep -q '<main'; then break; fi
   sleep 2
 done
 curl -sf "$FRONT_SERVER/" | grep -q '<main'
-KC_EXT="$EXT_IP:30081"
-# authorize <redirect_uri> — код ответа страницы входа Keycloak.
-authorize() {
-  curl -s -o /dev/null -w '%{http_code}' -G \
-    "http://${KC_EXT}/realms/aga/protocol/openid-connect/auth" \
-    -d client_id=aga -d response_type=code -d scope=openid --data-urlencode "redirect_uri=$1"
-}
-for _ in $(seq 1 60); do
-  [ "$(authorize "$API_URL/auth/callback")" = "200" ] && break
-  sleep 2
-done
-[ "$(authorize "$API_URL/auth/callback")" = "200" ]
-# redirectUris realm — только callback ядра: чужой адрес Keycloak отвергает.
-[ "$(authorize "http://evil.example/auth/callback")" = "400" ]
-# /auth/login ядра редиректит в Keycloak (вход через него).
-[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Origin: $SERVER" "$SERVER/auth/login")" = "307" ]
+# Режим входа: локальный по умолчанию, SSO выключен (если не AGA_K8S_SSO=1).
+curl -sf "$SERVER/auth/config" | jq -e '.local_enabled == true' >/dev/null
+if [ "${AGA_K8S_SSO:-0}" != "1" ]; then
+  curl -sf "$SERVER/auth/config" | jq -e '.sso_enabled == false' >/dev/null
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "$SERVER/auth/login")" = "404" ]
+fi
 
-echo "==> api without token is rejected, sso enabled (6)"
+echo "==> api without token is rejected (6)"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$SERVER/users")" = "401" ]
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer invalid.token.x" "$SERVER/users")" = "401" ]
 
@@ -132,15 +113,10 @@ echo "==> CORS allows the front origin"
 curl -s -D- -o /dev/null -H "Origin: http://dev.localhost" "$SERVER/users" \
   | grep -qi '^access-control-allow-origin: http://dev.localhost'
 
-# Секрет клиента aga — из Secret стенда (deploy.sh кладёт его из .env).
-KC_CLIENT_SECRET=$($KUBECTL get secret aga-stand -n "$NS" -o jsonpath='{.data.kc-client-secret}' | base64 -d)
 get_token() {
   local user="$1" pass="$2"
-  # Секрет — через stdin, не аргументом командной строки.
-  printf '%s' "$KC_CLIENT_SECRET" | curl -sf -X POST "$KC_SERVER/realms/aga/protocol/openid-connect/token" \
-    -d grant_type=password \
-    -d client_id=aga --data-urlencode "client_secret@-" \
-    -d "username=$user" -d "password=$pass" | jq -r '.access_token'
+  curl -sf -X POST "$SERVER/auth/login" -H 'content-type: application/json' \
+    -d "{\"username\":\"$user\",\"password\":\"$pass\"}" | jq -r '.access_token'
 }
 
 echo "==> participant token works (6)"
@@ -223,14 +199,17 @@ fi
 
 echo "==> workstation network: NetworkPolicy (5)"
 $KUBECTL get networkpolicy aga-workstation -n "$NS" >/dev/null
-# Ядро (git проектов) станции доступно всегда. Закрыт ли Keycloak — зависит
-# от CNI (minikube без --cni=calico политику не применяет).
+# Ядро (git проектов) станции доступно всегда.
 $KUBECTL exec -n "$NS" "$POD" -- sh -c 'nc -z -w 3 aga 8080'
 echo "workstation -> core git reachable"
-if $KUBECTL exec -n "$NS" "$POD" -- sh -c 'nc -z -w 3 keycloak 8080' 2>/dev/null; then
-  echo "WARN: workstation reaches Keycloak — CNI does not enforce NetworkPolicy (see infra/k8s/AGENTS.md)" >&2
-else
-  echo "workstation -> keycloak blocked"
+# Закрыт ли Keycloak (если SSO поднят) — зависит от CNI (minikube без
+# --cni=calico политику не применяет).
+if $KUBECTL get deploy keycloak -n "$NS" >/dev/null 2>&1; then
+  if $KUBECTL exec -n "$NS" "$POD" -- sh -c 'nc -z -w 3 keycloak 8080' 2>/dev/null; then
+    echo "WARN: workstation reaches Keycloak — CNI does not enforce NetworkPolicy (see infra/k8s/AGENTS.md)" >&2
+  else
+    echo "workstation -> keycloak blocked"
+  fi
 fi
 
 echo "==> second workstation gets its own pod"

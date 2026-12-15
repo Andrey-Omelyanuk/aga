@@ -2,7 +2,7 @@
 
 ## Overview
 Реализация ядра фреймворка: HTTP REST API (модель чата, трассировка, проекты,
-команды, агенты пользователей, SSO) и — вторым процессом того же бинаря (`aga agent`) —
+команды, агенты пользователей, локальный вход и опциональный SSO) и — вторым процессом того же бинаря (`aga agent`) —
 агент-рантайм: подписчик Centrifugo, цикл LLM → parse → exec → trace. Один
 бинарь, режимы: `aga` (сервер), `aga agent` (рантайм), `aga seed`. Воркстейшны —
 поды Kubernetes (стенд) или контейнеры Docker (dev). Чистый бэкенд — UI в этом
@@ -13,7 +13,7 @@
   управляет проектами, командами и агентами в SQLite, поднимает
   воркстейшны-поды через kubectl (стенд) или контейнеры через docker CLI (dev,
   `AGA_WS_BACKEND=docker`), пишет сообщения чата и публикует события в Centrifugo,
-  включает/выключает SSO. Агент-рантайм (`aga agent`): слушает общий канал
+  включает/выключает локальный вход и SSO. Агент-рантайм (`aga agent`): слушает общий канал
   Centrifugo; когда спрашивают пользователя, которого обслуживает агент
   (`@имя`, нить, начатая этим пользователем, ответ на вопрос агента), запускает
   цикл агента (контекст из чата, LLM, инструменты, команды на станциях,
@@ -84,13 +84,13 @@ src/
 ├── runtime.rs    # Агент-рантайм (`aga agent`): подписка на общий канал (SSE Centrifugo), триггеры (@упоминание, нить пользователя, ответ на вопрос), асинхронный диспетчер (FIFO «пользователь+агент», семафор, дедуп), цикл Agent, ответы от имени обслуживаемого пользователя, станции агента (RuntimeStations), инструмент start_thread, публикация шагов работы в чат
 ├── centrifuge.rs # CentrifugeClient: connection-JWT (веб) + subscriber_jwt (рантайм) + publish в каналы chat:/user:/common + SSE-поток
 ├── seed.rs       # Тестовый набор (aga seed): очистка БД + детерминированная фикстура
-├── auth.rs       # JwtVerifier (JWKS, RS256) + resolve_user: участник/админ из Keycloak или аноним-супер
+├── auth.rs       # локальный вход (PBKDF2-пароли, HMAC-JWT) + JwtVerifier (JWKS, RS256) + resolve_user: учётка из БД/SSO или аноним-супер
 ├── shell.rs      # quote — единственный способ подставить значение в команду `sh -c` (пути, ветки, git-URL)
 └── server/       # HTTP API (Axum); события в Centrifugo
     ├── mod.rs    #   AppState, таблица маршрутов (гейт токена на всех роутах, кроме /auth/* и /healthz), общие помощники (current_user, require_admin, can_write…)
     ├── error.rs  #   AppError — ошибка хендлеров (код как есть; внутренний сбой — 500 без деталей, причина в лог)
     ├── projects.rs, teams.rs, agents.rs, llm.rs, mcp.rs, capabilities.rs # хендлеры по доменам
-    ├── sso.rs    #   /auth/login, /auth/callback (state + PKCE), /auth/refresh, /auth/logout
+    ├── sso.rs    #   /auth/config, /auth/login (локальный POST и SSO GET), /auth/callback (state + PKCE), /auth/refresh, /auth/logout
     ├── chat.rs   #   users (боты, активность), /users/me, chats (деталь с нитями и артефактами), сессии (/sessions), messages, нити, share, /connection-jwt/
     ├── workstations.rs # станции (список, подъём, освобождение админом, down), tree/file/changes, trace
     ├── git.rs    #   git проектов по smart HTTP для станций (`git http-backend`, доступ команды агента)
@@ -101,7 +101,7 @@ src/
 
 ## Patterns
 - **Изоляция модулей:** `agent` зависит от `config`, `llm`, `trace`; `chat`/`workstation`/`runtime`/`auth` зависят друг от друга и от `trace`; `server` зависит от всех кроме `runtime`; `main` инициализирует и связывает. `server` (HTTP) и `runtime` (`aga agent`) — два процесса, не знают друг о друге: связаны только через БД и события Centrifugo.
-- **Состояние:** `AppState { config, trace_store, chat_store, cluster, centrifuge, sso_verifier, front_url }` передаётся через Axum State; агентов сервер не запускает.
+- **Состояние:** `AppState { config, trace_store, chat_store, cluster, centrifuge, sso_verifier, local_auth, front_url }` передаётся через Axum State; агентов сервер не запускает.
 - **Ошибки:** `thiserror` для типизированных ошибок; `Box<dyn Error + Send + Sync>` в agent-цикле (потенциально разные типы ошибок).
 - **LLM-клиент:** один `LlmClient` на все роли; url, ключ, модель, `max_tokens`
   и температура — из подключения агента или дефолтной LLM (не заданы — 2048 и
@@ -350,16 +350,18 @@ src/
 - **Сессия (Session) — чат проекта (`sessions`):** связывает корневой чат (`chat_id`, 1:1), проект (`project_id`) и владельца (`owner_id`); здесь же `result_id`, `closed_at`. Станции у сессии нет: `POST /sessions` с `project_id` (член команды проекта или суперпользователь, иначе 403) создаёт чат и ничего не занимает и не разворачивает — станцию под работу берёт агент. Старые БД мигрируются: `sessions` пересоздаётся без `workstation_id`/`continues_session_id`, `workstations.current_session_id` удаляется (`detach_sessions_from_workstations`). Закрытие (`close_session`, только владелец или суперпользователь локального режима) закрывает чат. Проект чата — `project_id_for_chat` (корень → `sessions.project_id`).
 - **Видимость открытая, запись — по правам (`access.rs`):** «все участники видят все проекты и сессии» — `list_chats_for_user` не фильтрует по участнику, `can_read` всегда true. Писать (сообщение, нить, отправка в родителя, шаринг, `#invite`): деактивированный пользователь — никуда (и суперпользователь тоже); суперпользователь — всюду; закрытый чат — никто; чат проекта (сессия и её нити) — член команды проекта, участники чата там не важны; проект без команды (старая БД) — только суперпользователь; общий чат — участник. Деактивированный не заводит и чатов, сессий, не закрывает их (`require_active`, 403). Тем же `access::can_write` рантайм решает, отвечать ли агенту за пользователя.
 - **Аутентификация — гейт роутера, роли — в хендлерах:** все роуты, кроме
-  `/auth/*` и `/healthz`, закрыты middleware `require_token` (при SSO без
-  действительного токена — 401 ещё до хендлера; неизвестный путь — 404);
-  хендлеры сами берут пользователя (`current_user`). Настройки платформы —
-  только админ (`require_admin`: realm-роль `admin` / аноним-супер без SSO,
-  иначе 403): создание/правка/удаление `/llms` и `/mcp-servers`,
+  `/auth/*` и `/healthz`, закрыты middleware `require_token` (при включённом
+  входе без действительного токена — 401 ещё до хендлера; неизвестный путь —
+  404); хендлеры сами берут пользователя (`current_user`). Настройки платформы —
+  только админ (`require_admin`: суперпользователь из БД / realm-роль `admin`
+  при SSO / аноним-супер, если вход выключен, иначе 403):
+  создание/правка/удаление `/llms` и `/mcp-servers`,
   `POST /settings/llm-default`, заморозка проекта. Участник читает эти
   списки, но ключи `api_key` LLM и MCP наружу не отдаются — только признак
   `has_api_key` (`LlmConnectionView`/`McpServerView`); в PATCH поле `api_key`
   без значения (`null`/нет поля) оставляет ключ, `""` — удаляет.
-- **SSO:** `JwtVerifier` проверяет подпись RS256 по JWKS; роли из realm-ролей Keycloak (`participant`/`admin`). Включённый SSO без `jwks_url` — ошибка запуска (`Config::sso_jwks_url`, fail-closed), а не анонимный доступ. Вход веб-клиента — `/auth/login` (редирект в Keycloak: authorization code + PKCE S256; случайный `state` и верификатор — в HttpOnly-cookie `aga_oauth` на путь колбэка, 10 мин), `/auth/callback` (нет cookie или `state` не совпал — 400, защита от login-CSRF; обмен code→token с `code_verifier`, `redirect_uri` — только из `Host`/`X-Forwarded-Proto`, допустимые адреса держит realm; веб-клиенту токены возвращаются фрагментом URL `#token=...&refresh=...`; silent-iframe режима нет; за https кукам добавляется `Secure`), молчаливое обновление токена — `/auth/refresh` (ядро меняет refresh-токен на свежую пару у Keycloak, без браузерных кук — см. `me.refresh()` на фронте), выход — `/auth/logout` (сброс cookie `aga_token`, при заданном `end_session_url` — редирект на end-session Keycloak). Имя учётки — `preferred_username` из JWT (логин), не UUID `sub`. Текущий пользователь — `GET /users/me`. API принимает токен из `Authorization: Bearer` или cookie `aga_token` (см. `auth.rs`). Без SSO — аноним-суперпользователь.
+- **Вход веб-клиента — локальный (по умолчанию) и опциональный SSO:** `auth.local: true` включает локальные учётки — логин/пароль в `chat_users.password_hash` (PBKDF2-HMAC-SHA256), access/refresh-токены — HMAC-JWT (HS256, секрет в `auth_settings` БД). `POST /auth/login` проверяет пару и возвращает токены + cookie `aga_token`; `POST /auth/refresh` обновляет локальную пару; `GET /auth/config` отдаёт `{local_enabled, sso_enabled}` для страницы входа. Админ заводит людей (`POST /users/local`, `POST /users/:id/password`) и ботов (`POST /users`).
+- **SSO (Keycloak, опционален):** `JwtVerifier` проверяет подпись RS256 по JWKS; роли из realm-ролей Keycloak (`participant`/`admin`). Включённый SSO без `jwks_url` — ошибка запуска (`Config::sso_jwks_url`, fail-closed), а не анонимный доступ. Вход через SSO — `GET /auth/login` (редирект в Keycloak: authorization code + PKCE S256; случайный `state` и верификатор — в HttpOnly-cookie `aga_oauth` на путь колбэка, 10 мин), `/auth/callback` (нет cookie или `state` не совпал — 400, защита от login-CSRF; обмен code→token с `code_verifier`, `redirect_uri` — только из `Host`/`X-Forwarded-Proto`, допустимые адреса держит realm; веб-клиенту токены возвращаются фрагментом URL `#token=...&refresh=...`; silent-iframe режима нет; за https кукам добавляется `Secure`), молчаливое обновление токена — `/auth/refresh` (локальный refresh или обмен у Keycloak), выход — `/auth/logout` (сброс cookie `aga_token`, при заданном `end_session_url` — редирект на end-session Keycloak). Имя учётки — `preferred_username` из JWT (логин), не UUID `sub`. Текущий пользователь — `GET /users/me`. API принимает токен из `Authorization: Bearer` или cookie `aga_token` (см. `auth.rs`). Если выключены и локальный вход, и SSO — аноним-суперпользователь (только локальная разработка).
 - **События чата — каналы и подписчики:** каждое сообщение публикуется веером в `common`, `chat:<chat_id>` и `user:<author_id>` (payload: `type=message`, chat_id, message_id, author_id); жизненные события (`chat_created`, `session_opened`, `session_closed`) — в `common`. Вебу `GET /connection-jwt/` подписывает connection-JWT с `sub` = `chat_users.id` (не SSO-`sub`) и правом на `common` в claims (`channels`) — отдельного channel-токена нет, гейт — сам факт входа. Публикация best-effort: сбой центрифуго не ломает отправку, только логируется. Конфиг — блок `centrifuge:` в roles.yaml (api_url, api_key, secret, channel); не задан — клиент-заглушка (`disabled()`), `/connection-jwt/` отдаёт 404, чат без автообновления.
 - **Команды агента — `sh -c` как есть, без запрета спецсимволов:** пайпы,
   перенаправления, цепочки и heredoc разрешены (образ воркстейшна — alpine, bash
@@ -440,12 +442,14 @@ src/
   подключение к LLM (любое из списка, ключи не видны), лимит шагов; от
   проекта и чата не зависят (`runtime::resolve_agent`).
 - **Боты, уникальные имена, деактивация (`chat/users.rs`, `server/chat.rs`):**
-  бот — пользователь `kind='bot'` без своей учётки в Keycloak; заводит его
-  только глобальный админ (`POST /users`, имя непустое, без пробелов — 400;
-  занятое — 409). Имена пользователей уникальны (`idx_chat_users_name`;
-  старые БД: тёзкам дописывается `#id`); перед заведением бота ядро
-  подтягивает пользователей realm — логин ещё не входившего человека тоже
-  занимает имя. Человек из Keycloak с логином бота входит под этим ботом:
+  бот — пользователь `kind='bot'` без учётки для входа; заводит его только
+  глобальный админ (`POST /users`, имя непустое, без пробелов — 400;
+  занятое — 409). Человек с локальным паролем (`kind='human'`, `password_hash`)
+  заводится админом (`POST /users/local`, `POST /users/:id/password`). Имена
+  пользователей уникальны (`idx_chat_users_name`; старые БД: тёзкам
+  дописывается `#id`); перед заведением ядро подтягивает пользователей
+  realm (если включён SSO) — логин ещё не входившего человека тоже занимает
+  имя. Человек из Keycloak с логином бота входит под этим ботом:
   `auth::resolve_user` (и `sso_users::sync`) привязывает его `sso_subject` к
   боту; `/users/me` отдаёт `kind='bot'` — веб-клиент предупреждает. Имя занято
   не ботом — вход 409 (имена уникальны). `chat_users.active`: активирует и
@@ -572,9 +576,9 @@ src/
   `make dev-seed` (контейнер aga-core) / `make k8s-seed` (кластер); локально —
   `cargo run -- seed --yes` в `main/`. `roles.yaml` для сида не нужен — подкоманда
   отрабатывает до загрузки конфига. Пользователи `alice`/`bob` (пароли
-  `alice-pass`/`bob-pass`) — учётки Keycloak с фиксированными `sso_subject`
-  из `infra/k8s/core/keycloak-realm.json` — вход через SSO после сида находит
-  именно их; `coder`/`reviewer` — боты aga (в Keycloak их нет).
+  `alice-pass`/`bob-pass`) — локальные учётки с фиксированными `sso_subject`
+  из `infra/k8s/core/keycloak-realm.json` — при включённом SSO вход через
+  Keycloak находит именно их; `coder`/`reviewer` — боты aga.
 - **Error handling в API:** хендлеры возвращают `Result<_, AppError>`
   (`server/error.rs`) и пробрасывают ошибки через `?`. Код ответа
   (`StatusCode`) уходит как есть с пустым телом. Сбой хранилища или exec

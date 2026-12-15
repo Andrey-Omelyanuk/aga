@@ -21,12 +21,15 @@ export interface UserListProps {
   onChanged: () => void;
 }
 
-/** Пользователи aga: люди из SSO и боты (значок у имени). Админ заводит
- *  бота — пользователя без входа — и активирует/деактивирует любого:
- *  деактивированный входит и читает, но никуда не пишет, и его агент молчит. */
+/** Пользователи aga: локальные учётки людей, люди из опционального SSO и боты
+ *  (значок у имени). Админ заводит человека с паролем и бота — пользователя
+ *  без входа — и активирует/деактивирует любого: деактивированный входит и
+ *  читает, но никуда не пишет, и его агент молчит. */
 export const UserList = observer(({ users, isAdmin, onChanged }: UserListProps) => {
   const { t } = useTranslation();
   const [botName, setBotName] = useState('');
+  const [userName, setUserName] = useState('');
+  const [userPassword, setUserPassword] = useState('');
 
   const createBot = async () => {
     const name = botName.trim();
@@ -38,6 +41,20 @@ export const UserList = observer(({ users, isAdmin, onChanged }: UserListProps) 
       onChanged();
     } catch {
       toaster.show({ message: t('users.botCreateError'), intent: 'danger' });
+    }
+  };
+
+  const createUser = async () => {
+    const name = userName.trim();
+    if (!name || !userPassword) return;
+    try {
+      await userApi.createUser(name, userPassword);
+      toaster.show({ message: t('users.userCreated'), intent: 'success' });
+      setUserName('');
+      setUserPassword('');
+      onChanged();
+    } catch {
+      toaster.show({ message: t('users.userCreateError'), intent: 'danger' });
     }
   };
 
@@ -53,19 +70,45 @@ export const UserList = observer(({ users, isAdmin, onChanged }: UserListProps) 
   return (
     <div>
       {isAdmin && (
-        <div className="mb-4 flex items-center gap-2">
-          <Input
-            placeholder={t('users.newBotName')}
-            aria-label={t('users.newBotName')}
-            value={botName}
-            onChange={(e) => setBotName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void createBot();
-            }}
-          />
-          <Button onClick={createBot} disabled={!botName.trim()}>
-            {t('users.createBot')}
-          </Button>
+        <div className="mb-4 flex flex-col gap-2">
+          <div className="flex items-center gap-2">
+            <Input
+              placeholder={t('users.newUserName')}
+              aria-label={t('users.newUserName')}
+              value={userName}
+              onChange={(e) => setUserName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void createUser();
+              }}
+            />
+            <Input
+              type="password"
+              placeholder={t('users.newUserPassword')}
+              aria-label={t('users.newUserPassword')}
+              value={userPassword}
+              onChange={(e) => setUserPassword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void createUser();
+              }}
+            />
+            <Button onClick={createUser} disabled={!userName.trim() || !userPassword}>
+              {t('users.createUser')}
+            </Button>
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              placeholder={t('users.newBotName')}
+              aria-label={t('users.newBotName')}
+              value={botName}
+              onChange={(e) => setBotName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void createBot();
+              }}
+            />
+            <Button onClick={createBot} disabled={!botName.trim()}>
+              {t('users.createBot')}
+            </Button>
+          </div>
         </div>
       )}
       {users.length === 0 && <EmptyState>{t('config.personnelEmpty')}</EmptyState>}

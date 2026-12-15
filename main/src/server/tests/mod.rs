@@ -16,6 +16,7 @@ mod files;
 mod freeze;
 mod git;
 mod llm;
+mod local_auth;
 mod mcp;
 mod projects;
 mod router;
@@ -33,6 +34,7 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         .await
         .unwrap();
     let config = Config {
+        auth: crate::config::AuthConfig { local: false },
         sso: None,
         centrifuge: None,
     };
@@ -62,6 +64,7 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         cluster,
         centrifuge,
         sso_verifier,
+        local_auth: None,
         front_url: "http://dev.localhost".into(),
         git: crate::git_host::GitHost::new(
             std::env::temp_dir().join(format!("aga_srv_git_{}", uuid::Uuid::new_v4())),

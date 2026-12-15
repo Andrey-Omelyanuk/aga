@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { post, get } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }));
+const { post, authGet, get } = vi.hoisted(() => ({
+  post: vi.fn(),
+  authGet: vi.fn(async () => ({ data: { local_enabled: true, sso_enabled: false } })),
+  get: vi.fn(),
+}));
 vi.mock('axios', async (orig) => {
   const actual: any = await orig();
-  return { ...actual, default: { ...actual.default, create: () => ({ post }) } };
+  return { ...actual, default: { ...actual.default, create: () => ({ post, get: authGet }) } };
 });
 vi.mock('./http', () => ({
   default: { get },
@@ -31,6 +35,8 @@ describe('me', () => {
     localStorage.clear();
     post.mockReset();
     get.mockReset();
+    authGet.mockClear();
+    authGet.mockResolvedValue({ data: { local_enabled: true, sso_enabled: false } });
   });
   afterEach(() => vi.useRealTimers());
 

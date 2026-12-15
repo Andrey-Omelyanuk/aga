@@ -1,8 +1,8 @@
-# Dev-стенд (docker compose): ядро + веб-клиент + Keycloak + 2 воркстейшна,
+# Dev-стенд (docker compose): ядро + веб-клиент + 2 воркстейшна,
 # без кластера. Единственный способ поднять *стенд* — k8s (make k8s-*); этот
 # compose — только для локальной разработки и отладки многопоточности
-# воркстейшнов. SSO включён, как в k8s-стенде: вход через Keycloak
-# (auth.localhost), API и UI требуют токен.
+# воркстейшнов. По умолчанию — локальный вход (своя страница входа, учётки в
+# БД); Keycloak опционален: `make dev-up SSO=1` (профиль sso).
 #
 # Управление — make dev-up / dev-down / dev-logs / dev-ps /
 # dev-reset / dev-verify. Воркстейшны (ws-1, ws-2) поднимаются заранее и
@@ -147,6 +147,9 @@ services:
   # alice/bob). Вход через auth.localhost (прокси → keycloak:8080), JWKS/token
   # ядро тянет по имени сервиса (keycloak:8080) из compose-сети.
   keycloak:
+    # Опциональный SSO: поднимается только с `make dev-up SSO=1` (профиль
+    # compose `sso`). По умолчанию в стенде — локальный вход (своя страница входа).
+    profiles: ["sso"]
     image: quay.io/keycloak/keycloak:26.0
     container_name: aga-keycloak
     command: ["start-dev", "--import-realm"]

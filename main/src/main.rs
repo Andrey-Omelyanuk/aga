@@ -146,11 +146,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chat_store = chat::ChatStore::new(&db_path).await?;
     tracing::info!("ChatStore ok");
 
-    // Верификатор JWT против JWKS. SSO выключен — запросы идут под
-    // аноним-суперпользователем; включён без jwks_url — запуск запрещён
-    // (fail-closed, см. Config::sso_jwks_url). Обёрнут в RwLock — фоновая
-    // задача refresh_jwks_loop периодически подменяет его свежим JWKS
-    // (Keycloak меняет ключ подписи при переимпорте realm).
+    // Локальный вход (логин/пароль из БД) — по умолчанию включён. Секрет
+    // подписи токенов хранится в БД (генерируется при первом старте).
+    let local_auth = if config.local_auth_enabled() {
+        tracing::info!("Локальный вход включён (учётки в БД)");
+        Some(auth::LocalAuth::new(chat_store.local_auth_secret().await?))
+    } else {
+        None
+    };
+
+    // Верификатор JWT против JWKS (опциональный SSO). Включён без jwks_url —
+    // запуск запрещён (fail-closed, см. Config::sso_jwks_url). Обёрнут в
+    // RwLock — фоновая задача refresh_jwks_loop периодически подменяет его
+    // свежим JWKS (Keycloak меняет ключ подписи при переимпорте realm).
     let jwks_url = config
         .sso_jwks_url()
         .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?
@@ -218,6 +226,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(e) = files.ensure_ready().await {
         tracing::error!("хранилище файлов не готово: {e}");
     }
+    if local_auth.is_none() && !config.sso_enabled() {
+        tracing::warn!(
+            "Ни локальный вход, ни SSO не включены — API работает под аноним-суперпользователем"
+        );
+    }
     let state = server::AppState {
         config,
         trace_store,
@@ -225,6 +238,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cluster,
         centrifuge,
         sso_verifier,
+        local_auth,
         front_url,
         git: git_host::GitHost::from_env(&db_path),
         files,

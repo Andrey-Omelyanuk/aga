@@ -144,17 +144,22 @@ run-front:
 # репо в named volumes (entrypoint инициализирует их сам).
 # Стенд — по-прежнему k8s (make k8s-*); compose только для разработки.
 DEV_COMPOSE = infra/dev-compose.yml
-DEV_COMPOSE_CMD = docker compose --env-file .env -f $(DEV_COMPOSE)
+# SSO (Keycloak) в dev-стенде опционален: `make dev-up SSO=1` поднимает Keycloak
+# (профиль compose `sso`) и включает sso в конфиге ядра. По умолчанию — локальный
+# вход по логину/паролю (своя страница входа).
+SSO ?= 0
+DEV_COMPOSE_PROFILES = $(if $(filter 1,$(SSO)),--profile sso,)
+DEV_COMPOSE_CMD = docker compose --env-file .env $(DEV_COMPOSE_PROFILES) -f $(DEV_COMPOSE)
 
 # Конфиг dev-стенда со включённым SSO: из main/config/roles.yaml (локальный,
 # sso выключен) генерируется infra/dev-roles.yaml (infra/stand-roles.sh, как в
 # k8s core/deploy.sh): centrifuge- и sso-блоки — стендовые, секреты — из .env
 # (make init), authorize — через auth.localhost. Файл с секретами — 0600.
 dev-roles:
-	@umask 077 && bash infra/stand-roles.sh main/config/roles.yaml http://auth.localhost$(AGA_DEV_URL_PORT) > infra/dev-roles.yaml.tmp \
+	@umask 077 && AGA_STAND_SSO=$(SSO) bash infra/stand-roles.sh main/config/roles.yaml http://auth.localhost$(AGA_DEV_URL_PORT) > infra/dev-roles.yaml.tmp \
 		&& cat infra/dev-roles.yaml.tmp > infra/dev-roles.yaml && chmod 600 infra/dev-roles.yaml; \
 		rc=$$?; rm -f infra/dev-roles.yaml.tmp; exit $$rc
-	@echo "dev-roles.yaml written (SSO enabled -> dev Keycloak)"
+	@echo "dev-roles.yaml written ($(if $(filter 1,$(SSO)),SSO enabled -> dev Keycloak,local auth enabled))"
 
 dev-up: dev-roles
 	$(DEV_COMPOSE_CMD) up -d --build
@@ -174,10 +179,10 @@ dev-ps:
 dev-reset:
 	$(DEV_COMPOSE_CMD) down -v
 	rm -f main/data/trace.db main/data/trace.db-wal main/data/trace.db-shm
-	$(MAKE) dev-up
+	$(MAKE) dev-up SSO=$(SSO)
 
 dev-verify: dev-roles
-	bash e2e/dev-verify.sh
+	AGA_STAND_SSO=$(SSO) bash e2e/dev-verify.sh
 
 # Восстановить тестовый набор в БД dev-стенда (контейнер aga-core).
 # Пересобирает образ ядра — seed-подкоманда живёт в бинаре /app/aga.
@@ -190,7 +195,7 @@ dev-seed:
 # рантайм останется на старом бинаре. Фронт — vite с HMR, пересборка не нужна.
 dev-e2e: dev-roles
 	$(DEV_COMPOSE_CMD) up -d --build --force-recreate core agent ws-1 ws-2
-	bash e2e/run.sh
+	AGA_STAND_SSO=$(SSO) bash e2e/run.sh
 
 # Восстановить тестовый набор в БД кластера (PVC). Образ ядра должен быть
 # передеплоен с поддержкой seed (make k8s-build && make k8s-load && make k8s-deploy).

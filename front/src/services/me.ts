@@ -4,8 +4,8 @@ import { waitIsTrue } from 'mobx-model-ui';
 import { API_BASE, TOKEN_KEY, setOnAuthError, setOnUnauthorized } from './http';
 import http from './http';
 
-// Refresh-токен Keycloak: живёт дольше access-токена и позволяет обновлять его
-// молча через /auth/refresh ядра, не завися от SSO-куки в кросс-сайтовом iframe.
+// Refresh-токен: живёт дольше access-токена и позволяет обновлять его молча
+// через /auth/refresh ядра (локальный вход и опциональный SSO).
 export const REFRESH_KEY = 'aga_refresh';
 
 // Отдельный клиент для /auth/refresh: без response-интерцептора http.ts, чтобы
@@ -19,13 +19,21 @@ export interface MeUser {
   is_super_user: boolean;
 }
 
+export interface AuthConfig {
+  local_enabled: boolean;
+  sso_enabled: boolean;
+}
+
 class Me {
   @observable is_ready = false;
-  // Показывать ли экран входа (SSO включён, валидного токена нет).
+  // Показывать ли экран входа (вход требуется и валидного токена нет).
   @observable show_login = false;
-  // Бэкенд пускает анонимов (SSO выключен — локальный режим, аноним-супер).
+  // Бэкенд пускает анонимов (вход и SSO выключены — локальный режим).
   @observable anonymous = false;
-  // Текущий пользователь из GET /users/me (null в локальном режиме без SSO).
+  // Режимы входа, включённые в ядре (GET /auth/config).
+  @observable local_enabled = true;
+  @observable sso_enabled = false;
+  // Текущий пользователь из GET /users/me (null до входа/в анонимном режиме).
   @observable user: MeUser | null = null;
   private refreshTimer: number | null = null;
 
@@ -57,11 +65,18 @@ class Me {
 
   async init(): Promise<void> {
     this.readTokenFromHash();
+    let config: AuthConfig | null = null;
+    try {
+      config = (await authHttp.get('/auth/config')).data;
+    } catch {
+      // Ядро недоступно/старое — режимы неизвестны, покажем вход при 401.
+    }
     // /users/me — и проба доступа, и данные текущего пользователя: 401 без
-    // токена → нужен вход; 200 без токена → локальный режим (аноним-супер).
+    // токена → нужен вход; 200 без токена → анонимный режим (вход выключен).
     // Просроченный токен interceptor в http.ts сначала попробует молча обновить.
     let anonymous = false;
     let user: MeUser | null = null;
+    let authFailed = false;
     try {
       const { data } = await http.get('/users/me');
       user = data;
@@ -73,18 +88,48 @@ class Me {
         localStorage.removeItem(TOKEN_KEY);
         localStorage.removeItem(REFRESH_KEY);
       }
+      authFailed = isAxiosError(e) && e.response?.status === 401;
     }
     runInAction(() => {
+      if (config) {
+        this.local_enabled = Boolean(config.local_enabled);
+        this.sso_enabled = Boolean(config.sso_enabled);
+      }
       this.user = user;
       this.anonymous = anonymous;
-      this.show_login = !this.isAuthenticated && !anonymous;
+      this.show_login =
+        !this.isAuthenticated &&
+        !anonymous &&
+        (authFailed || !config || this.local_enabled || this.sso_enabled);
       this.is_ready = true;
     });
     if (user && this.isAuthenticated) this.scheduleRefresh();
   }
 
+  // Вход через SSO (Keycloak) — редирект на authorize-эндпоинт ядра.
   login(): void {
     window.location.href = this.loginUrl;
+  }
+
+  // Локальный вход по логину/паролю (своя страница входа). Токены сохраняются
+  // в localStorage, затем подтягивается текущий пользователь (/users/me).
+  async loginLocal(username: string, password: string): Promise<void> {
+    const { data } = await authHttp.post('/auth/login', { username, password });
+    const token = data?.access_token;
+    if (typeof token !== 'string') throw new Error('no token');
+    localStorage.setItem(TOKEN_KEY, token);
+    if (typeof data.refresh_token === 'string') {
+      localStorage.setItem(REFRESH_KEY, data.refresh_token);
+    } else {
+      localStorage.removeItem(REFRESH_KEY);
+    }
+    const { data: user } = await http.get('/users/me');
+    runInAction(() => {
+      this.user = user;
+      this.anonymous = false;
+      this.show_login = false;
+    });
+    this.scheduleRefresh();
   }
 
   // Стрелочная функция: передаётся как onClick={me.logout} — без привязки

@@ -73,6 +73,7 @@ describe('users page', () => {
   it('админ деактивирует пользователя и активирует снова', async () => {
     const { container, root } = render(true);
     expect(buttons(container)).toEqual([
+      'users.createUser',
       'users.createBot',
       'users.deactivate',
       'users.deactivate',

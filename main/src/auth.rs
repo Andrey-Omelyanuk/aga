@@ -68,94 +68,267 @@ impl JwtVerifier {
     }
 }
 
-/// Разрешить текущего пользователя из заголовков и конфига SSO.
+/// Локальный вход (без SSO): короткий access-токен и refresh-токен — JWT
+/// HS256 с секретом из БД. Роль/активность всегда берутся из БД при запросе.
+#[derive(Debug, Clone)]
+pub struct LocalAuth {
+    secret: Vec<u8>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct LocalClaims {
+    sub: String,
+    iss: String,
+    typ: String,
+    exp: usize,
+}
+
+pub const LOCAL_ACCESS_TTL_SECS: i64 = 3600;
+pub const LOCAL_REFRESH_TTL_SECS: i64 = 30 * 24 * 3600;
+
+impl LocalAuth {
+    pub fn new(secret: Vec<u8>) -> Self {
+        Self { secret }
+    }
+
+    fn sign(&self, user_id: i64, typ: &str, ttl: i64) -> String {
+        let now = chrono::Utc::now().timestamp();
+        let claims = LocalClaims {
+            sub: user_id.to_string(),
+            iss: "aga-local".into(),
+            typ: typ.into(),
+            exp: (now + ttl) as usize,
+        };
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(&self.secret),
+        )
+        .unwrap_or_default()
+    }
+
+    pub fn access_token(&self, user_id: i64) -> String {
+        self.sign(user_id, "access", LOCAL_ACCESS_TTL_SECS)
+    }
+
+    pub fn refresh_token(&self, user_id: i64) -> String {
+        self.sign(user_id, "refresh", LOCAL_REFRESH_TTL_SECS)
+    }
+
+    fn verify(&self, token: &str, expected: &str) -> Option<i64> {
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+        validation.validate_aud = false;
+        validation.validate_exp = true;
+        let data = jsonwebtoken::decode::<LocalClaims>(
+            token,
+            &jsonwebtoken::DecodingKey::from_secret(&self.secret),
+            &validation,
+        )
+        .ok()?;
+        if data.claims.iss != "aga-local" || data.claims.typ != expected {
+            return None;
+        }
+        data.claims.sub.parse::<i64>().ok()
+    }
+
+    pub fn verify_access(&self, token: &str) -> Option<i64> {
+        self.verify(token, "access")
+    }
+
+    pub fn verify_refresh(&self, token: &str) -> Option<i64> {
+        self.verify(token, "refresh")
+    }
+}
+
+/// Разрешить текущего пользователя из заголовков, SSO и локальной авторизации.
 ///
-/// Без SSO — аноним-суперпользователь (локальный режим). С SSO — токен
-/// обязателен и проверяется по JWKS; из `sub` берётся (создаётся) учётка
-/// человека-участника. Недействительный/отсутствующий токен — 401.
+/// Если не включено ни то, ни другое — аноним-суперпользователь (локальный
+/// режим). С локальным входом — Bearer/кука проверяется по HMAC-токену,
+/// с SSO — по JWKS; из `sub` берётся (создаётся) учётка человека-участника.
+/// Недействительный/отсутствующий токен — 401.
 pub async fn resolve_user(
     headers: &HeaderMap,
     chat_store: &ChatStore,
     sso_verifier: Option<&JwtVerifier>,
+    local_auth: Option<&LocalAuth>,
 ) -> Result<i64, StatusCode> {
-    match sso_verifier {
-        None => Ok(chat_store.anonymous_id().await.unwrap_or(1)),
-        Some(verifier) => {
-            let token = token_from(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-            let claims = verifier
-                .verify(&token)
-                .map_err(|_| StatusCode::UNAUTHORIZED)?;
-            let is_admin = claims
-                .realm_access
-                .as_ref()
-                .map(|r| r.roles.iter().any(|r| r == "admin"))
-                .unwrap_or(false);
-            // Отображаемое имя — логин из Keycloak (preferred_username), не UUID sub.
-            let name = claims.preferred_username.as_deref().unwrap_or(&claims.sub);
-            if let Some(user) = chat_store
-                .find_user_by_sso(&claims.sub)
+    if sso_verifier.is_none() && local_auth.is_none() {
+        return Ok(chat_store.anonymous_id().await.unwrap_or(1));
+    }
+    let token = token_from(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    if let Some(local) = local_auth {
+        if let Some(user_id) = local.verify_access(&token) {
+            let exists = chat_store
+                .get_user(user_id)
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            {
-                // Роль в Keycloak могла измениться — обновляем флаг суперпользователя.
-                let _ = chat_store.set_super_user(user.id, is_admin).await;
-                // Имя тоже могло быть создано из sub (UUID) до появления
-                // preferred_username — приводим к логину.
-                if user.name != name {
-                    let _ = chat_store.update_user_name(user.id, name).await;
-                }
-                return Ok(user.id);
+                .is_some();
+            if !exists {
+                return Err(StatusCode::UNAUTHORIZED);
             }
-            // Логин совпал с ботом, заведённым в aga (у бота своей учётки в
-            // Keycloak нет): человек входит под этим ботом — привязываем
-            // учётку. Интерфейс предупреждает, что это пользователь бота.
-            if let Some(bot) = chat_store
-                .find_user_by_name(name)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            {
-                let bound = bot.kind == crate::chat::USER_BOT
-                    && chat_store
-                        .bind_bot_to_sso(bot.id, &claims.sub)
-                        .await
-                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                if !bound {
-                    // Имя занято не ботом — имена уникальны, второго не завести.
-                    return Err(StatusCode::CONFLICT);
-                }
-                let _ = chat_store.set_super_user(bot.id, is_admin).await;
-                return Ok(bot.id);
-            }
-            chat_store
-                .insert_user(
-                    name,
-                    crate::chat::USER_HUMAN,
-                    is_admin,
-                    Some(&claims.sub),
-                    None,
-                )
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+            return Ok(user_id);
         }
     }
+    let verifier = sso_verifier.ok_or(StatusCode::UNAUTHORIZED)?;
+    let claims = verifier
+        .verify(&token)
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let is_admin = claims
+        .realm_access
+        .as_ref()
+        .map(|r| r.roles.iter().any(|r| r == "admin"))
+        .unwrap_or(false);
+    // Отображаемое имя — логин из Keycloak (preferred_username), не UUID sub.
+    let name = claims.preferred_username.as_deref().unwrap_or(&claims.sub);
+    if let Some(user) = chat_store
+        .find_user_by_sso(&claims.sub)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        // Роль в Keycloak могла измениться — обновляем флаг суперпользователя.
+        let _ = chat_store.set_super_user(user.id, is_admin).await;
+        // Имя тоже могло быть создано из sub (UUID) до появления
+        // preferred_username — приводим к логину.
+        if user.name != name {
+            let _ = chat_store.update_user_name(user.id, name).await;
+        }
+        return Ok(user.id);
+    }
+    // Логин совпал с ботом, заведённым в aga (у бота своей учётки в
+    // Keycloak нет): человек входит под этим ботом — привязываем
+    // учётку. Интерфейс предупреждает, что это пользователь бота.
+    if let Some(bot) = chat_store
+        .find_user_by_name(name)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        let bound = bot.kind == crate::chat::USER_BOT
+            && chat_store
+                .bind_bot_to_sso(bot.id, &claims.sub)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !bound {
+            // Имя занято не ботом — имена уникальны, второго не завести.
+            return Err(StatusCode::CONFLICT);
+        }
+        let _ = chat_store.set_super_user(bot.id, is_admin).await;
+        return Ok(bot.id);
+    }
+    chat_store
+        .insert_user(
+            name,
+            crate::chat::USER_HUMAN,
+            is_admin,
+            Some(&claims.sub),
+            None,
+        )
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Проверка токена без обращения к БД — гейт роутера (`server::require_token`):
-/// без SSO пропускает всё (аноним-суперпользователь), с SSO нужен
-/// действительный токен, иначе 401.
+/// без SSO и локального входа пропускает всё (аноним-суперпользователь),
+/// иначе нужен действительный токен.
 pub fn check_token(
     headers: &HeaderMap,
     sso_verifier: Option<&JwtVerifier>,
+    local_auth: Option<&LocalAuth>,
 ) -> Result<(), StatusCode> {
-    match sso_verifier {
-        None => Ok(()),
-        Some(verifier) => {
-            let token = token_from(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-            verifier
-                .verify(&token)
-                .map(|_| ())
-                .map_err(|_| StatusCode::UNAUTHORIZED)
+    if sso_verifier.is_none() && local_auth.is_none() {
+        return Ok(());
+    }
+    let token = token_from(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    if local_auth.and_then(|l| l.verify_access(&token)).is_some() {
+        return Ok(());
+    }
+    if let Some(verifier) = sso_verifier {
+        if verifier.verify(&token).is_ok() {
+            return Ok(());
         }
+    }
+    Err(StatusCode::UNAUTHORIZED)
+}
+
+/// Хеш пароля локальной учётки: PBKDF2-HMAC-SHA256 (100000 итераций).
+/// Формат: `pbkdf2-sha256$<iter>$<salt_b64>$<hash_b64>`.
+const PBKDF2_ITERATIONS: u32 = 100_000;
+
+fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+    let prf = |data: &[u8]| -> [u8; 32] {
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(password).expect("hmac key");
+        mac.update(data);
+        let out = mac.finalize().into_bytes();
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(&out);
+        arr
+    };
+    let mut msg = Vec::with_capacity(salt.len() + 4);
+    msg.extend_from_slice(salt);
+    msg.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = prf(&msg);
+    let mut t = u;
+    for _ in 1..iterations {
+        u = prf(&u);
+        for i in 0..32 {
+            t[i] ^= u[i];
+        }
+    }
+    t
+}
+
+pub fn hash_password(password: &str) -> String {
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let salt = uuid::Uuid::new_v4();
+    let hash = pbkdf2_sha256(password.as_bytes(), salt.as_bytes(), PBKDF2_ITERATIONS);
+    format!(
+        "pbkdf2-sha256${}${}${}",
+        PBKDF2_ITERATIONS,
+        engine.encode(salt.as_bytes()),
+        engine.encode(hash)
+    )
+}
+
+pub fn verify_password(password: &str, stored: &str) -> bool {
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let mut parts = stored.split('$');
+    let (Some("pbkdf2-sha256"), Some(iter), Some(salt), Some(hash)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Ok(iterations) = iter.parse::<u32>() else {
+        return false;
+    };
+    let (Ok(salt), Ok(expected)) = (engine.decode(salt), engine.decode(hash)) else {
+        return false;
+    };
+    let actual = pbkdf2_sha256(password.as_bytes(), &salt, iterations);
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(actual.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
+/// Проверить пару логин/пароль локальной учётки. Возвращает id пользователя.
+pub async fn authenticate_local(
+    chat_store: &ChatStore,
+    username: &str,
+    password: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    let Some((user_id, hash)) = chat_store.find_user_password(username).await? else {
+        return Ok(None);
+    };
+    if verify_password(password, &hash) {
+        Ok(Some(user_id))
+    } else {
+        Ok(None)
     }
 }
 
@@ -288,7 +461,9 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
-        let id = resolve_user(&headers, &store, Some(&v)).await.unwrap();
+        let id = resolve_user(&headers, &store, Some(&v), None)
+            .await
+            .unwrap();
         let user = store.get_user(id).await.unwrap().unwrap();
         assert_eq!(user.kind, "human");
         assert!(!user.is_super_user);
@@ -307,7 +482,9 @@ mod tests {
             "Bearer not.a.jwt".parse().unwrap(),
         );
         assert_eq!(
-            resolve_user(&headers, &store, Some(&v)).await.unwrap_err(),
+            resolve_user(&headers, &store, Some(&v), None)
+                .await
+                .unwrap_err(),
             StatusCode::UNAUTHORIZED
         );
         let _ = std::fs::remove_file(format!("{}-wal", file.display()));
@@ -319,8 +496,50 @@ mod tests {
     async fn anonymous_superuser_without_sso() {
         let (store, file) = chat_store().await;
         let headers = HeaderMap::new();
-        let id = resolve_user(&headers, &store, None).await.unwrap();
+        let id = resolve_user(&headers, &store, None, None).await.unwrap();
         assert!(store.is_super_user(id).await.unwrap());
+        let _ = std::fs::remove_file(format!("{}-wal", file.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", file.display()));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn password_hash_roundtrip() {
+        let hash = hash_password("secret");
+        assert!(verify_password("secret", &hash));
+        assert!(!verify_password("wrong", &hash));
+        assert!(!verify_password("secret", "garbage"));
+    }
+
+    #[tokio::test]
+    async fn local_token_resolves_user_without_sso() {
+        let (store, file) = chat_store().await;
+        let id = store
+            .insert_local_user("local", false, &hash_password("pw"))
+            .await
+            .unwrap();
+        let local = LocalAuth::new(vec![7u8; 32]);
+        let token = local.access_token(id);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        assert_eq!(
+            resolve_user(&headers, &store, None, Some(&local))
+                .await
+                .unwrap(),
+            id
+        );
+        // Без токена — 401.
+        assert_eq!(
+            resolve_user(&HeaderMap::new(), &store, None, Some(&local))
+                .await
+                .unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(check_token(&headers, None, Some(&local)).is_ok());
+        assert!(check_token(&HeaderMap::new(), None, Some(&local)).is_err());
         let _ = std::fs::remove_file(format!("{}-wal", file.display()));
         let _ = std::fs::remove_file(format!("{}-shm", file.display()));
         let _ = std::fs::remove_file(&file);
@@ -337,7 +556,9 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
-        let id = resolve_user(&headers, &store, Some(&v)).await.unwrap();
+        let id = resolve_user(&headers, &store, Some(&v), None)
+            .await
+            .unwrap();
         assert!(store.is_super_user(id).await.unwrap());
         let _ = std::fs::remove_file(format!("{}-wal", file.display()));
         let _ = std::fs::remove_file(format!("{}-shm", file.display()));

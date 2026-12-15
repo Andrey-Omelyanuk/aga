@@ -1,15 +1,37 @@
 use serde::{Deserialize, Serialize};
 
 /// Конфигурация ядра. Ролей больше нет — их заменили AgentSet-ы, которые живут
-/// в БД и настраиваются через API. Здесь остался только SSO.
+/// в БД и настраиваются через API. Здесь — локальный вход (логин/пароль из БД)
+/// и опциональные SSO с Centrifugo.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
+    /// Локальный вход: своя страница входа с логином и паролем (учётки в БД).
+    #[serde(default)]
+    pub auth: AuthConfig,
     #[serde(default)]
     pub sso: Option<SsoConfig>,
     /// Centrifugo: реальное время (websocket) для чата. Не задан — чат без
     /// автообновления (клиент деградирует молча, /connection-jwt/ — 404).
     #[serde(default)]
     pub centrifuge: Option<CentrifugeConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AuthConfig {
+    /// Локальный вход по логину/паролю. По умолчанию включён; выключен — API
+    /// работает под аноним-суперпользователем (локальный режим разработки).
+    #[serde(default = "default_true")]
+    pub local: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self { local: true }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -104,8 +126,7 @@ impl Config {
         Ok(config)
     }
 
-    /// JWKS включённого SSO. SSO выключен — `Ok(None)`: все запросы идут под
-    /// аноним-суперпользователем (локальный режим). Включён без `jwks_url` —
+    /// JWKS включённого SSO. SSO выключен — `Ok(None)`. Включён без `jwks_url` —
     /// ошибка запуска: молча открыть анонимный доступ вместо SSO нельзя.
     pub fn sso_jwks_url(&self) -> Result<Option<&str>, String> {
         match self.sso.as_ref().filter(|s| s.enabled) {
@@ -115,6 +136,16 @@ impl Config {
                 _ => Err("SSO включён, но sso.jwks_url не задан — запуск без проверки токенов недопустим".into()),
             },
         }
+    }
+
+    /// Включён ли локальный вход (логин/пароль из БД).
+    pub fn local_auth_enabled(&self) -> bool {
+        self.auth.local
+    }
+
+    /// Включён ли SSO (Keycloak) — опционально, по умолчанию выключен.
+    pub fn sso_enabled(&self) -> bool {
+        self.sso.as_ref().map(|s| s.enabled).unwrap_or(false)
     }
 }
 
@@ -147,10 +178,13 @@ sso:
         let config = Config::load(path.to_str().unwrap()).unwrap();
         std::fs::remove_file(&path).ok();
         assert!(config.sso.is_some());
+        // Без auth-блока локальный вход включён по умолчанию.
+        assert!(config.local_auth_enabled());
     }
 
     fn sso(enabled: bool, jwks_url: Option<&str>) -> Config {
         Config {
+            auth: AuthConfig { local: false },
             sso: Some(SsoConfig {
                 enabled,
                 jwks_url: jwks_url.map(str::to_string),
@@ -176,6 +210,7 @@ sso:
         // Выключенный или отсутствующий SSO — локальный режим без токенов.
         assert_eq!(sso(false, None).sso_jwks_url(), Ok(None));
         let none = Config {
+            auth: AuthConfig { local: false },
             sso: None,
             centrifuge: None,
         };

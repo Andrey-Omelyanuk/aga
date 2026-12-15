@@ -4,7 +4,7 @@ import me from '@/services/me';
 import { isBotKind } from '@/models/core';
 import { BotIcon } from './UserName';
 
-/** Предупреждение под шапкой: человек вошёл учёткой Keycloak с логином бота
+/** Предупреждение под шапкой: человек вошёл учёткой SSO с логином бота
  *  и работает под этим ботом — его сообщения идут от имени бота, а агент
  *  бота отвечает на то же имя. */
 export const BotLoginWarning = observer(() => {

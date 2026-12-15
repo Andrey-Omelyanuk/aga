@@ -19,15 +19,16 @@ SPA на nginx). Стенд — в Kubernetes (`infra/`). Чат — единс�
   стендах RustFS), адреса с секретной частью,
   команды (`/teams`) и агенты пользователей (`/agents`) через API; воркстейшны — поды в Kubernetes (`kubectl`) или
   контейнеры в dev (`docker`, `AGA_WS_BACKEND=docker`); модель чата (`/users`,
-  `/chats`, `/messages`, `/workstations`); SSO (Keycloak): JWKS-проверка JWT,
-  роли participant/admin, вход веб-клиента через `/auth/login` + `/auth/callback`.
+  `/chats`, `/messages`, `/workstations`); вход веб-клиента: локальные учётки
+  (логин/пароль в БД, своя страница входа) и опциональный SSO (Keycloak:
+  JWKS-проверка JWT, роли participant/admin, `/auth/login` + `/auth/callback`).
 - **Не делает:** не управляет Docker-контейнерами напрямую в k8s-стенде (в
   dev-режиме воркстейшны — контейнеры, которыми ядро управляет через docker
   CLI); не предоставляет готовых агентов — агента привязывают к пользователю
   и настраивают через API; не является оркестратором (NATS, Redis); не управляет
   воркстейшнами из веб-интерфейса (создание — только суперпользователь API);
-  не заводит людей (учётки и роли — в Keycloak; ботов без входа админ
-  заводит в aga).
+  локальных людей с паролем и ботов без входа заводит админ в aga; люди также
+  могут приходить из опционального SSO (Keycloak).
 - **Модель доступа (веб):** участники из SSO видят все проекты, сессии и
   станции (с держателями, гостями и описаниями); проекты участник создаёт
   с командой, где состоит сам; открывают сессии по проекту и пишут в чатах
@@ -58,7 +59,7 @@ SPA на nginx). Стенд — в Kubernetes (`infra/`). Чат — единс�
   serde, regex, tracing, thiserror, base64.
 - Фронт: React SPA (Vite, mobx-model-ui, Tailwind, shadcn/ui, Storybook),
   собирается в `dist/`, раздаётся nginx.
-- Инфра: Kubernetes (minikube), Keycloak, Docker.
+- Инфра: Kubernetes (minikube), Docker; SSO (Keycloak) опционален.
 - E2E: Playwright через веб-клиент (`e2e/`, в docker-образе Playwright).
 
 ## Architecture
@@ -101,12 +102,13 @@ aga/
 - `make init` — создаёт `.env` (из `infra/.env.example`) и `main/config/roles.yaml`
   (из `main/config.example.yml`) и дописывает в `.env` недостающие секреты
   стенда случайными значениями (`infra/env-secrets.sh`: ключи Centrifugo,
-  секрет клиента и пароль админа Keycloak) — в репозитории их нет.
+  секреты опционального SSO/Keycloak) — в репозитории их нет.
 - Локальная разработка: `make build`, `make run` (ядро, cargo в `main/`),
   `make run-front` (vite dev, `front/`), `make test`, `make lint`,
   `make fmt`.
-- Dev-стенд без кластера (ядро + маленькая LLM + Keycloak + веб-клиент +
-  2 воркстейшна в docker compose; SSO включён, как в стенде):
+- Dev-стенд без кластера (ядро + маленькая LLM + веб-клиент + 2 воркстейшна
+  в docker compose; по умолчанию локальный вход со своей страницей входа,
+  Keycloak опционален — `make dev-up SSO=1`):
   `make dev-roles`, `make dev-up`, `make dev-down`,
   `make dev-logs`, `make dev-ps`, `make dev-reset`, `make dev-verify`.
   Воркстейшны — контейнеры `ws-1`/`ws-2` с пустыми git-репо в отдельных named
@@ -118,31 +120,33 @@ aga/
   подключение к нему в БД создаёт сид (`make dev-seed`, адрес `ollama:11434/v1`)
   или настраивается вручную на странице «LLM» — из env LLM не читается;
   фронт — сервис `front` (vite, `:8081`); прокси `*.localhost` на `:80`
-  (`dev.localhost` → front, `api.localhost` → core, `auth.localhost` → Keycloak)
-  — как в k8s-стенде. `make dev-roles` генерирует `infra/dev-roles.yaml`
-  (roles.yaml со включённым SSO для dev-Keycloak).
+  (`dev.localhost` → front, `api.localhost` → core, `auth.localhost` → Keycloak
+  при `SSO=1`) — как в k8s-стенде. `make dev-roles` генерирует
+  `infra/dev-roles.yaml` (локальный вход; `SSO=1` добавляет sso-блок для
+  dev-Keycloak).
 - Тестовый стенд — в k8s (minikube): `make k8s-up`, `make k8s-build`, `make k8s-load`,
   `make k8s-deploy`, `make k8s-wait`, `make k8s-web`, `make k8s-verify`; ручной
   доступ по `*.localhost` (dev/api/auth) — `make k8s-dev` (локальный nginx-прокси
   в Docker, без tunnel) и остановка — `make k8s-dev-stop`.
 - Тестовый набор в БД ядра (сброс + детерминированная фикстура): `make dev-seed`
   (dev-стенд) / `make k8s-seed` (кластер); локально — `cargo run -- seed --yes` в `main/`
-  (см. `main/src/seed.rs`). Пользователи сида — учётки Keycloak: `alice`/`alice-pass`
-  (participant) и `bob`/`bob-pass` (admin), боты `coder`/`reviewer` (в
-  Keycloak их нет); фиксированные `sso_subject`
-  (см. `infra/k8s/core/keycloak-realm.json`) — после сида вход через SSO находит
-  этих юзеров, и сессии/чаты принадлежат реальным учёткам.
+  (см. `main/src/seed.rs`). Пользователи сида — локальные учётки:
+  `alice`/`alice-pass` (participant) и `bob`/`bob-pass` (admin), боты
+  `coder`/`reviewer` (без входа); фиксированные `sso_subject`
+  (см. `infra/k8s/core/keycloak-realm.json`) — если включён опциональный SSO,
+  вход через Keycloak находит тех же юзеров.
 - Переменные окружения — `.env` в корне (см. `infra/.env.example`).
 
 ## Non-Obvious Rules
 - Наборов агентов нет: проект ведёт команда (`/teams`, у проекта одна
   команда, команда — много проектов), агент привязан к пользователю
   (`/agents`, у пользователя не больше одного агента). Бот — пользователь
-  без входа, его заводит админ прямо в aga (в Keycloak его нет) и
-  настраивает на нём агента; человек настраивает агента на себе и включает
-  его, пока сам недоступен. Имена пользователей уникальны: человек из
-  Keycloak с логином бота входит под этим ботом (интерфейс предупреждает).
-  Бот в интерфейсе помечен значком у имени.
+  без входа, его заводит админ прямо в aga и настраивает на нём агента;
+  человека с локальным паролем тоже заводит админ (страница Users) или сид;
+  человек настраивает агента на себе и включает его, пока сам недоступен.
+  Имена пользователей уникальны: человек из опционального Keycloak с логином
+  бота входит под этим ботом (интерфейс предупреждает). Бот в интерфейсе
+  помечен значком у имени.
 - Агент к станции не привязан: станции поднимает человек, агент сам занимает
   станцию под дело, описывает её, отпускает, передаёт другому участнику
   (`@имя`) и пускает гостей. На станции работают только агенты, люди лишь

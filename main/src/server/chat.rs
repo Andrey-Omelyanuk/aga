@@ -41,10 +41,9 @@ pub struct CreateBotRequest {
     pub name: String,
 }
 
-/// Завести бота — пользователя без входа (своей учётки в Keycloak нет):
-/// только глобальный админ (иначе 403). Имя — непустое, без пробелов (иначе
-/// `@имя` не набрать) — 400; занятое любым пользователем, в том числе ещё не
-/// входившим пользователем realm, — 409.
+/// Завести бота — пользователя без входа: только глобальный админ (иначе 403).
+/// Имя — непустое, без пробелов (иначе `@имя` не набрать) — 400; занятое
+/// любым пользователем, в том числе ещё не входившим пользователем realm, — 409.
 pub(super) async fn create_bot(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -67,6 +66,72 @@ pub(super) async fn create_bot(
         .get_user(id)
         .await?
         .ok_or_else(|| AppError::internal(format!("created bot {id} not found")))?;
+    Ok(Json(user))
+}
+
+#[derive(Deserialize)]
+pub struct CreateLocalUserRequest {
+    pub name: String,
+    pub password: String,
+    #[serde(default)]
+    pub is_super_user: bool,
+}
+
+/// Завести человека для локального входа (логин + пароль): только глобальный
+/// админ. Имя — непустое, без пробелов; пароль — непустой; занятое имя — 409.
+pub(super) async fn create_local_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateLocalUserRequest>,
+) -> Result<Json<ChatUser>, AppError> {
+    require_admin(&state, &headers).await?;
+    let name = payload.name.trim();
+    if name.is_empty() || name.chars().any(char::is_whitespace) || payload.password.is_empty() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    sync_sso_users(&state).await;
+    let hash = crate::auth::hash_password(&payload.password);
+    let id = match state
+        .chat_store
+        .insert_local_user(name, payload.is_super_user, &hash)
+        .await
+    {
+        Ok(id) => id,
+        Err(UserError::NameTaken) => return Err(StatusCode::CONFLICT.into()),
+        Err(UserError::Db(e)) => return Err(AppError::internal(e)),
+    };
+    let user = state
+        .chat_store
+        .get_user(id)
+        .await?
+        .ok_or_else(|| AppError::internal(format!("created user {id} not found")))?;
+    Ok(Json(user))
+}
+
+#[derive(Deserialize)]
+pub struct SetPasswordRequest {
+    pub password: String,
+}
+
+/// Сменить пароль локальной учётки: только глобальный админ. Пароль у ботов
+/// не задаётся — 400; нет пользователя — 404.
+pub(super) async fn set_user_password(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<SetPasswordRequest>,
+) -> Result<Json<ChatUser>, AppError> {
+    require_admin(&state, &headers).await?;
+    let user = state
+        .chat_store
+        .get_user(id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if user.kind != crate::chat::USER_HUMAN || payload.password.is_empty() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    let hash = crate::auth::hash_password(&payload.password);
+    state.chat_store.set_user_password(id, &hash).await?;
     Ok(Json(user))
 }
 
