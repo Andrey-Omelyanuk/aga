@@ -11,7 +11,7 @@
 #
 # Проверяемые пункты (подробно — e2e/README.md):
 #   1. k8s-deploy: под ядра Ready, API отвечает на HTTP
-#   2. проект с git в ядре; ядро в кластере создаёт воркстейшн — под ws-<id> готов
+#   2. проект с git в ядре; станции сида в списке API, управления станциями через API нет; поды ws-<id> готовы
 #   3. команды агента воркстейшна выполняются внутри его пода (из пода ядра)
 #   4. данные ядра переживают перезапуск пода (PVC)
 #   5. у воркстейшна нет доступа к кластеру; агент-рантайм может только exec
@@ -138,41 +138,45 @@ curl -sf -H "Authorization: Bearer $BOB" -X POST "$SERVER/projects/$PROJECT_ID/g
   | jq -e '.has_git' >/dev/null
 echo "project id=$PROJECT_ID"
 
-echo "==> workstation creates its own pod (2)"
-WS_ID=$(curl -sf -H "Authorization: Bearer $BOB" -X POST "$SERVER/workstations" \
-  -H 'content-type: application/json' \
-  -d "{\"project_id\": $PROJECT_ID}" | jq -r '.id')
-POD="ws-$WS_ID"
-echo "workstation id=$WS_ID pod=$POD"
-
-for _ in $(seq 1 60); do
-  phase=$($KUBECTL get pod "$POD" -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)
-  [ "$phase" = "Running" ] && break
-  sleep 2
+echo "==> seeded stations are listed; station management API is gone (2)"
+curl -sf -H "Authorization: Bearer $BOB" "$SERVER/workstations" | jq -e \
+  'map(.name) | (index("ws-1") != null) and (index("ws-2") != null)' >/dev/null
+for spec in "POST /workstations" "DELETE /workstations/1" "POST /workstations/1/down" "POST /workstations/1/release"; do
+  method=${spec%% *}
+  path=${spec#* }
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X "$method" \
+    -H "Authorization: Bearer $BOB" "$SERVER$path")
+  case "$code" in
+    2*) echo "FAIL: $method $path answered $code" >&2; exit 1 ;;
+  esac
 done
-[ "$($KUBECTL get pod "$POD" -n "$NS" -o jsonpath='{.status.phase}')" = "Running" ]
 
-echo "==> pod has project copy and its own docker"
+render_ws() {
+  sed -e "s|{{POD_NAME}}|$1|g" -e "s|{{IMAGE}}|aga-workstation:$TAG|g" \
+    -e "s|{{GIT_URL}}||g" -e "s|{{BRANCH}}||g" infra/k8s/workstation-pod.yaml
+}
+echo "==> station pods ws-1/ws-2 come up in the cluster (2)"
+render_ws ws-1 | $KUBECTL apply -n "$NS" -f - >/dev/null
+render_ws ws-2 | $KUBECTL apply -n "$NS" -f - >/dev/null
+POD="ws-1"
+for pod in ws-1 ws-2; do
+  for _ in $(seq 1 60); do
+    phase=$($KUBECTL get pod "$pod" -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    [ "$phase" = "Running" ] && break
+    sleep 2
+  done
+  [ "$($KUBECTL get pod "$pod" -n "$NS" -o jsonpath='{.status.phase}')" = "Running" ]
+done
+
+echo "==> pod has an empty project repo and its own docker"
 for _ in $(seq 1 30); do
   if $KUBECTL exec -n "$NS" "$POD" -- sh -c \
-      'ls /work/project >/dev/null && docker info >/dev/null' 2>/dev/null; then
+      'test -d /work/project/.git && docker info >/dev/null' 2>/dev/null; then
     break
   fi
   sleep 2
 done
-$KUBECTL exec -n "$NS" "$POD" -- sh -c 'ls /work/project >/dev/null && docker info >/dev/null'
-
-echo "==> workstation works on its own branch"
-BRANCH_OK=""
-for _ in $(seq 1 30); do
-  if BRANCH=$($KUBECTL exec -n "$NS" "$POD" -- sh -c \
-      'git -C /work/project branch --show-current' 2>/dev/null) && [ "$BRANCH" = "$POD" ]; then
-    BRANCH_OK=1
-    break
-  fi
-  sleep 2
-done
-[ -n "$BRANCH_OK" ]
+$KUBECTL exec -n "$NS" "$POD" -- sh -c 'test -d /work/project/.git && docker info >/dev/null'
 
 echo "==> pod has no k8s API access (5)"
 [ "$($KUBECTL get pod "$POD" -n "$NS" -o jsonpath='{.spec.automountServiceAccountToken}')" = "false" ]
@@ -212,22 +216,6 @@ if $KUBECTL get deploy keycloak -n "$NS" >/dev/null 2>&1; then
   fi
 fi
 
-echo "==> second workstation gets its own pod"
-WS2_ID=$(curl -sf -H "Authorization: Bearer $BOB" -X POST "$SERVER/workstations" \
-  -H 'content-type: application/json' \
-  -d "{\"project_id\": $PROJECT_ID}" | jq -r '.id')
-[ "$WS2_ID" != "$WS_ID" ]
-$KUBECTL get pod "ws-$WS2_ID" -n "$NS" -o jsonpath='{.metadata.name}' >/dev/null
-
-echo "==> delete workstation -> pod gone, not in list"
-curl -sf -H "Authorization: Bearer $BOB" -X DELETE "$SERVER/workstations/$WS_ID" >/dev/null
-if $KUBECTL get pod "$POD" -n "$NS" >/dev/null 2>&1; then
-  echo "FAIL: pod still exists after delete" >&2
-  exit 1
-fi
-curl -sf -H "Authorization: Bearer $BOB" "$SERVER/workstations" | jq -e \
-  --argjson id "$WS_ID" '[.[].id] | index($id) | not' >/dev/null
-
 echo "==> core data survives pod restart (PVC, 4)"
 $KUBECTL rollout restart deploy/aga-core -n "$NS"
 $KUBECTL rollout status deploy/aga-core -n "$NS" --timeout=300s
@@ -238,21 +226,7 @@ done
 curl -sf -H "Authorization: Bearer $ALICE" "$SERVER/projects" | jq -e \
   --argjson id "$PROJECT_ID" '[.[].id] | index($id)' >/dev/null
 
-echo "==> cleanup test workstations"
-for _ in $(seq 1 10); do
-  if curl -sf -H "Authorization: Bearer $BOB" -X DELETE "$SERVER/workstations/$WS2_ID" >/dev/null 2>&1; then
-    break
-  fi
-  # Порт-форвард мог разорваться во время рестарта ядра — повторяем.
-  sleep 2
-done
-for _ in $(seq 1 30); do
-  if ! $KUBECTL get pod "ws-$WS2_ID" -n "$NS" >/dev/null 2>&1; then break; fi
-  sleep 2
-done
-if $KUBECTL get pod "ws-$WS2_ID" -n "$NS" >/dev/null 2>&1; then
-  echo "FAIL: ws-$WS2_ID pod still exists after delete" >&2
-  exit 1
-fi
+echo "==> cleanup test station pods"
+$KUBECTL delete pod ws-1 ws-2 -n "$NS" --ignore-not-found >/dev/null
 
 echo "==> OK"

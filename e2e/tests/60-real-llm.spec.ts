@@ -2,19 +2,20 @@ import { expect, test } from '@playwright/test';
 import { api } from './lib/stand';
 import { agentReply, as, openSessionChat, send } from './lib/ui';
 
-// Настоящая LLM делает работу в станции: создаёт файл командой shell.
-// Включается переменной E2E_LLM_MODEL (модель ollama, например модель стенда
-// granite4:tiny-h): `E2E_LLM_MODEL=granite4:tiny-h make dev-e2e`. Локально
-// прогон агента идёт минуты, поэтому по умолчанию тест пропущен.
+// Настоящая LLM делает работу в станции: агент-админ создаёт файл командой
+// shell. Включается переменной E2E_LLM_MODEL (модель ollama, например модель
+// стенда granite4:tiny-h): `E2E_LLM_MODEL=granite4:tiny-h make dev-e2e`.
+// Локально прогон агента идёт минуты, поэтому по умолчанию тест пропущен.
 const MODEL = process.env.E2E_LLM_MODEL;
 const FILE = 'hello-e2e.txt';
 
 test.skip(!MODEL, 'E2E_LLM_MODEL не задан — тест с настоящей LLM пропущен');
 
-test(`real LLM (${MODEL}): the agent creates a file in the station`, async ({ browser }) => {
+test(`real LLM (${MODEL}): the admin agent creates a file in the station`, async ({ browser }) => {
   test.setTimeout(30 * 60_000);
 
-  // Подготовка через API: подключение к ollama с выбранной моделью и агент alice на нём.
+  // Подготовка через API: подключение к ollama с выбранной моделью и агент
+  // alice на нём — с флагом агента-админа.
   const llm = await api('bob', 'POST', '/llms', {
     name: `e2e-real-${Date.now()}`,
     api_url: 'http://ollama:11434/v1',
@@ -23,8 +24,8 @@ test(`real LLM (${MODEL}): the agent creates a file in the station`, async ({ br
     // стабильнее работают с инструментами.
     temperature: 0.2,
   });
-  // Агент alice (сид; 40-agent-cycle включил его и перевёл на mock) — на
-  // время теста на настоящей LLM; после теста — прежние настройки.
+  // Агент alice (сид; 40-agent-cycle включил его, перевёл на mock и сделал
+  // админом) — на время теста на настоящей LLM; после теста — прежние настройки.
   const agent = (await api<any[]>('bob', 'GET', '/agents')).find((a) => a.user_name === 'alice');
   const settings = (a: any) => ({
     user_id: a.user_id,
@@ -37,25 +38,24 @@ test(`real LLM (${MODEL}): the agent creates a file in the station`, async ({ br
     enabled: a.enabled,
   });
   const previous = settings(agent);
+  const wasAdmin = Boolean(agent.is_admin);
+  await api('bob', 'POST', `/agents/${agent.id}/admin`, { admin: true });
   await api('bob', 'PATCH', `/agents/${agent.id}`, {
     ...previous,
     description:
-      'Ты агент в git-проекте. Сначала займи станцию инструментом take_station, ' +
-      'потом выполняй просьбы командами через инструмент shell на этой станции. ' +
+      'Ты агент-админ станции ws-1: работаешь от root через инструмент shell. ' +
       'Файл создавай командой echo с перенаправлением. Отвечай кратко.',
     tools: ['ls', 'cat'],
     max_iterations: 6,
     llm_id: llm.id,
     enabled: true,
   });
-  // После теста — свободная ws-2: на ней работает 90-workstation-down.
-  const ws = (await api<any[]>('bob', 'GET', '/workstations')).find((w) => w.name === 'ws-2');
+  const ws = (await api<any[]>('bob', 'GET', '/workstations')).find((w) => w.name === 'ws-1');
 
   try {
     const bob = await as(browser, 'bob');
     await openSessionChat(bob);
-    // ws-1 после 40-agent-cycle у bob — агент берёт свободную ws-2.
-    await send(bob, `@alice займи станцию ws-2 и создай на ней файл /work/project/${FILE} со строкой привет`);
+    await send(bob, `@alice создай на станции ws-1 файл /work/project/${FILE} со строкой привет`);
 
     // Агент выполнил команду (шаг в чате) и ответил; файл появился в станции.
     await expect(agentReply(bob, FILE).first()).toBeVisible({ timeout: 25 * 60_000 });
@@ -65,7 +65,7 @@ test(`real LLM (${MODEL}): the agent creates a file in the station`, async ({ br
       })
       .toContain(FILE);
   } finally {
-    await api('bob', 'POST', `/workstations/${ws.id}/release`);
+    await api('bob', 'POST', `/agents/${agent.id}/admin`, { admin: wasAdmin });
     await api('bob', 'PATCH', `/agents/${agent.id}`, previous);
   }
 });

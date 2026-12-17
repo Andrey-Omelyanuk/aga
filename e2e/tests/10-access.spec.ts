@@ -4,16 +4,18 @@ import { as, card, loginViaLocal, profileLink } from './lib/ui';
 // Доступ и сессия входа в браузере: роль из БД ограничивает действия,
 // просроченный токен обновляется молча, выход возвращает на экран входа.
 
-test('participant (alice) cannot free a station — only the admin (bob) gets the button', async ({ browser }) => {
-  // Сид: ws-1 занята агентом alice. Освобождает занятую станцию только админ.
+test('stations are read-only: neither participant nor admin gets station controls', async ({ browser }) => {
+  // Сид: ws-1 с описанием. Станциями управляют только агенты-админы
+  // инструментами; человек-админ тоже не управляет станциями из интерфейса.
   const alice = await as(browser, 'alice');
   await alice.goto('/workstations');
-  await expect(card(alice, /^ws-1\b/)).toContainText('Держатель @alice');
-  await expect(card(alice, /^ws-1\b/).getByRole('button', { name: 'Освободить' })).toHaveCount(0);
+  const ws1 = card(alice, /^ws-1\b/);
+  await expect(ws1).toContainText('backend');
+  await expect(ws1.getByRole('button')).toHaveCount(0);
 
   const bob = await as(browser, 'bob');
   await bob.goto('/workstations');
-  await expect(card(bob, /^ws-1\b/).getByRole('button', { name: 'Освободить' })).toBeVisible();
+  await expect(card(bob, /^ws-1\b/).getByRole('button')).toHaveCount(0);
 });
 
 test('expired access token is refreshed silently — no login screen', async ({ browser }) => {

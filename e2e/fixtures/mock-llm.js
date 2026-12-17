@@ -4,19 +4,18 @@
 //
 //   последнее — результат инструмента → финал «Готово (e2e mock): <вывод>»;
 //   «выкати прод»          → ask_human «Разрешить деплой на прод?»;
-//   «отпусти станцию»      → release_station;
-//   «займи станцию»        → take_station;
 //   «опиши станцию»        → describe_station «mobx-model-ui в /work/project (e2e)»;
 //   «поставь проект»       → shell на станции: клон проекта из git ядра в /work/project;
-//   «пусти bob»            → invite_to_station: bob — гость станции
-//                            с просьбой «запиши в /etc» (будит агента bob);
-//   «передай станцию bob»  → hand_over_station bob (будит агента bob);
-//   «создай файл»          → shell: echo e2e-content > project/e2e-created.txt;
-//   «положи файл»          → shell: aga files put — файл в файлы проекта (через ядро);
+//   «выдай доступ bob»     → grant_station_folder: bob — папка /work/project;
+//   «отзови доступ bob»    → revoke_station_folder;
+//   «передай переменную»   → apply_station_variable (имя E2E_MODE);
+//   «передай секрет»       → apply_station_secret (только имя E2E_TOKEN);
 //   «перезапусти станцию»  → restart_station (окружение проекта — заново);
+//   «создай файл»          → shell: echo e2e-content > /work/project/e2e-created.txt;
+//   «положи файл»          → shell: aga files put — файл в файлы проекта (через ядро);
+//   «запиши файл»          → shell: echo bob-wrote > /work/project/bob.txt (обычный агент);
 //   «покажи окружение»     → shell: echo переменной и секрета проекта;
 //   «запусти curl»         → shell: curl … (нет в списке инструментов — отказ);
-//   «запиши в /etc»        → shell: запись в /etc (только root) — гость пишет куда угодно;
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
 //   иначе                  → финал «Готово (e2e mock): <текст без @>».
 //
@@ -41,18 +40,18 @@ const shell = (station, command) => call('shell', { station, command });
 // Порядок важен: проверяется первая совпавшая фраза.
 const TOOLS = [
   ['выкати прод', () => call('ask_human', { question: QUESTION })],
-  ['отпусти станцию', (st) => call('release_station', { station: st })],
-  ['займи станцию', (st) => call('take_station', { station: st })],
   ['опиши станцию', (st) => call('describe_station', { station: st, description: 'mobx-model-ui в /work/project (e2e)' })],
-  ['поставь проект', (st) => shell(st, `find project -mindepth 1 -delete && git clone -q ${PROJECT} project && ls project`)],
-  ['пусти bob', (st) => call('invite_to_station', { station: st, guest: 'bob', message: 'запиши в /etc' })],
-  ['передай станцию bob', (st) => call('hand_over_station', { station: st, to: 'bob', message: 'продолжи e2e' })],
-  ['создай файл', (st) => shell(st, 'echo e2e-content > project/e2e-created.txt')],
-  ['положи файл', (st) => shell(st, 'echo e2e-file > /tmp/e2e.md && aga files put /tmp/e2e.md project:docs/e2e.md')],
+  ['поставь проект', (st) => shell(st, `find /work/project -mindepth 1 -delete && git clone -q ${PROJECT} /work/project && ls /work/project`)],
+  ['выдай доступ bob', (st) => call('grant_station_folder', { station: st, agent: 'bob', folder: '/work/project' })],
+  ['отзови доступ bob', (st) => call('revoke_station_folder', { station: st, agent: 'bob', folder: '/work/project' })],
+  ['передай переменную', (st) => call('apply_station_variable', { station: st, name: 'E2E_MODE' })],
+  ['передай секрет', (st) => call('apply_station_secret', { station: st, secret: 'E2E_TOKEN' })],
   ['перезапусти станцию', (st) => call('restart_station', { station: st })],
+  ['создай файл', (st) => shell(st, 'echo e2e-content > /work/project/e2e-created.txt')],
+  ['положи файл', (st) => shell(st, 'echo e2e-file > /tmp/e2e.md && aga files put /tmp/e2e.md project:docs/e2e.md')],
+  ['запиши файл', (st) => shell(st, 'echo bob-wrote > /work/project/bob.txt && cat /work/project/bob.txt')],
   ['покажи окружение', (st) => shell(st, 'echo "mode=$E2E_MODE token=$E2E_TOKEN"')],
   ['запусти curl', (st) => shell(st, 'curl -s http://example.com')],
-  ['запиши в /etc', (st) => shell(st, 'echo guest-wrote > /etc/aga-e2e-guest && cat /etc/aga-e2e-guest')],
 ];
 
 function answer(body) {
