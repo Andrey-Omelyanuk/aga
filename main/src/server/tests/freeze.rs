@@ -239,7 +239,7 @@ async fn on_station(
         token: token.clone(),
     };
     let command = station_command(
-        &StationAccess::Holder,
+        &StationAccess::Admin,
         root.path().to_str().unwrap(),
         Some(&access),
         script,

@@ -109,6 +109,7 @@ impl TraceStore {
     }
 
     /// Окружение проекта для станции: переменные и секреты со значениями.
+    #[allow(dead_code)]
     pub async fn project_env(&self, project_id: i64) -> Result<Vec<(String, String)>, sqlx::Error> {
         let rows =
             sqlx::query("SELECT name, value FROM project_env WHERE project_id = ? ORDER BY name")
@@ -121,13 +122,46 @@ impl TraceStore {
             .collect())
     }
 
-    /// Значения секретов проекта — чтобы закрыть их в выводе команд.
-    pub async fn project_secret_values(&self, project_id: i64) -> Result<Vec<String>, sqlx::Error> {
-        let rows =
-            sqlx::query("SELECT value FROM project_env WHERE project_id = ? AND is_secret = 1")
-                .bind(project_id)
-                .fetch_all(&self.pool)
-                .await?;
-        Ok(rows.iter().map(|r| r.get("value")).collect())
+    /// Значение одной переменной или секрета проекта (для передачи на станцию
+    /// агентом-админом). Возвращает (значение, is_secret).
+    pub async fn project_var_value(
+        &self,
+        project_id: i64,
+        name: &str,
+    ) -> Result<Option<(String, bool)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT value, is_secret FROM project_env WHERE project_id = ? AND name = ?",
+        )
+        .bind(project_id)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| (r.get("value"), r.get::<i64, _>("is_secret") != 0)))
+    }
+
+    /// Переменные и секреты проекта для показа: админ видит и значения
+    /// секретов, остальным у секрета значение не отдаётся.
+    pub async fn project_vars_for(
+        &self,
+        project_id: i64,
+        reveal_secrets: bool,
+    ) -> Result<Vec<ProjectVar>, sqlx::Error> {
+        if reveal_secrets {
+            let rows = sqlx::query(
+                "SELECT name, value, is_secret FROM project_env WHERE project_id = ? ORDER BY name",
+            )
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await?;
+            return Ok(rows
+                .iter()
+                .map(|r| ProjectVar {
+                    name: r.get("name"),
+                    value: Some(r.get("value")),
+                    is_secret: r.get::<i64, _>("is_secret") != 0,
+                })
+                .collect());
+        }
+        self.project_vars(project_id).await
     }
 }

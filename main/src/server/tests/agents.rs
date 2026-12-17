@@ -334,3 +334,56 @@ async fn agent_sets_are_gone_from_api() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     cleanup(&file).await;
 }
+
+#[tokio::test]
+async fn human_admin_assigns_agent_as_admin() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let alice_id = user_id(&state, &alice).await;
+    let agent = bind_ok(&state, &alice, alice_id).await;
+    // Участник назначить агента-админом не может.
+    let (status, _) = post_json(
+        &format!("/agents/{agent}/admin"),
+        &alice,
+        state.clone(),
+        serde_json::json!({"admin": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Человек-админ назначает.
+    let admin = auth_headers("root", &["admin"]);
+    let (status, body) = post_json(
+        &format!("/agents/{agent}/admin"),
+        &admin,
+        state.clone(),
+        serde_json::json!({"admin": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_get(&body, &["is_admin"]).unwrap(), true);
+    let body = agent_body(&state, agent).await;
+    assert_eq!(json_get(&body, &["is_admin"]).unwrap(), true);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn admin_agent_can_be_bound_to_non_admin_user() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let alice_id = user_id(&state, &alice).await;
+    // Пользователь alice — обычный участник, не админ.
+    assert!(!state.chat_store.is_super_user(alice_id).await.unwrap());
+    let agent = bind_ok(&state, &alice, alice_id).await;
+    let admin = auth_headers("root", &["admin"]);
+    let (status, body) = post_json(
+        &format!("/agents/{agent}/admin"),
+        &admin,
+        state.clone(),
+        serde_json::json!({"admin": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_get(&body, &["user_name"]).unwrap(), "alice");
+    assert_eq!(json_get(&body, &["is_admin"]).unwrap(), true);
+    cleanup(&file).await;
+}

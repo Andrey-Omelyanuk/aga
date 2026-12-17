@@ -37,7 +37,6 @@ pub(crate) fn chat_from_row(r: &sqlx::sqlite::SqliteRow) -> Chat {
     }
 }
 
-/// Станция без гостей — их дочитывает `ChatStore::with_guests`.
 pub(crate) fn workstation_from_row(r: &sqlx::sqlite::SqliteRow) -> Workstation {
     Workstation {
         id: r.get("id"),
@@ -45,13 +44,6 @@ pub(crate) fn workstation_from_row(r: &sqlx::sqlite::SqliteRow) -> Workstation {
         state: r.get("state"),
         secret: r.get("secret"),
         description: r.get("description"),
-        holder_id: r.get("holder_id"),
-        holder_name: r.get("holder_name"),
-        holder_kind: r.get("holder_kind"),
-        guests: Vec::new(),
-        project_id: r.get("taken_project_id"),
-        project_name: None,
-        taken_chat_id: r.get("taken_chat_id"),
         created_at: parse_dt(&r.get::<String, _>("created_at")),
     }
 }

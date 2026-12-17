@@ -24,6 +24,7 @@ impl Backend {
 /// Управление воркстейшнами: в Kubernetes — поды (kubectl), в dev — контейнеры
 /// (docker). Кластером/контейнерами управляет только ядро; агент внутри
 /// воркстейшна про него не знает.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct Cluster {
     pub backend: Backend,
@@ -34,6 +35,7 @@ pub struct Cluster {
     pub wait_timeout_secs: u64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Error)]
 pub enum ClusterError {
     #[error("kubectl failed: {0}")]
@@ -45,6 +47,7 @@ pub enum ClusterError {
 /// Дефолтный манифест воркстейшн-пода. Реальный файл живёт в
 /// `infra/k8s/workstation-pod.yaml`; этот текст — такой же, чтобы модуль был
 /// самодостаточен и тестируем без файловой системы.
+#[allow(dead_code)]
 const DEFAULT_TEMPLATE: &str = r#"apiVersion: v1
 kind: Pod
 metadata:
@@ -84,6 +87,7 @@ fn env(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
+#[allow(dead_code)]
 impl Cluster {
     pub fn from_env() -> Self {
         let wait_timeout_secs = std::env::var("AGA_K8S_WAIT_TIMEOUT")
@@ -353,6 +357,7 @@ impl Cluster {
     }
 }
 
+#[allow(dead_code)]
 fn check_output(output: Output) -> Result<(), ClusterError> {
     if output.status.success() {
         Ok(())

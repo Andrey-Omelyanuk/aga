@@ -105,4 +105,15 @@ impl ChatStore {
             id = parent_id.unwrap();
         }
     }
+
+    /// Чат проекта для уведомлений (первая сессия проекта по id).
+    pub async fn first_project_chat(&self, project_id: i64) -> Result<Option<i64>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT chat_id FROM sessions WHERE project_id = ? ORDER BY chat_id LIMIT 1",
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| r.get("chat_id")))
+    }
 }

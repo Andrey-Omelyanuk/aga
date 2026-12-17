@@ -11,8 +11,8 @@
 //! - `git` — git проектов по smart HTTP для станций (доступ команды агента);
 //! - `files` — файлы проекта, чата и личные: по правам, по адресу с секретом,
 //!   со станции;
-//! - `env` — переменные окружения и секреты проекта, оповещение держателей
-//!   станций проекта;
+//! - `env` — переменные окружения и секреты проекта, оповещение
+//!   агентов-админов;
 //! - `error` — `AppError`: ошибка хендлеров (причина 500 — в лог, не клиенту).
 //!
 //! Здесь — состояние (`AppState`), вся таблица маршрутов (`create_router`),
@@ -56,7 +56,9 @@ mod workstations;
 #[cfg(test)]
 mod tests;
 
-use agents::{create_agent, get_agent, list_agents, set_agent_enabled, update_agent};
+use agents::{
+    create_agent, get_agent, list_agents, set_agent_admin, set_agent_enabled, update_agent,
+};
 use capabilities::{
     capability_history, create_shortcut, create_skill, delete_shortcut, delete_skill, get_shortcut,
     get_skill, list_shortcuts, list_skills, update_shortcut, update_skill,
@@ -83,8 +85,7 @@ use projects::{
 use sso::{auth_callback, auth_config, auth_local_login, auth_login, auth_logout, auth_refresh};
 use teams::{add_team_member, create_team, get_team, list_teams, remove_team_member, team_history};
 use workstations::{
-    create_workstation, delete_workstation, get_trace, list_workstations, mark_workstation_down,
-    release_workstation, workstation_changes, workstation_file, workstation_tree,
+    get_trace, list_workstations, workstation_changes, workstation_file, workstation_tree,
 };
 
 #[derive(Clone)]
@@ -274,6 +275,7 @@ pub fn create_router(state: AppState) -> Router {
         // Удаления агента нет — его выключают.
         .route("/agents/:id", get(get_agent).patch(update_agent))
         .route("/agents/:id/enabled", post(set_agent_enabled))
+        .route("/agents/:id/admin", post(set_agent_admin))
         // === Подключения к LLM ===
         // Имя, url API, ключ и модель. Агент ссылается на подключение;
         // без него агент ходит к дефолтной LLM (одно из подключений отмечается
@@ -352,16 +354,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/messages/:id/thread", post(start_message_thread))
         .route("/messages/:id/to-parent", post(post_message_to_parent))
         .route("/messages/:id/artifacts", get(message_artifacts))
-        .route(
-            "/workstations",
-            get(list_workstations).post(create_workstation),
-        )
-        .route(
-            "/workstations/:id",
-            axum::routing::delete(delete_workstation),
-        )
-        .route("/workstations/:id/release", post(release_workstation))
-        .route("/workstations/:id/down", post(mark_workstation_down))
+        .route("/workstations", get(list_workstations))
         // === Просмотр содержимого проекта в воркстейшне ===
         .route("/workstations/:id/tree", get(workstation_tree))
         .route("/workstations/:id/file", get(workstation_file))

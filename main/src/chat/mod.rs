@@ -5,7 +5,7 @@
 //! - `chats` — чаты, участники, закрытие;
 //! - `messages` — сообщения, нити, шаринг, артефакты;
 //! - `sessions` — сессии (чат проекта);
-//! - `stations` — станции: держатель, гости, описание;
+//! - `stations` — станции: папки доступа, описание;
 //! - `rows` — мапперы строк SQL → типы;
 //! - `commands` — команды чата (`#invite` и т.п.) и `@упоминания`;
 //! - `files` — файлы ядра: области (проект, чат, пользователь), папки, адреса.
@@ -105,8 +105,41 @@ impl ChatStore {
                 state TEXT NOT NULL DEFAULT 'creating',
                 secret TEXT,
                 description TEXT NOT NULL DEFAULT '',
-                holder_id INTEGER REFERENCES chat_users(id),
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // Доступ обычного агента к папкам станции. Папка может быть в любом
+        // месте станции; доступ рекурсивный (все дочерние папки тоже).
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS workstation_folders (
+                workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES chat_users(id),
+                folder TEXT NOT NULL,
+                PRIMARY KEY (workstation_id, user_id, folder)
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // Окружение станции: переменные и секреты проекта, переданные на неё
+        // агентом-админом. Значения секретов нужны только ядру для записи в
+        // окружение команд и закрытия `***` в выводе.
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS workstation_env (
+                workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                value TEXT NOT NULL,
+                is_secret INTEGER NOT NULL DEFAULT 0,
+                updated_by INTEGER,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (workstation_id, name)
             )
             "#,
         )
@@ -127,20 +160,6 @@ impl ChatStore {
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 state TEXT NOT NULL DEFAULT 'OPEN',
                 FOREIGN KEY (created_by_id) REFERENCES chat_users(id)
-            )
-            "#,
-        )
-        .execute(&pool)
-        .await?;
-
-        // Гости станций: держатель пускает участника на свою станцию, гость
-        // работает на ней наравне с ним — папок у гостей нет.
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS workstation_guests (
-                workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
-                user_id INTEGER NOT NULL REFERENCES chat_users(id),
-                PRIMARY KEY (workstation_id, user_id)
             )
             "#,
         )
@@ -290,13 +309,6 @@ impl ChatStore {
             )
             .await?;
         store
-            .ensure_column(
-                "workstations",
-                "holder_id",
-                "holder_id INTEGER REFERENCES chat_users(id)",
-            )
-            .await?;
-        store
             .ensure_column("chats", "start_message_id", "start_message_id INTEGER")
             .await?;
         store
@@ -333,21 +345,16 @@ impl ChatStore {
             .drop_column("workstations", "current_session_id")
             .await?;
 
-        // Гость больше не ограничен папкой: колонка папки старых БД уходит.
-        store.drop_column("workstation_guests", "folder").await?;
-
-        // Станция работает на проект чата, где её заняли. Не `project_id`:
-        // эту колонку старых БД миграция выше удаляет.
-        store
-            .ensure_column(
-                "workstations",
-                "taken_project_id",
-                "taken_project_id INTEGER",
-            )
+        // Держателя, гостей и привязки станции к проекту/чату больше нет:
+        // старые таблица и колонки уходят.
+        sqlx::query("DROP TABLE IF EXISTS workstation_guests")
+            .execute(&store.pool)
             .await?;
+        store.drop_column("workstations", "holder_id").await?;
         store
-            .ensure_column("workstations", "taken_chat_id", "taken_chat_id INTEGER")
+            .drop_column("workstations", "taken_project_id")
             .await?;
+        store.drop_column("workstations", "taken_chat_id").await?;
 
         // Доступ команды знает чат агента (проект и файлы чата).
         store
@@ -492,7 +499,8 @@ impl ChatStore {
             "messages",
             "chat_participants",
             "sessions",
-            "workstation_guests",
+            "workstation_folders",
+            "workstation_env",
             "station_tokens",
             "file_nodes",
             "file_areas",

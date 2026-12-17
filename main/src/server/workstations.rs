@@ -1,6 +1,7 @@
-//! Станции (воркстейшны): список с держателями, гостями и описаниями,
-//! подъём и освобождение админом, просмотр содержимого и изменений проекта на
-//! станции (только чтение) и трасса задач агента.
+//! Станции (воркстейшны): список с описаниями, просмотр содержимого и
+//! изменений проекта на станции (только чтение) и трасса задач агента.
+//! Держателя и гостей нет; агент-админ работает на любой станции, обычный —
+//! в выданных папках. Человек-админ станциями сам не управляет.
 
 use axum::{
     body::Body,
@@ -12,8 +13,6 @@ use axum::{
 use serde::Deserialize;
 
 use super::{current_user, AppError, AppState};
-use crate::chat::StationError;
-use crate::cluster::Cluster;
 
 pub(super) async fn get_trace(
     Path(task_id): Path<String>,
@@ -32,165 +31,7 @@ pub(super) async fn list_workstations(
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat::Workstation>>, AppError> {
     current_user(&state, &headers).await?;
-    let mut list = state.chat_store.list_workstations().await?;
-    // Проект станции — по имени: под него станцию заняли.
-    for ws in &mut list {
-        if let Some(project) = ws.project_id {
-            ws.project_name = state
-                .trace_store
-                .get_project(project)
-                .await?
-                .map(|p| p.name);
-        }
-    }
-    Ok(Json(list))
-}
-
-#[derive(Deserialize)]
-pub struct CreateWorkstationRequest {
-    #[serde(default)]
-    pub name: Option<String>,
-    /// Имя k8s-Secret из кластера, монтируемого в под при подъёме.
-    #[serde(default)]
-    pub secret: Option<String>,
-}
-
-/// Создание станции — только для суперпользователя (станции поднимает
-/// человек, интерфейс их не создаёт и не удаляет). Участники получают 403.
-/// Станция поднимается свободной и пустой: её займёт агент и сам поставит
-/// на неё проект.
-pub(super) async fn create_workstation(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(payload): Json<CreateWorkstationRequest>,
-) -> Result<Json<crate::chat::Workstation>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    if !state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false)
-    {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-
-    let name = payload.name.unwrap_or_else(|| "ws".to_string());
-
-    // SSH-ключа aga на станциях нет: в git станции ходят в ядро с доступом
-    // команды агента. Секрет — только явный, из запроса (k8s-Secret).
-    let effective_secret = payload.secret.clone();
-
-    // Воркстейшн — под в Kubernetes: сначала запись, потом сам под.
-    let ws = state
-        .chat_store
-        .create_workstation(&name, effective_secret.as_deref())
-        .await?;
-
-    // Станция пустая: GIT_URL не задан — entrypoint инициализирует пустое
-    // git-репо в /work/project, код проекта ставит агент, занявший станцию.
-    let pod_name = Cluster::pod_name(ws.id);
-    let branch = Cluster::branch_name(ws.id);
-
-    if let Err(e) = state
-        .cluster
-        .create_pod(&pod_name, "", &branch, ws.secret.as_deref())
-        .await
-    {
-        let _ = state
-            .chat_store
-            .set_workstation_state(ws.id, "failed")
-            .await;
-        return Err(AppError::internal(format!(
-            "failed to create workstation pod {pod_name}: {e}"
-        )));
-    }
-
-    // Под уже создан; готовность (Running + пустое git-репо) подтягиваем
-    // ожиданием — под тянет образ, это занимает время.
-    if state.cluster.wait_ready(&pod_name).await.unwrap_or(false) {
-        let _ = state.chat_store.set_workstation_state(ws.id, "ready").await;
-    }
-
-    let created = state
-        .chat_store
-        .get_workstation(ws.id)
-        .await?
-        .ok_or_else(|| AppError::internal(format!("created workstation {} not found", ws.id)))?;
-    Ok(Json(created))
-}
-
-pub(super) async fn delete_workstation(
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<StatusCode, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    if !state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false)
-    {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    // Сначала под, потом запись: если кластер не отдал под — состояние не
-    // трогаем, пользователь повторит.
-    if let Err(e) = state.cluster.delete_pod(&Cluster::pod_name(id)).await {
-        return Err(AppError::internal(format!(
-            "failed to delete workstation pod ws-{id}: {e}"
-        )));
-    }
-    if state.chat_store.delete_workstation(id).await? {
-        Ok(StatusCode::OK)
-    } else {
-        Err(StatusCode::NOT_FOUND.into())
-    }
-}
-
-/// Освободить станцию — только админ: агент застрял и не отпускает. Как и
-/// отпускание держателем, снимает держателя и гостей; файлы и описание
-/// остаются.
-pub(super) async fn release_workstation(
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<crate::chat::Workstation>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    if !state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false)
-    {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    match state.chat_store.free_workstation(id).await {
-        Ok(ws) => Ok(Json(ws)),
-        Err(StationError::NotFound) => Err(StatusCode::NOT_FOUND.into()),
-        Err(e) => Err(AppError::internal(e)),
-    }
-}
-
-/// Отметить упавшую станцию недоступной: занять её нельзя.
-pub(super) async fn mark_workstation_down(
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<StatusCode, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    if !state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false)
-    {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    if state.chat_store.get_workstation(id).await?.is_none() {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
-    state.chat_store.mark_workstation_down(id).await?;
-    Ok(StatusCode::OK)
+    Ok(Json(state.chat_store.list_workstations().await?))
 }
 
 // === Просмотр содержимого проекта в воркстейшне ===

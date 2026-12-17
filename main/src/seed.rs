@@ -218,22 +218,20 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     trace.set_project_git(p3).await?;
 
-    // --- Станции: готовые (контейнеры ws-1/ws-2 dev-стенда). ws-1 держит
-    // alice (её агент-замена занял станцию под backend) и пустила bob
-    // гостем; ws-2 свободна. На этом раскладе стоит e2e (40-agent-cycle).
+    // --- Станции: готовые (контейнеры ws-1/ws-2 dev-стенда). Держателя
+    // и гостей нет: alice выдана папка проекта на ws-1, ws-2 — без папок.
     let ws1 = chat.create_workstation("ws-1", None).await?;
     let ws2 = chat.create_workstation("ws-2", None).await?;
     chat.set_workstation_state(ws1.id, "ready").await?;
     chat.set_workstation_state(ws2.id, "ready").await?;
-    chat.take_workstation(ws1.id, alice).await?;
     chat.describe_workstation(
         ws1.id,
-        alice,
         "backend (example.com/backend.git) в /work/project, ветка feature/auth; \
          Docker для интеграционных тестов",
     )
     .await?;
-    chat.invite_guest(ws1.id, alice, bob).await?;
+    chat.grant_folder(ws1.id, alice, "/work/project").await?;
+    let _ = bob;
 
     // --- Сессия проекта p1: чат проекта, станции у сессии нет.
     let session = chat

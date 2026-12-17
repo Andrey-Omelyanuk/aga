@@ -130,8 +130,8 @@ pub fn docker_exec_args(container: &str, command: &str) -> Vec<String> {
     ]
 }
 
-/// От чьего имени идёт команда в воркстейшне: пользователь станции (служебные
-/// команды ядра) или root — участники станции (держатель и гости).
+/// От чьего имени идёт команда в воркстейшне: пользователь станции `aga`
+/// (обычный агент в выданных папках) или root (агент-админ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunAs {
     Station,
@@ -256,11 +256,10 @@ pub fn tool_specs(stations: bool) -> Vec<serde_json::Value> {
             "type": "function",
             "function": {
                 "name": "shell",
-                "description": "Выполнить команду POSIX sh на станции, где ты держатель или гость. \
-                    Своей станции нет — сначала займи свободную (take_station), иначе команда \
-                    не выполнится. Держатель — хозяин станции: команда от root, cwd /work. Гость \
-                    пишет только в свою папку (она же cwd), остальное читает. Пайпы, \
-                    перенаправления и heredoc разрешены. Возвращает stdout, stderr и код выхода.",
+                "description": "Выполнить команду POSIX sh на станции. Агент-админ работает на \
+                    любой станции от root (cwd /work); обычный агент — только в выданных ему папках \
+                    от пользователя станции aga. Пайпы, перенаправления и heredoc разрешены. \
+                    Возвращает stdout, stderr и код выхода.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -694,8 +693,8 @@ pub struct Agent {
     ask_human_regex: Regex,
     /// Способ исполнения без станций (локальный `sh -c` и тесты).
     executor: Executor,
-    /// Станции агента: команды идут на станцию из вызова, там агент
-    /// держатель или гость. None — агент без станций (фиксированный executor).
+    /// Станции агента: команды идут на станцию из вызова по его доступу.
+    /// None — агент без станций (фиксированный executor).
     stations: Option<std::sync::Arc<dyn Stations>>,
     /// Рабочая область станции (`/work`; тесты — временный каталог).
     station_root: String,
@@ -806,8 +805,8 @@ impl Agent {
         }
     }
 
-    /// Агент на станциях: команды и stdio MCP-серверы — на станциях, где он
-    /// держатель или гость; инструменты управления станциями.
+    /// Агент на станциях: команды и stdio MCP-серверы — на станциях по его
+    /// доступу (админ — root, обычный — выданные папки).
     pub fn with_stations(
         role_config: RoleConfig,
         llm_client: LlmClient,
@@ -1345,18 +1344,16 @@ impl Agent {
         Ok(for_model(&output))
     }
 
-    /// Место команды: у агента на станциях — станция из вызова, где он
-    /// держатель или гость; без станций — фиксированный executor (None).
+    /// Место команды: у агента на станциях — станция из вызова по его
+    /// доступу; без станций — фиксированный executor (None).
     async fn placement(&self, station: Option<String>) -> Result<Option<Placement>, String> {
         let Some(stations) = &self.stations else {
             return Ok(None);
         };
         let Some(station) = station else {
-            return Err(
-                "укажи станцию (station: ws-<номер>) — свою или ту, где ты гость; \
+            return Err("укажи станцию (station: ws-<номер>) — где у тебя доступ; \
                  список — инструмент stations"
-                    .to_string(),
-            );
+                .to_string());
         };
         stations.place(station).await.map(Some)
     }
@@ -1387,9 +1384,9 @@ impl Agent {
         Ok(output)
     }
 
-    /// Процесс команды агента: на станции — от root как есть (держатель и
-    /// гость равны, cwd — рабочая область станции); без станций —
-    /// фиксированным executor'ом как есть.
+    /// Процесс команды агента: на станции — по его доступу (админ — root,
+    /// обычный — песочница выданных папок); без станций — фиксированным
+    /// executor'ом как есть.
     fn process(&self, command: &str, interactive: bool, place: Option<&Placement>) -> Command {
         match place {
             Some(place) => {
@@ -2010,8 +2007,8 @@ mod tests {
 
     // === Агент на станциях: место команды — станция из вызова. ===
 
-    /// Станции-заглушка: запоминает, какие станции просили; держатель на
-    /// любой станции (команда — локальный `sh -c` в `root`), либо отказ.
+    /// Станции-заглушка: запоминает, какие станции просили; админ на любой
+    /// станции (команда — локальный `sh -c` в root), либо отказ.
     struct FakeStations {
         asked: Arc<std::sync::Mutex<Vec<String>>>,
         refuse: Option<String>,
@@ -2033,7 +2030,7 @@ mod tests {
                     Some(reason) => Err(reason),
                     None => Ok(Placement {
                         executor: Executor::Sh,
-                        access: StationAccess::Holder,
+                        access: StationAccess::Admin,
                         core: None,
                         revoke: None,
                         secrets,
@@ -2049,7 +2046,7 @@ mod tests {
                     Some(reason) => Err(reason),
                     None => Ok(Placement {
                         executor: Executor::Sh,
-                        access: StationAccess::Holder,
+                        access: StationAccess::Admin,
                         core: None,
                         revoke: None,
                         secrets: Vec::new(),
@@ -2164,15 +2161,13 @@ mod tests {
     }
 
     #[test]
-    fn common_prompt_tells_holder_to_warn_guests_and_wait_before_restart() {
+    fn common_prompt_describes_admin_agents_and_folders() {
         let prompt = COMMON_PROMPT;
-        assert!(prompt.contains("restart_station"), "{prompt}");
+        assert!(prompt.contains("Агент-админ"), "{prompt}");
+        assert!(prompt.contains("держателя и гостей нет"), "{prompt}");
+        assert!(prompt.contains("apply_station_secret"), "{prompt}");
         assert!(
-            prompt.contains("Перед перезапуском предупреди гостей станции в чате"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("если кому-то нужно срочно закончить, дождись их"),
+            prompt.contains("значение модели не показывается"),
             "{prompt}"
         );
     }
@@ -2215,7 +2210,7 @@ mod tests {
         .with_station_root(&root.to_string_lossy());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         agent.run("t-station", task(), Some(tx)).await.unwrap();
-        // Станцию взяли из вызова; держатель работает в рабочей области станции.
+        // Станция взята из вызова; агент-админ работает на ней от root.
         assert_eq!(asked.lock().unwrap().clone(), vec!["ws-2".to_string()]);
         let step = rx.recv().await.unwrap();
         assert_eq!(step.body, "ws-2$ pwd");
@@ -2233,14 +2228,14 @@ mod tests {
         );
         assert!(tools
             .iter()
-            .any(|t| t["function"]["name"] == "take_station"));
+            .any(|t| t["function"]["name"] == "grant_station_folder"));
         let _ = std::fs::remove_dir_all(&root);
         llm.abort();
         cleanup(&file).await;
     }
 
     #[tokio::test]
-    async fn command_on_station_not_held_or_guested_is_refused_with_reason() {
+    async fn ordinary_agent_without_station_folder_access_is_refused_with_reason() {
         let root = temp_dir("station_refused");
         let marker = root.join("ran");
         let (url, llm, bodies) = mock_llm_seq(vec![
@@ -2250,7 +2245,7 @@ mod tests {
         .await;
         let (store, file) = store().await;
         let (stations, _) = fake_stations(
-            Some("ws-3: на этой станции ты не держатель и не гость"),
+            Some("ws-3: нет доступа к папкам станции — попроси агента-админа"),
             None,
         );
         let agent = Agent::with_stations(
@@ -2272,7 +2267,7 @@ mod tests {
         assert_eq!(last["role"], "tool");
         assert_eq!(
             last["content"],
-            "Команда не выполнена: ws-3: на этой станции ты не держатель и не гость"
+            "Команда не выполнена: ws-3: нет доступа к папкам станции — попроси агента-админа"
         );
         let _ = std::fs::remove_dir_all(&root);
         llm.abort();

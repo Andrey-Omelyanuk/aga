@@ -1,5 +1,5 @@
 //! Переменные окружения и секреты проекта: кто задаёт, кто видит, что
-//! узнаёт держатель станции проекта; CLI `aga env` со станции.
+//! узнают агенты-админы; CLI `aga env` со станции.
 
 use super::*;
 use crate::chat::StationAccess;
@@ -175,11 +175,18 @@ async fn participant_does_not_set_project_secret_even_team_member() {
 }
 
 #[tokio::test]
-async fn secret_value_is_shown_to_nobody_only_its_name() {
+async fn human_admin_sees_project_secret_values() {
     let (state, file) = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     set_secret(&state, &admin(), project, "DB_PASSWORD", "pa55-word").await;
-    for headers in [admin(), alice(), auth_headers("carol", &["participant"])] {
+    // Админ видит значение секрета.
+    let (_, body) = get(&format!("/projects/{project}/env"), &admin(), state.clone()).await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!([{"name": "DB_PASSWORD", "value": "pa55-word", "is_secret": true}])
+    );
+    // Остальным — только имя.
+    for headers in [alice(), auth_headers("carol", &["participant"])] {
         let (_, body) = get(&format!("/projects/{project}/env"), &headers, state.clone()).await;
         assert!(!body.contains("pa55-word"), "{body}");
         assert_eq!(
@@ -204,12 +211,29 @@ async fn variable_with_bad_or_reserved_name_is_not_set() {
     cleanup(&file).await;
 }
 
-// === Держатель станции проекта узнаёт об изменениях ===
+// === Агент-админ узнаёт об изменениях ===
 
-/// Станция ws, занятая bob (член команды) в чате `chat` под проект.
-async fn held_project_station(state: &AppState, project: i64, chat: i64) -> (i64, i64) {
-    let bob_h = auth_headers("bob", &["participant"]);
-    let bob = user_id(state, &bob_h).await;
+async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
+    let uid = state
+        .chat_store
+        .insert_user(name, "bot", false, None, None)
+        .await
+        .unwrap();
+    let id = state
+        .trace_store
+        .create_agent(&crate::trace::AgentSpec {
+            user_id: uid,
+            description: "админ станций".into(),
+            tools: vec!["git".into()],
+            max_iterations: 3,
+            llm_id: None,
+            skills: vec![],
+            mcp: vec![],
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    state.trace_store.set_agent_admin(id, true).await.unwrap();
     let team = state
         .trace_store
         .get_project(project)
@@ -218,32 +242,15 @@ async fn held_project_station(state: &AppState, project: i64, chat: i64) -> (i64
         .unwrap()
         .team_id
         .unwrap();
-    join_team(state, team, bob).await;
-    let ws = state
-        .chat_store
-        .create_workstation("build", None)
-        .await
-        .unwrap();
-    state
-        .chat_store
-        .set_workstation_state(ws.id, "ready")
-        .await
-        .unwrap();
-    state.chat_store.take_workstation(ws.id, bob).await.unwrap();
-    state
-        .chat_store
-        .bind_station(ws.id, Some(project), chat)
-        .await
-        .unwrap();
-    (ws.id, bob)
+    join_team(state, team, uid).await;
+    (uid, id)
 }
 
 #[tokio::test]
-async fn after_project_variable_change_holder_of_each_its_station_gets_message_with_mention_in_chat_where_station_was_taken(
-) {
+async fn admin_agent_gets_notification_when_project_variables_change() {
     let (state, file) = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let (ws, _) = held_project_station(&state, project, chat).await;
+    let _ = admin_agent(&state, "ops", project).await;
     set_var(&state, &alice(), project, "MODE", "dev").await;
     let last = state
         .chat_store
@@ -255,20 +262,18 @@ async fn after_project_variable_change_holder_of_each_its_station_gets_message_w
     assert_eq!(last.author_id, user_id(&state, &alice()).await);
     assert!(
         last.body
-            .starts_with("@bob переменные проекта «app» изменились"),
+            .starts_with("@ops переменные проекта «app» изменились"),
         "{}",
         last.body
     );
-    assert!(last.body.contains(&format!("ws-{ws}")), "{}", last.body);
     cleanup(&file).await;
 }
 
 #[tokio::test]
-async fn after_project_secret_change_holder_of_each_its_station_gets_message_with_mention_in_chat_where_station_was_taken(
-) {
+async fn admin_agent_gets_notification_when_project_secrets_change() {
     let (state, file) = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let (ws, _) = held_project_station(&state, project, chat).await;
+    let _ = admin_agent(&state, "ops", project).await;
     set_secret(&state, &admin(), project, "TOKEN", "secret-value").await;
     let last = state
         .chat_store
@@ -277,54 +282,13 @@ async fn after_project_secret_change_holder_of_each_its_station_gets_message_wit
         .unwrap()
         .pop()
         .unwrap();
-    assert_eq!(last.author_id, user_id(&state, &admin()).await);
     assert!(
         last.body
-            .starts_with("@bob секреты проекта «app» изменились"),
+            .starts_with("@ops секреты проекта «app» изменились"),
         "{}",
         last.body
     );
-    assert!(last.body.contains(&format!("ws-{ws}")), "{}", last.body);
     assert!(!last.body.contains("secret-value"), "{}", last.body);
-    cleanup(&file).await;
-}
-
-#[tokio::test]
-async fn values_on_station_stay_previous_until_restart() {
-    let (mut state, file) = test_state(true).await;
-    // kubectl — заглушка: всё, что ядро сделало бы на станции, — в лог.
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("kubectl.log");
-    let fake = dir.path().join("kubectl");
-    std::fs::write(
-        &fake,
-        format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    state.cluster.kubectl = fake.to_string_lossy().to_string();
-    let (project, chat) = project_with_session(&state).await;
-    held_project_station(&state, project, chat).await;
-    set_var(&state, &alice(), project, "MODE", "dev").await;
-    set_secret(&state, &admin(), project, "TOKEN", "t").await;
-    // Изменение — только сообщение держателю; на станцию ничего не уходит.
-    assert!(
-        !log.exists(),
-        "{}",
-        std::fs::read_to_string(&log).unwrap_or_default()
-    );
-    cleanup(&file).await;
-}
-
-#[tokio::test]
-async fn station_project_shows_in_station_list() {
-    let (state, file) = test_state(true).await;
-    let (project, chat) = project_with_session(&state).await;
-    held_project_station(&state, project, chat).await;
-    let (_, body) = get("/workstations", &alice(), state.clone()).await;
-    let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
-    assert_eq!(list[0]["project_id"], project);
-    assert_eq!(list[0]["project_name"], "app");
     cleanup(&file).await;
 }
 
@@ -369,7 +333,7 @@ async fn on_station(
         token: token.clone(),
     };
     let command = station_command(
-        &StationAccess::Holder,
+        &StationAccess::Admin,
         root.path().to_str().unwrap(),
         Some(&access),
         script,
@@ -462,16 +426,31 @@ async fn agents_have_no_tool_to_set_secret() {
         state.trace_store.project_env(project).await.unwrap(),
         vec![("TOKEN".to_string(), "t0ken-value".to_string())]
     );
-    let names: Vec<String> = crate::agent::tool_specs(true)
+    // Задать секрет агент не может: есть только передача существующего секрета
+    // проекта по имени (значение модели не показывается).
+    let specs = crate::agent::tool_specs(true)
         .into_iter()
         .chain(crate::workstation::station_tool_specs())
+        .collect::<Vec<_>>();
+    let names: Vec<String> = specs
+        .iter()
         .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
         .collect();
     assert!(
         names
             .iter()
-            .all(|n| !n.contains("secret") && !n.contains("env")),
+            .all(|n| !n.contains("set_secret") && !n.contains("set_env")),
         "{names:?}"
+    );
+    let apply = specs
+        .iter()
+        .find(|t| t["function"]["name"] == "apply_station_secret")
+        .unwrap();
+    assert!(
+        apply["function"]["parameters"]["properties"]
+            .get("value")
+            .is_none(),
+        "{apply}"
     );
     server.abort();
     cleanup(&file).await;

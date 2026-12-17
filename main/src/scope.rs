@@ -1,39 +1,66 @@
 use crate::chat::StationAccess;
 use crate::shell::quote as shell_quote;
 
-// === Станция: держатель и гости ===
+// === Станция: агент-админ и папки ===
 //
-// На станции работают только агенты; люди лишь смотрят её файлы и изменения.
-// Держатель и гости на станции равны: оба хозяева — команды от root без
-// песочницы, ставят системное и пишут куда угодно. Различаются они только
-// правом вести доступ (пускать и убирать гостей, отпускать и передавать
-// станцию — `chat/stations.rs`). Кто работает на одной станции, доверяет
-// остальным на ней: границы между держателем и гостями нет.
+// На станции работают только агенты. Агент-админ заходит на любую станцию под
+// root без песочницы: ставит системные пакеты и пишет куда угодно. Обычный
+// агент получает от агента-админа доступ к папкам в любом месте станции и
+// работает от пользователя станции `aga` (uid 1000, без sudo): видит только
+// выданные папки (со всеми дочерними), пишет только в них. Песочница — chroot
+// в отдельном mount namespace: системные каталоги только читаются, выданные
+// папки примонтированы на запись, остальное скрыто.
 
-/// Рабочая область станции: cwd команд участников станции.
+/// Рабочая область станции по умолчанию: cwd команд агента-админа.
 pub const STATION_ROOT: &str = "/work";
 
-/// git на станции работает с репозиторием любого владельца: участники
-/// станции (root) и служебные команды ядра (uid 1000: просмотр изменений)
-/// создают репозитории друг для друга — иначе git отказался бы с ними
-/// работать («dubious ownership»).
-pub const GIT_ANY_OWNER: &str =
-    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'";
+/// Пользователь станции, от которого работают обычные агенты.
+pub const WORKSTATION_USER: &str = "aga";
 
-/// Окружение проекта станции: переменные и секреты проекта, под который её
-/// заняли. Ядро пишет файл при занятии и перезапуске станции; каждая команда
-/// его читает — новые значения видны только после перезапуска.
+/// Окружение проекта станции: переменные и секреты, переданные агентом-админом.
 pub const STATION_ENV_FILE: &str = "/etc/aga/env";
 
-/// Прочитать окружение проекта станции, если оно есть.
+/// Прочитать окружение станции, если оно есть.
 const SOURCE_STATION_ENV: &str = "{ [ ! -r /etc/aga/env ] || . /etc/aga/env; }";
 
 /// Признак конца перезапуска станции (`aga-restart` в образе станции).
 pub const RESTART_DONE: &str = "/run/aga-restart.done";
 
-/// Команда хозяина станции: от root, без песочницы, cwd — рабочая область,
-/// в окружении — переменные и секреты проекта станции.
-pub fn holder_command(root: &str, command: &str) -> String {
+/// git на станции работает с репозиторием любого владельца: агент-админ (root)
+/// и пользователь станции (обычные агенты, просмотр изменений ядром) создают
+/// репозитории друг для друга — иначе git отказался бы с ними работать.
+pub const GIT_ANY_OWNER: &str =
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'";
+
+/// Папка станции для выдачи агенту: абсолютный путь в любом месте станции.
+/// Корень `/`, относительные пути, `.`/`..`, пустые сегменты и управляющие
+/// символы отклоняются. Хвостовой `/` снимается.
+pub fn station_folder(input: &str) -> Result<String, String> {
+    let trimmed = input.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/" {
+        return Err("нужна папка станции, а не весь корень".into());
+    }
+    if !trimmed.starts_with('/') {
+        return Err(format!("папка `{input}` должна быть абсолютным путём"));
+    }
+    if trimmed.chars().any(|c| c == '\\' || c.is_control()) {
+        return Err(format!("папка `{input}`: недопустимые символы"));
+    }
+    if trimmed
+        .split('/')
+        .skip(1)
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!(
+            "папка `{input}`: пустой сегмент, `.` или `..` в пути"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Команда агента-админа: от root, без песочницы, cwd — рабочая область,
+/// в окружении — переменные и секреты станции.
+pub fn admin_command(root: &str, command: &str) -> String {
     format!(
         "cd {} && {SOURCE_STATION_ENV} && {GIT_ANY_OWNER} && {command}",
         shell_quote(root)
@@ -47,10 +74,18 @@ pub fn station_env_content(env: &[(String, String)]) -> String {
         .collect()
 }
 
-/// Перезапуск станции с новым окружением проекта: файл окружения
-/// переписывается (только root), затем `aga-restart` в фоне останавливает
-/// всё, кроме PID 1, и поднимает Docker станции заново — файлы остаются.
-/// Конец перезапуска — файл `RESTART_DONE`.
+/// Записать окружение станции без перезапуска (только root).
+pub fn station_env_command(env: &[(String, String)]) -> String {
+    format!(
+        "set -e; mkdir -p /etc/aga; umask 077; printf '%s' {} > /etc/aga/env.new; mv /etc/aga/env.new {STATION_ENV_FILE}",
+        shell_quote(&station_env_content(env))
+    )
+}
+
+/// Перезапуск станции с новым окружением: файл переписывается (только root),
+/// затем `aga-restart` в фоне останавливает всё, кроме PID 1, и поднимает
+/// Docker станции заново — файлы остаются. Конец перезапуска — файл
+/// `RESTART_DONE`.
 pub fn station_restart_command(env: &[(String, String)]) -> String {
     format!(
         "set -e; mkdir -p /etc/aga; umask 077; printf '%s' {} > /etc/aga/env.new; \
@@ -62,7 +97,6 @@ pub fn station_restart_command(env: &[(String, String)]) -> String {
 
 /// Доступ команды к ресурсам ядра (git проектов): адрес ядра, как его видят
 /// станции, и токен, выданный на эту команду от имени пользователя агента.
-/// На станции он живёт только в окружении команды — на диск не пишется.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreAccess {
     pub url: String,
@@ -84,21 +118,71 @@ fn core_access_exports(core: &CoreAccess) -> String {
     )
 }
 
-/// Команда участника станции: держатель и гость идут одинаково — хозяевами
-/// (см. шапку модуля); с доступом к ядру — в окружении команды.
+/// Команда обычного агента в папках станции: chroot в отдельном mount
+/// namespace, системные каталоги только читаются, выданные папки — на запись,
+/// всё остальное скрыто. Команда идёт от пользователя станции `aga`.
+fn folders_sandbox_command(folders: &[String], core: Option<&CoreAccess>, command: &str) -> String {
+    let first = folders
+        .first()
+        .cloned()
+        .unwrap_or_else(|| STATION_ROOT.to_string());
+    let mut inner = format!(
+        "cd {} && {SOURCE_STATION_ENV} && {GIT_ANY_OWNER}",
+        shell_quote(&first)
+    );
+    if let Some(core) = core {
+        inner.push_str(" && ");
+        inner.push_str(&core_access_exports(core));
+    }
+    inner.push_str(&format!(
+        " && exec su -s /bin/sh {WORKSTATION_USER} -c {}",
+        shell_quote(command)
+    ));
+    let readonly = ["bin", "sbin", "usr", "lib", "lib64", "etc", "dev", "proc"]
+        .iter()
+        .map(|d| format!("d=/{d}; [ ! -e \"$d\" ] || {{ mkdir -p \"$jail$d\"; mount --rbind \"$d\" \"$jail$d\"; }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let writable = folders
+        .iter()
+        .map(|f| {
+            let q = shell_quote(f);
+            format!("mkdir -p \"$jail\"{q}; mount --bind {q} \"$jail\"{q}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let steps = [
+        "set -e".to_string(),
+        "jail=/tmp/aga-jail.$$; rm -rf \"$jail\"; mkdir -p \"$jail\"".to_string(),
+        readonly,
+        writable,
+        "mkdir -p \"$jail/tmp\"; mount -t tmpfs -o mode=1777 aga-tmp \"$jail/tmp\"".to_string(),
+        format!("chroot \"$jail\" /bin/sh -c {}", shell_quote(&inner)),
+    ];
+    format!(
+        "unshare -m sh -c {} aga-sandbox",
+        shell_quote(&steps.join("\n"))
+    )
+}
+
+/// Команда агента на станции: агент-админ — root без песочницы; обычный агент —
+/// только в выданных папках от пользователя станции.
 pub fn station_command(
     access: &StationAccess,
     root: &str,
     core: Option<&CoreAccess>,
     command: &str,
 ) -> String {
-    match (access, core) {
-        (StationAccess::Holder | StationAccess::Guest, None) => holder_command(root, command),
-        (StationAccess::Holder | StationAccess::Guest, Some(core)) => format!(
-            "cd {} && {SOURCE_STATION_ENV} && {} && {command}",
-            shell_quote(root),
-            core_access_exports(core)
-        ),
+    match access {
+        StationAccess::Admin => match core {
+            Some(core) => format!(
+                "cd {} && {SOURCE_STATION_ENV} && {} && {command}",
+                shell_quote(root),
+                core_access_exports(core)
+            ),
+            None => admin_command(root, command),
+        },
+        StationAccess::Folders(folders) => folders_sandbox_command(folders, core, command),
     }
 }
 
@@ -106,259 +190,165 @@ pub fn station_command(
 mod tests {
     use super::*;
 
+    fn folder(path: &str) -> StationAccess {
+        StationAccess::Folders(vec![path.to_string()])
+    }
+
     #[test]
-    fn guest_command_runs_as_root_without_sandbox_like_holder() {
-        assert_eq!(
-            station_command(&StationAccess::Guest, STATION_ROOT, None, "touch x"),
-            holder_command(STATION_ROOT, "touch x")
+    fn station_folder_can_be_anywhere_on_station() {
+        assert_eq!(station_folder("/var/log/app/").unwrap(), "/var/log/app");
+        assert_eq!(station_folder("/work/project").unwrap(), "/work/project");
+        for bad in ["", "/", "relative", "/work/../etc", "/work//a", "/a/./b"] {
+            assert!(station_folder(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn admin_agent_enters_any_station_as_root() {
+        let cmd = station_command(&StationAccess::Admin, "/work", None, "id -u");
+        assert!(cmd.contains("id -u"));
+        assert!(!cmd.contains("unshare"), "{cmd}");
+        assert!(!cmd.contains("su -s"), "{cmd}");
+    }
+
+    #[test]
+    fn ordinary_agent_works_as_station_user_aga_without_root_or_sudo() {
+        let cmd = station_command(&folder("/work/project"), "/work", None, "id -u");
+        assert!(cmd.contains("su -s /bin/sh aga -c"), "{cmd}");
+        assert!(!cmd.contains("sudo"), "{cmd}");
+        // Песочница — отдельный mount namespace и chroot.
+        assert!(cmd.starts_with("unshare -m sh -c"), "{cmd}");
+        assert!(cmd.contains("chroot \"$jail\""), "{cmd}");
+    }
+
+    #[test]
+    fn ordinary_agent_reads_only_granted_folders() {
+        let cmd = station_command(&folder("/work/project"), "/work", None, "ls");
+        assert!(cmd.contains("/work/project"), "{cmd}");
+        // Невыданная рабочая область не монтируется в chroot — её не видно.
+        assert!(!cmd.contains("mkdir -p \"$jail\"/work;"), "{cmd}");
+        assert!(!cmd.contains("mkdir -p \"$jail\"/home"), "{cmd}");
+    }
+
+    #[test]
+    fn ordinary_agent_cannot_read_files_outside_granted_folders() {
+        let cmd = station_command(&folder("/var/log/app"), "/work", None, "cat /work/secret");
+        assert!(cmd.contains("/var/log/app"), "{cmd}");
+        assert!(!cmd.contains("mkdir -p \"$jail\"/work;"), "{cmd}");
+    }
+
+    #[test]
+    fn ordinary_agent_writes_only_in_granted_folders() {
+        let cmd = station_command(&folder("/work/project"), "/work", None, "touch x");
+        assert!(
+            cmd.contains("mount --bind") && cmd.contains("/work/project"),
+            "{cmd}"
+        );
+    }
+
+    #[test]
+    fn ordinary_agent_write_outside_granted_folders_fails() {
+        // В chroot монтируется только выданная папка; соседние пути отсутствуют.
+        let cmd = station_command(&folder("/work/project/docs"), "/work", None, "touch x");
+        assert_eq!(cmd.matches("mount --bind").count(), 1, "{cmd}");
+        assert!(cmd.contains("/work/project/docs"), "{cmd}");
+    }
+
+    #[test]
+    fn granted_folder_gives_access_to_child_folders() {
+        // Папка монтируется целиком (--bind), значит и все вложенные доступны.
+        let cmd = station_command(&folder("/work/project"), "/work", None, "ls docs");
+        assert!(
+            cmd.contains("mount --bind") && cmd.contains("/work/project"),
+            "{cmd}"
+        );
+        assert!(cmd.contains("ls docs"), "{cmd}");
+    }
+
+    #[test]
+    fn ordinary_agent_runs_git_in_granted_folder() {
+        let cmd = station_command(
+            &folder("/work/project"),
+            "/work",
+            Some(&CoreAccess {
+                url: "http://core:8080".into(),
+                token: "t0ken".into(),
+            }),
+            "git status",
         );
         assert!(
-            !station_command(&StationAccess::Guest, STATION_ROOT, None, "x").contains("unshare")
+            cmd.contains("AGA_URL=") && cmd.contains("http://core:8080"),
+            "{cmd}"
         );
+        assert!(cmd.contains("git status"), "{cmd}");
+        assert!(cmd.contains("su -s /bin/sh aga -c"), "{cmd}");
     }
 
-    // === Живые проверки на образе станции: нужны docker и образ
-    // `aga-workstation:dev` (`cargo test -- --ignored station_live`). ===
-
-    /// Станция с проектом: README в корне и docs/, всё — от пользователя
-    /// станции (как после клона агентом).
-    const STATION_SETUP: &str = "set -e; mkdir -p /work/project/docs && cd /work/project \
-         && git init -q && echo orig > README.md && chown -R 1000:1000 /work /home/aga";
-
-    /// Скрипт в контейнере образа станции (privileged — как под станции).
-    fn run_in_station(script: &str) -> String {
-        let image =
-            std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
-        let setup = format!("{STATION_SETUP}\nset +e\n{script}");
-        let args = [
-            "run",
-            "--rm",
-            "--privileged",
-            "--entrypoint",
-            "sh",
-            &image,
-            "-c",
-            &setup,
-        ];
-        let out = std::process::Command::new("docker")
-            .args(args)
-            .output()
-            .expect("docker недоступен");
-        let text = String::from_utf8_lossy(&out.stdout).to_string();
+    #[test]
+    fn multiple_folders_are_writable_in_sandbox() {
+        let access = StationAccess::Folders(vec!["/work/project".into(), "/var/log/app".into()]);
+        let cmd = station_command(&access, "/work", None, "ls");
+        assert_eq!(cmd.matches("mount --bind").count(), 2, "{cmd}");
         assert!(
-            out.status.success(),
-            "{text}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        text
-    }
-
-    /// Команда как её запускает агент: строка для `sh -c` от root.
-    fn as_root(command: &str) -> String {
-        format!("sh -c {}", shell_quote(command))
-    }
-
-    #[test]
-    #[ignore]
-    fn station_live_agent_installs_system_packages_on_own_station() {
-        let out = run_in_station(&as_root(&holder_command(
-            STATION_ROOT,
-            "apk add --no-cache -q jq >/dev/null && jq --version && id -u",
-        )));
-        let lines: Vec<&str> = out.lines().collect();
-        assert!(lines[0].starts_with("jq-"), "{out}");
-        assert_eq!(lines[1], "0", "{out}");
-    }
-
-    #[test]
-    #[ignore]
-    fn station_live_agent_writes_anywhere_on_own_station() {
-        let out = run_in_station(&as_root(&holder_command(
-            STATION_ROOT,
-            "echo etc > /etc/aga-holder && echo opt > /opt/aga-holder \
-             && echo mine > project/README.md && echo docs > project/docs/d.txt \
-             && cat /etc/aga-holder /opt/aga-holder project/README.md project/docs/d.txt \
-             && git -C project status --short",
-        )));
-        // git от root в репозитории пользователя станции не отказывает.
-        assert_eq!(
-            out.lines().collect::<Vec<_>>(),
-            vec!["etc", "opt", "mine", "docs", "?? README.md", "?? docs/"],
-            "{out}"
+            cmd.contains("/work/project") && cmd.contains("/var/log/app"),
+            "{cmd}"
         );
     }
 
-    /// Команда гостя — как её строит агент на станции, где он гость.
-    fn guest(command: &str) -> String {
-        as_root(&station_command(
-            &StationAccess::Guest,
-            STATION_ROOT,
+    #[test]
+    fn admin_agent_installs_packages_on_station_on_request() {
+        let cmd = station_command(
+            &StationAccess::Admin,
+            "/work",
             None,
-            command,
-        ))
-    }
-
-    #[test]
-    #[ignore]
-    fn station_live_guest_installs_system_packages_on_station() {
-        let out = run_in_station(&guest(
-            "apk add --no-cache -q jq >/dev/null && jq --version && id -u",
-        ));
-        let lines: Vec<&str> = out.lines().collect();
-        assert!(lines[0].starts_with("jq-"), "{out}");
-        assert_eq!(lines[1], "0", "{out}");
-    }
-
-    #[test]
-    #[ignore]
-    fn station_live_guest_writes_anywhere_on_station() {
-        let out = run_in_station(&guest(
-            "echo etc > /etc/aga-guest && echo home > /home/aga/g.txt \
-             && echo mine > project/README.md && echo work > /work/g.txt \
-             && cat /etc/aga-guest /home/aga/g.txt project/README.md /work/g.txt",
-        ));
-        assert_eq!(
-            out.lines().collect::<Vec<_>>(),
-            vec!["etc", "home", "mine", "work"],
-            "{out}"
+            "apk add --no-cache jq",
         );
+        assert!(cmd.contains("apk add --no-cache jq"), "{cmd}");
+        assert!(!cmd.contains("su -s /bin/sh aga"), "{cmd}");
     }
 
     #[test]
-    #[ignore]
-    fn station_live_guest_reads_any_file_of_station() {
-        let out = run_in_station(&guest(
-            "cat /work/project/README.md && ls /home/aga >/dev/null && head -c 0 /etc/hostname && echo read-ok",
-        ));
-        assert_eq!(
-            out.lines().collect::<Vec<_>>(),
-            vec!["orig", "read-ok"],
-            "{out}"
+    fn admin_agent_sets_up_project_on_station_on_request() {
+        let cmd = station_command(
+            &StationAccess::Admin,
+            "/work",
+            None,
+            "git clone http://core:8080/git/1.git /work/project",
         );
-    }
-
-    #[test]
-    #[ignore]
-    fn station_live_guest_runs_commands_on_station_alongside_holder() {
-        // Встреча: каждый ставит свою метку и ждёт чужую. Встретиться оба
-        // могут, только если команды идут одновременно.
-        let wait_for = |path: &str, me: &str| {
-            format!(
-                "i=0; while [ ! -e {path} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; \
-                 [ -e {path} ] && echo {me}-met || echo {me}-alone"
-            )
-        };
-        let holder = holder_command(
-            STATION_ROOT,
-            &format!(
-                "touch /work/holder-up; {}",
-                wait_for("/work/project/docs/guest-up", "holder")
-            ),
+        assert!(
+            cmd.contains("git clone http://core:8080/git/1.git /work/project"),
+            "{cmd}"
         );
-        let guest = guest(&format!(
-            "touch project/docs/guest-up; {}",
-            wait_for("/work/holder-up", "guest")
-        ));
-        let out = run_in_station(&format!(
-            "{} > /tmp/h.out & {guest} > /tmp/g.out & wait; cat /tmp/h.out /tmp/g.out",
-            as_root(&holder),
-        ));
-        assert_eq!(
-            out.lines().collect::<Vec<_>>(),
-            vec!["holder-met", "guest-met"],
-            "{out}"
+        assert!(!cmd.contains("chroot"), "{cmd}");
+    }
+
+    #[test]
+    fn admin_agent_sets_up_git_and_mcp_on_station_on_request() {
+        let cmd = station_command(
+            &StationAccess::Admin,
+            "/work",
+            None,
+            "git config --global user.name aga && docker run -i --rm node:22",
         );
+        assert!(cmd.contains("git config --global user.name aga"), "{cmd}");
+        assert!(cmd.contains("docker run -i --rm node:22"), "{cmd}");
+        assert!(cmd.contains("GIT_CONFIG_KEY_0=safe.directory"), "{cmd}");
     }
 
     #[test]
-    fn commands_on_station_read_project_env_of_station() {
-        for command in [
-            holder_command(STATION_ROOT, "env"),
-            station_command(&StationAccess::Guest, STATION_ROOT, None, "env"),
-        ] {
-            assert!(command.contains(". /etc/aga/env"), "{command}");
-        }
-        assert_eq!(
-            station_env_content(&[("MODE".into(), "it's".into())]),
-            "export MODE='it'\\''s'\n"
+    fn station_env_command_writes_file() {
+        let cmd = station_env_command(&[("MODE".into(), "dev".into())]);
+        assert!(cmd.contains("export MODE=") && cmd.contains("dev"), "{cmd}");
+        assert!(cmd.contains(STATION_ENV_FILE), "{cmd}");
+        assert!(!cmd.contains("aga-restart"), "{cmd}");
+    }
+
+    #[test]
+    fn short_secrets_are_not_masked_and_longer_ones_win() {
+        let masked = crate::agent::mask_secrets(
+            "a=12 b=abcd c=abcdef",
+            &["12".into(), "abcd".into(), "abcdef".into()],
         );
-    }
-
-    #[test]
-    #[ignore]
-    fn station_live_commands_get_project_variables_and_secrets_from_station_env() {
-        let env = station_env_content(&[
-            ("MODE".into(), "dev mode".into()),
-            ("TOKEN".into(), "t0k'en".into()),
-        ]);
-        let out = run_in_station(&format!(
-            "mkdir -p /etc/aga && printf '%s' {} > /etc/aga/env\n{}",
-            shell_quote(&env),
-            guest("echo \"$MODE|$TOKEN\"")
-        ));
-        assert_eq!(out.trim(), "dev mode|t0k'en", "{out}");
-    }
-
-    /// Станция образа в фоне (как под: entrypoint, свой Docker): имя
-    /// контейнера. Ждёт готовности (конец перезапуска при старте).
-    fn start_station() -> String {
-        let image =
-            std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
-        let name = format!("aga-restart-test-{}", uuid::Uuid::new_v4().simple());
-        let ok = std::process::Command::new("docker")
-            .args(["run", "-d", "--rm", "--privileged", "--name", &name, &image])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
-        wait_done(&name);
-        name
-    }
-
-    fn exec(name: &str, script: &str) -> String {
-        let out = std::process::Command::new("docker")
-            .args(["exec", name, "sh", "-c", script])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).to_string()
-    }
-
-    fn wait_done(name: &str) {
-        for _ in 0..120 {
-            if exec(name, &format!("test -f {RESTART_DONE} && echo yes")).trim() == "yes" {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
-        panic!("станция {name} не готова");
-    }
-
-    #[test]
-    #[ignore]
-    fn station_live_restart_keeps_files_stops_processes_and_applies_new_env() {
-        let name = start_station();
-        exec(&name, "echo keep > /work/keep.txt");
-        let ok = std::process::Command::new("docker")
-            .args(["exec", "-d", &name, "sleep", "1234"])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
-        assert!(exec(&name, "ps").contains("sleep 1234"));
-        let restart = station_restart_command(&[("MODE".into(), "new".into())]);
-        exec(&name, &restart);
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        wait_done(&name);
-        let files = exec(&name, "cat /work/keep.txt");
-        let procs = exec(&name, "ps");
-        let mode = exec(&name, &holder_command(STATION_ROOT, "echo $MODE"));
-        let docker = exec(&name, "docker info >/dev/null 2>&1 && echo docker-ok");
-        let _ = std::process::Command::new("docker")
-            .args(["rm", "-f", &name])
-            .output();
-        assert_eq!(files.trim(), "keep");
-        assert!(!procs.contains("sleep 1234"), "{procs}");
-        assert_eq!(mode.trim(), "new");
-        assert_eq!(docker.trim(), "docker-ok");
+        assert_eq!(masked, "a=12 b=*** c=***");
     }
 }

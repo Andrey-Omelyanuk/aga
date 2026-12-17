@@ -124,6 +124,31 @@ impl TraceStore {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Назначить или снять с агента флаг админа. Агента нет — false.
+    pub async fn set_agent_admin(&self, id: i64, is_admin: bool) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("UPDATE agents SET is_admin = ? WHERE id = ?")
+            .bind(is_admin as i64)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Все агенты-админы.
+    pub async fn list_admin_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
+        let rows = sqlx::query(&format!(
+            "SELECT {} FROM agents WHERE is_admin = 1 ORDER BY id",
+            Self::AGENT_COLUMNS
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut agents = Vec::new();
+        for r in &rows {
+            agents.push(self.load_agent(r).await?);
+        }
+        Ok(agents)
+    }
+
     async fn load_agent(&self, row: &sqlx::sqlite::SqliteRow) -> Result<AgentDef, sqlx::Error> {
         let id: i64 = row.get("id");
         let tools_json: String = row.get("tools");
@@ -157,11 +182,12 @@ impl TraceStore {
             skills,
             mcp,
             enabled: row.get("enabled"),
+            is_admin: row.get::<i64, _>("is_admin") != 0,
         })
     }
 
     const AGENT_COLUMNS: &'static str =
-        "id, user_id, description, tools, max_iterations, llm_id, enabled";
+        "id, user_id, description, tools, max_iterations, llm_id, enabled, is_admin";
 
     pub async fn list_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
         let rows = sqlx::query(&format!(

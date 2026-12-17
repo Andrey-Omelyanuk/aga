@@ -500,7 +500,7 @@ async fn on_station(
         token: token.clone(),
     };
     let command = station_command(
-        &StationAccess::Holder,
+        &StationAccess::Admin,
         root.path().to_str().unwrap(),
         Some(&access),
         script,
@@ -747,7 +747,7 @@ fn station_has_no_storage_keys() {
         token: "tok".into(),
     };
     let command = station_command(
-        &StationAccess::Holder,
+        &StationAccess::Admin,
         "/work",
         Some(&access),
         "aga files ls",

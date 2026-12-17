@@ -1,7 +1,7 @@
 use crate::agent::{execute_via_executor, Executor};
 
-/// Команда ядра в репозитории станции: репозиторий мог создать держатель от
-/// root, а ядро читает от пользователя станции (`scope::GIT_ANY_OWNER`).
+/// Команда ядра в репозитории станции: репозиторий мог создать агент-админ
+/// от root, а ядро читает от пользователя станции (`scope::GIT_ANY_OWNER`).
 async fn exec(
     executor: &Executor,
     command: &str,
@@ -395,13 +395,13 @@ mod tests {
         assert!(s.diff.trim().is_empty());
     }
 
-    /// Живая проверка: проект поставил держатель станции (от root), изменения
+    /// Живая проверка: проект поставил агент-админ (от root), изменения
     /// ядро читает от пользователя станции — git не отказывает («dubious
     /// ownership»). Нужны docker и образ `aga-workstation:dev`:
     /// `cargo test -- --ignored station_live`.
     #[tokio::test]
     #[ignore]
-    async fn station_live_changes_show_project_set_up_by_holder() {
+    async fn station_live_changes_show_project_set_up_by_admin_agent() {
         let image =
             std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
         let name = format!("aga-changes-{}", uuid::Uuid::new_v4());
@@ -437,7 +437,7 @@ mod tests {
         .unwrap();
         assert!(prep.status.success());
         // Держатель (root) ставит проект: репозиторий и коммит — от root.
-        let setup = crate::scope::holder_command(
+        let setup = crate::scope::admin_command(
             "/work",
             "mkdir -p project && cd project && git init -q -b main \
              && echo base > README.md && git add . \

@@ -58,6 +58,19 @@ pub struct TraceStore {
     pool: SqlitePool,
 }
 
+/// Есть ли колонка в таблице (PRAGMA table_info).
+async fn table_has_column(
+    pool: &SqlitePool,
+    table: &str,
+    column: &str,
+) -> Result<bool, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.iter().any(|r| r.get::<String, _>("name") == column))
+}
+
 impl Clone for TraceStore {
     fn clone(&self) -> Self {
         Self {
@@ -311,7 +324,8 @@ impl TraceStore {
         .await?;
 
         // Агент привязан к пользователю чата (user_id уникален — у
-        // пользователя не больше одного агента) и отвечает за него.
+        // пользователя не больше одного агента) и отвечает за него. is_admin —
+        // агент-админ: root на любой станции и раздача доступа к папкам.
         sqlx::query(
             r#"
             CREATE TABLE IF NOT EXISTS agents (
@@ -322,12 +336,19 @@ impl TraceStore {
                 max_iterations INTEGER NOT NULL DEFAULT 3,
                 llm_id INTEGER,
                 enabled INTEGER NOT NULL DEFAULT 1,
+                is_admin INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (llm_id) REFERENCES llm_connections(id) ON DELETE SET NULL
             )
             "#,
         )
         .execute(&pool)
         .await?;
+        // Миграция старых БД: флаг агента-админа.
+        if !table_has_column(&pool, "agents", "is_admin").await? {
+            sqlx::query("ALTER TABLE agents ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+                .execute(&pool)
+                .await?;
+        }
 
         // Каталог MCP-серверов и их привязка к агентам (как скиллы: по id,
         // переименование не рвёт ссылку, удаление отвязывает каскадом).

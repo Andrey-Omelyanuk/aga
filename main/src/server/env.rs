@@ -2,11 +2,10 @@
 //!
 //! Переменные задают члены команды проекта (и их агенты — со станции CLI
 //! `aga env set`), видят все. Секреты задаёт только админ в интерфейсе;
-//! значение секрета не видит никто — только имя. На станции переменные и
-//! секреты — в окружении команд её проекта, но появляются только после
-//! перезапуска станции: после изменения держатель каждой станции проекта
-//! получает сообщение с упоминанием в чате, где станцию занял, — от имени
-//! того, кто изменил, — и сам выбирает время перезапуска.
+//! значение секрета видит админ, остальным — только имя; модели агента-админа
+//! значение секрета не показывается. На станции переменные и секреты передаёт
+//! агент-админ по просьбе (инструментом); при их изменении он получает
+//! уведомление и перезапускает станции с новыми значениями.
 
 use axum::{
     body::Bytes,
@@ -52,17 +51,23 @@ async fn can_set_variable(state: &AppState, project_id: i64, user_id: i64) -> bo
     crate::access::in_project_team(&state.trace_store, project_id, user_id).await
 }
 
-/// Держателю каждой занятой станции проекта — сообщение с упоминанием в
-/// чате, где станцию заняли, от имени того, кто изменил окружение: новые
-/// значения будут на станции только после перезапуска.
-pub(super) async fn notify_holders(
+/// Агентам-админам — сообщение в чате проекта об изменении переменных или
+/// секретов: новые значения они передают на станции и перезапускают их.
+/// Значения секретов в сообщение не попадают.
+pub(super) async fn notify_admin_agents(
     state: &AppState,
     project_id: i64,
     actor: i64,
     what: &str,
     origin: &str,
 ) {
-    let Ok(stations) = state.chat_store.project_stations(project_id).await else {
+    let Ok(agents) = state.trace_store.list_admin_agents().await else {
+        return;
+    };
+    if agents.is_empty() {
+        return;
+    }
+    let Ok(Some(chat)) = state.chat_store.first_project_chat(project_id).await else {
         return;
     };
     let project = state
@@ -73,14 +78,18 @@ pub(super) async fn notify_holders(
         .flatten()
         .map(|p| p.name)
         .unwrap_or_default();
-    for ws in stations {
-        let (Some(holder), Some(chat)) = (ws.holder_name.as_ref(), ws.taken_chat_id) else {
-            continue;
-        };
+    for agent in agents {
+        let name = state
+            .chat_store
+            .get_user(agent.user_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|u| u.name)
+            .unwrap_or_else(|| format!("#{}", agent.user_id));
         let body = format!(
-            "@{holder} {what} проекта «{project}» изменились — на станции ws-{} новые значения \
-             будут после перезапуска (restart_station). Перед перезапуском предупреди гостей.",
-            ws.id
+            "@{name} {what} проекта «{project}» изменились — передай новые значения на станции \
+             и перезапусти их (restart_station)."
         );
         match state
             .chat_store
@@ -89,24 +98,31 @@ pub(super) async fn notify_holders(
         {
             Ok(Some(msg)) => state.centrifuge.publish_message(chat, msg.id, actor).await,
             Ok(None) => {}
-            Err(e) => tracing::warn!("оповещение держателя ws-{}: {e}", ws.id),
+            Err(e) => tracing::warn!("оповещение агента-админа {name}: {e}"),
         }
     }
 }
 
-/// Переменные и секреты проекта: любому участнику; у секрета — только имя.
+/// Переменные и секреты проекта: любому участнику; значения секретов видит
+/// только админ.
 pub(super) async fn list_env(
     State(state): State<AppState>,
     Path(project_id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ProjectVar>>, AppError> {
-    current_user(&state, &headers).await?;
+    let user_id = current_user(&state, &headers).await?;
     state
         .trace_store
         .get_project(project_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(state.trace_store.project_vars(project_id).await?))
+    let is_admin = state.chat_store.is_super_user(user_id).await?;
+    Ok(Json(
+        state
+            .trace_store
+            .project_vars_for(project_id, is_admin)
+            .await?,
+    ))
 }
 
 /// Задать переменную проекта: член команды проекта (403 иначе).
@@ -131,7 +147,7 @@ pub(super) async fn set_variable(
         .set_project_var(project_id, &name, &payload.value, false, user_id)
         .await
         .map_err(env_error)?;
-    notify_holders(&state, project_id, user_id, "переменные", "user").await;
+    notify_admin_agents(&state, project_id, user_id, "переменные", "user").await;
     Ok(Json(state.trace_store.project_vars(project_id).await?))
 }
 
@@ -154,7 +170,7 @@ pub(super) async fn set_secret(
         .set_project_var(project_id, &name, &payload.value, true, user_id)
         .await
         .map_err(env_error)?;
-    notify_holders(&state, project_id, user_id, "секреты", "user").await;
+    notify_admin_agents(&state, project_id, user_id, "секреты", "user").await;
     Ok(Json(state.trace_store.project_vars(project_id).await?))
 }
 
@@ -253,7 +269,7 @@ pub(super) async fn station_set(
         .await
     {
         Ok(()) => {
-            notify_holders(&state, project, user_id, "переменные", "agent").await;
+            notify_admin_agents(&state, project, user_id, "переменные", "agent").await;
             text(
                 StatusCode::OK,
                 format!(

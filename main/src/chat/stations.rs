@@ -1,21 +1,16 @@
-//! Станции: поднимает человек (админ через API), занимают агенты. У станции
-//! один держатель — пользователь, которого обслуживает занявший агент; он
-//! пускает гостей. Гость на станции работает наравне с держателем, а доступ
-//! (гости, отпускание, передача) ведёт только держатель. Отпускание и
-//! передача ничего на станции не стирают: файлы и описание остаются
-//! следующему.
+//! Станции: держателя и гостей нет. Агент-админ работает на любой станции от
+//! root и выдаёт обычным агентам доступ к папкам в любом месте станции; папка
+//! открывает и все дочерние. Станция не привязана к проекту или чату.
 
 use super::rows::*;
 use super::*;
 use chrono::Utc;
 
-const WORKSTATION_SELECT: &str = "SELECT w.id, w.name, w.state, w.secret, w.description, \
-     w.holder_id, u.name AS holder_name, u.kind AS holder_kind, w.taken_project_id, \
-     w.taken_chat_id, w.created_at \
-     FROM workstations w LEFT JOIN chat_users u ON u.id = w.holder_id";
+const WORKSTATION_SELECT: &str =
+    "SELECT w.id, w.name, w.state, w.secret, w.description, w.created_at FROM workstations w";
 
 impl ChatStore {
-    /// Создать запись о станции: свободной, пустой, без описания.
+    /// Создать запись о станции: пустой, без описания.
     pub async fn create_workstation(
         &self,
         name: &str,
@@ -38,56 +33,15 @@ impl ChatStore {
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
-        match row {
-            Some(r) => Ok(Some(self.with_guests(workstation_from_row(&r)).await?)),
-            None => Ok(None),
-        }
+        Ok(row.as_ref().map(workstation_from_row))
     }
 
-    /// Все станции — с держателем, гостями и описанием.
+    /// Все станции.
     pub async fn list_workstations(&self) -> Result<Vec<Workstation>, sqlx::Error> {
         let rows = sqlx::query(&format!("{WORKSTATION_SELECT} ORDER BY w.id"))
             .fetch_all(&self.pool)
             .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for r in &rows {
-            out.push(self.with_guests(workstation_from_row(r)).await?);
-        }
-        Ok(out)
-    }
-
-    /// Станции, которые держит пользователь (по номеру).
-    pub async fn held_workstations(&self, user_id: i64) -> Result<Vec<Workstation>, sqlx::Error> {
-        let rows = sqlx::query(&format!(
-            "{WORKSTATION_SELECT} WHERE w.holder_id = ? ORDER BY w.id"
-        ))
-        .bind(user_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for r in &rows {
-            out.push(self.with_guests(workstation_from_row(r)).await?);
-        }
-        Ok(out)
-    }
-
-    async fn with_guests(&self, mut ws: Workstation) -> Result<Workstation, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT g.user_id, u.name, u.kind FROM workstation_guests g \
-             JOIN chat_users u ON u.id = g.user_id WHERE g.workstation_id = ? ORDER BY u.name",
-        )
-        .bind(ws.id)
-        .fetch_all(&self.pool)
-        .await?;
-        ws.guests = rows
-            .iter()
-            .map(|r| StationGuest {
-                user_id: r.get("user_id"),
-                name: r.get("name"),
-                kind: r.get("kind"),
-            })
-            .collect();
-        Ok(ws)
+        Ok(rows.iter().map(workstation_from_row).collect())
     }
 
     /// Найти станцию по тому, как её называет агент: `ws-<id>` (имя пода),
@@ -114,9 +68,14 @@ impl ChatStore {
         }
     }
 
-    /// Удалить станцию из списка (вместе с гостями).
+    /// Удалить станцию из списка (вместе с папками и окружением).
+    #[allow(dead_code)]
     pub async fn delete_workstation(&self, id: i64) -> Result<bool, sqlx::Error> {
-        sqlx::query("DELETE FROM workstation_guests WHERE workstation_id = ?")
+        sqlx::query("DELETE FROM workstation_folders WHERE workstation_id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM workstation_env WHERE workstation_id = ?")
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -136,177 +95,18 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Отметить упавшую станцию недоступной (`down`): занять её нельзя.
+    /// Отметить упавшую станцию недоступной (`down`).
+    #[allow(dead_code)]
     pub async fn mark_workstation_down(&self, id: i64) -> Result<(), sqlx::Error> {
         self.set_workstation_state(id, "down").await
     }
 
-    /// Станция или отказ «не найдена».
-    async fn station(&self, id: i64) -> Result<Workstation, StationError> {
-        self.get_workstation(id)
-            .await?
-            .ok_or(StationError::NotFound)
-    }
-
-    /// Станция, где `user_id` — держатель, иначе отказ.
-    async fn held_station(&self, id: i64, user_id: i64) -> Result<Workstation, StationError> {
-        let ws = self.station(id).await?;
-        if ws.holder_id != Some(user_id) {
-            return Err(StationError::NotHolder);
-        }
-        Ok(ws)
-    }
-
-    /// Занять свободную готовую станцию. Условие проверяется одним UPDATE —
-    /// двое одновременно одну станцию не займут.
-    pub async fn take_workstation(&self, id: i64, user_id: i64) -> Result<(), StationError> {
-        let taken = sqlx::query(
-            "UPDATE workstations SET holder_id = ? \
-             WHERE id = ? AND holder_id IS NULL AND state = 'ready'",
-        )
-        .bind(user_id)
-        .bind(id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected()
-            > 0;
-        if taken {
-            return Ok(());
-        }
-        let ws = self.station(id).await?;
-        match (ws.holder_id, ws.holder_name) {
-            (Some(_), Some(holder)) => Err(StationError::Busy { holder }),
-            (Some(holder), None) => Err(StationError::Busy {
-                holder: format!("#{holder}"),
-            }),
-            (None, _) => Err(StationError::NotReady(ws.state)),
-        }
-    }
-
-    /// Станция работает на проект чата, где её заняли (или передали): его
-    /// переменные и секреты — в окружении станции, туда же — сообщения
-    /// держателю об их изменении. Проекта нет — станция без проекта.
-    pub async fn bind_station(
-        &self,
-        id: i64,
-        project_id: Option<i64>,
-        chat_id: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE workstations SET taken_project_id = ?, taken_chat_id = ? WHERE id = ?")
-            .bind(project_id)
-            .bind(chat_id)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Чат, где станцию передали: проект станции не меняется.
-    pub async fn set_station_chat(&self, id: i64, chat_id: i64) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE workstations SET taken_chat_id = ? WHERE id = ?")
-            .bind(chat_id)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Занятые станции проекта (у них есть держатель).
-    pub async fn project_stations(&self, project_id: i64) -> Result<Vec<Workstation>, sqlx::Error> {
-        let rows = sqlx::query(&format!(
-            "{WORKSTATION_SELECT} WHERE w.taken_project_id = ? AND w.holder_id IS NOT NULL ORDER BY w.id"
-        ))
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for r in &rows {
-            out.push(self.with_guests(workstation_from_row(r)).await?);
-        }
-        Ok(out)
-    }
-
-    /// Снять держателя и гостей: станция свободна, файлы и описание на месте.
-    async fn free(&self, id: i64) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM workstation_guests WHERE workstation_id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        // Отпущенная станция — без проекта: следующий займёт её под свой.
-        sqlx::query(
-            "UPDATE workstations SET holder_id = NULL, taken_project_id = NULL, \
-             taken_chat_id = NULL WHERE id = ?",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await
-    }
-
-    /// Отпустить свою станцию: она свободна для любого, гостей на ней нет,
-    /// файлы и описание остаются.
-    pub async fn release_workstation(&self, id: i64, user_id: i64) -> Result<(), StationError> {
-        self.held_station(id, user_id).await?;
-        Ok(self.free(id).await?)
-    }
-
-    /// Освободить станцию по воле админа (агент застрял и не отпускает) —
-    /// так же, как отпускание держателем.
-    pub async fn free_workstation(&self, id: i64) -> Result<Workstation, StationError> {
-        self.station(id).await?;
-        self.free(id).await?;
-        self.station(id).await
-    }
-
-    /// Передать свою станцию другому участнику: держатель меняется сразу, без
-    /// момента «свободна» — между ними станцию никто не займёт. Гости остаются
-    /// (дело продолжается); новый держатель, если был гостем, гостем быть
-    /// перестаёт.
-    pub async fn hand_over_workstation(
-        &self,
-        id: i64,
-        from_user: i64,
-        to_user: i64,
-    ) -> Result<(), StationError> {
-        if from_user == to_user {
-            return Err(StationError::SelfTarget);
-        }
-        self.held_station(id, from_user).await?;
-        let mut tx = self.pool.begin().await?;
-        let moved =
-            sqlx::query("UPDATE workstations SET holder_id = ? WHERE id = ? AND holder_id = ?")
-                .bind(to_user)
-                .bind(id)
-                .bind(from_user)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-        if moved == 0 {
-            return Err(StationError::NotHolder); // гонка: станцию уже отдали
-        }
-        sqlx::query("DELETE FROM workstation_guests WHERE workstation_id = ? AND user_id = ?")
-            .bind(id)
-            .bind(to_user)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Описание станции: что на ней стоит и для чего она годится. Меняет
-    /// любой, кто на ней работает, — держатель или гость: гость ставит на
-    /// станцию что угодно, значит, и описывать её должен уметь.
+    /// Описание станции: что на ней стоит и для чего она годится.
     pub async fn describe_workstation(
         &self,
         id: i64,
-        user_id: i64,
         description: &str,
-    ) -> Result<(), StationError> {
-        let ws = self.station(id).await?;
-        if ws.holder_id != Some(user_id) && !ws.guests.iter().any(|g| g.user_id == user_id) {
-            return Err(StationError::NotYours);
-        }
+    ) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE workstations SET description = ? WHERE id = ?")
             .bind(description.trim())
             .bind(id)
@@ -315,68 +115,161 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Пустить участника на свою станцию гостем: он работает на ней наравне
-    /// с держателем. Повторное приглашение того же гостя ничего не меняет.
-    pub async fn invite_guest(&self, id: i64, holder: i64, guest: i64) -> Result<(), StationError> {
-        if holder == guest {
-            return Err(StationError::SelfTarget);
-        }
-        self.held_station(id, holder).await?;
-        sqlx::query(
-            "INSERT INTO workstation_guests (workstation_id, user_id) VALUES (?, ?) \
-             ON CONFLICT(workstation_id, user_id) DO NOTHING",
+    /// Выдать доступ агенту пользователя `user_id` к папке станции (рекурсивно
+    /// на все дочерние папки). Папка нормализуется; путь — из любого места
+    /// станции.
+    pub async fn grant_folder(
+        &self,
+        id: i64,
+        user_id: i64,
+        folder: &str,
+    ) -> Result<String, StationError> {
+        let ws = self
+            .get_workstation(id)
+            .await?
+            .ok_or(StationError::NotFound)?;
+        let folder = crate::scope::station_folder(folder).map_err(StationError::BadFolder)?;
+        let exists = sqlx::query(
+            "SELECT 1 FROM workstation_folders WHERE workstation_id = ? AND user_id = ? AND folder = ?",
         )
-        .bind(id)
-        .bind(guest)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        .bind(ws.id)
+        .bind(user_id)
+        .bind(&folder)
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some();
+        if !exists {
+            sqlx::query(
+                "INSERT INTO workstation_folders (workstation_id, user_id, folder) VALUES (?, ?, ?)",
+            )
+            .bind(ws.id)
+            .bind(user_id)
+            .bind(&folder)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(folder)
     }
 
-    /// Убрать гостя со своей станции.
-    pub async fn remove_guest(&self, id: i64, holder: i64, guest: i64) -> Result<(), StationError> {
-        self.held_station(id, holder).await?;
-        self.drop_guest(id, guest).await
-    }
-
-    /// Гость уходит со станции сам.
-    pub async fn leave_workstation(&self, id: i64, guest: i64) -> Result<(), StationError> {
-        self.station(id).await?;
-        self.drop_guest(id, guest).await
-    }
-
-    async fn drop_guest(&self, id: i64, guest: i64) -> Result<(), StationError> {
+    /// Отозвать доступ к папке; true — доступ был.
+    pub async fn revoke_folder(
+        &self,
+        id: i64,
+        user_id: i64,
+        folder: &str,
+    ) -> Result<bool, StationError> {
+        self.get_workstation(id)
+            .await?
+            .ok_or(StationError::NotFound)?;
+        let folder = crate::scope::station_folder(folder).map_err(StationError::BadFolder)?;
         let removed =
-            sqlx::query("DELETE FROM workstation_guests WHERE workstation_id = ? AND user_id = ?")
+            sqlx::query("DELETE FROM workstation_folders WHERE workstation_id = ? AND user_id = ? AND folder = ?")
                 .bind(id)
-                .bind(guest)
+                .bind(user_id)
+                .bind(&folder)
                 .execute(&self.pool)
                 .await?
                 .rows_affected();
-        if removed == 0 {
-            return Err(StationError::NotGuest);
-        }
-        Ok(())
+        Ok(removed > 0)
     }
 
-    /// Кем пользователь приходится станции: держатель, гость или отказ
-    /// (не готова, не его). От этого зависит, как идут его команды.
+    /// Папки станции, выданные пользователю.
+    pub async fn station_folders(&self, id: i64, user_id: i64) -> Result<Vec<String>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT folder FROM workstation_folders WHERE workstation_id = ? AND user_id = ? ORDER BY folder",
+        )
+        .bind(id)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(|r| r.get("folder")).collect())
+    }
+
+    /// Все выдачи папок станции: (пользователь, папка).
+    #[allow(dead_code)]
+    pub async fn all_station_folders(&self, id: i64) -> Result<Vec<(i64, String)>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT user_id, folder FROM workstation_folders WHERE workstation_id = ? ORDER BY user_id, folder",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("user_id"), r.get("folder")))
+            .collect())
+    }
+
+    /// Доступ пользователя к станции: станция готова и ему выдана хоть одна
+    /// папка. Административный доступ агента-админа — вне этой модели.
     pub async fn station_access(
         &self,
         id: i64,
         user_id: i64,
     ) -> Result<StationAccess, StationError> {
-        let ws = self.station(id).await?;
+        let ws = self
+            .get_workstation(id)
+            .await?
+            .ok_or(StationError::NotFound)?;
         if ws.state != "ready" {
             return Err(StationError::NotReady(ws.state));
         }
-        if ws.holder_id == Some(user_id) {
-            return Ok(StationAccess::Holder);
+        let folders = self.station_folders(id, user_id).await?;
+        if folders.is_empty() {
+            return Err(StationError::NotYours);
         }
-        if ws.guests.iter().any(|g| g.user_id == user_id) {
-            return Ok(StationAccess::Guest);
-        }
-        Err(StationError::NotYours)
+        Ok(StationAccess::Folders(folders))
+    }
+
+    /// Записать переменную или секрет в окружение станции (передан агентом-
+    /// админом). Имя и значение хранятся в БД; на станцию их пишет рантайм.
+    pub async fn set_station_env(
+        &self,
+        id: i64,
+        name: &str,
+        value: &str,
+        is_secret: bool,
+        updated_by: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO workstation_env (workstation_id, name, value, is_secret, updated_by) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT(workstation_id, name) DO UPDATE SET \
+             value = excluded.value, is_secret = excluded.is_secret, \
+             updated_by = excluded.updated_by, updated_at = CURRENT_TIMESTAMP",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(value)
+        .bind(is_secret as i64)
+        .bind(updated_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Окружение станции: (имя, значение) по порядку имён.
+    pub async fn station_env(&self, id: i64) -> Result<Vec<(String, String)>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT name, value FROM workstation_env WHERE workstation_id = ? ORDER BY name",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("name"), r.get("value")))
+            .collect())
+    }
+
+    /// Значения секретов станции — чтобы закрыть их в выводе команд.
+    pub async fn station_secret_values(&self, id: i64) -> Result<Vec<String>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT value FROM workstation_env WHERE workstation_id = ? AND is_secret = 1 ORDER BY name",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(|r| r.get("value")).collect())
     }
 
     /// Выдать доступ к ресурсам ядра команде агента пользователя `user_id`,

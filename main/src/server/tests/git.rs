@@ -77,7 +77,7 @@ async fn on_station(state: &AppState, core: &str, user: i64, script: &str) -> (b
         token: token.clone(),
     };
     let command = station_command(
-        &StationAccess::Holder,
+        &StationAccess::Admin,
         root.path().to_str().unwrap(),
         Some(&access),
         script,
@@ -193,7 +193,7 @@ async fn revoked_command_access_no_longer_opens_core_git() {
         token,
     };
     let command = station_command(
-        &StationAccess::Holder,
+        &StationAccess::Admin,
         home.path().to_str().unwrap(),
         Some(&access),
         &format!("git clone -q \"$AGA_URL/git/{project}.git\" project"),

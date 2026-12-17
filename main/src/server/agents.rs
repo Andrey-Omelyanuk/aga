@@ -181,3 +181,28 @@ pub(super) async fn set_agent_enabled(
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(view(&state, agent).await))
 }
+
+#[derive(Deserialize)]
+pub struct SetAgentAdminRequest {
+    pub admin: bool,
+}
+
+/// Назначить или снять с агента флаг админа: только глобальный админ
+/// (человек-админ). Агент-админ может быть привязан к любому пользователю.
+pub(super) async fn set_agent_admin(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<SetAgentAdminRequest>,
+) -> Result<Json<AgentView>, AppError> {
+    super::require_admin(&state, &headers).await?;
+    if !state.trace_store.set_agent_admin(id, payload.admin).await? {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    let agent = state
+        .trace_store
+        .get_agent(id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(view(&state, agent).await))
+}
