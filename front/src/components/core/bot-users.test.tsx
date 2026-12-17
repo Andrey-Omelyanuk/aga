@@ -4,11 +4,11 @@ import { MemoryRouter } from 'react-router-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { MessageList } from '@/components/chat/MessageList';
 import { TeamList } from '@/components/project/TeamList';
-import { WorkstationCard } from '@/components/workstation/WorkstationCard';
+
 import { BotLoginWarning } from './BotLoginWarning';
 import type { Chat } from '@/models/chat';
 import { Team } from '@/models/project';
-import { Workstation } from '@/models/workstation';
+
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,7 +24,6 @@ vi.mock('@/utils/toaster', () => ({ toaster: { show: vi.fn() } }));
 beforeEach(() => {
   meState.user = { id: 1, name: 'alice', kind: 'human', is_super_user: false };
   meState.anonymous = false;
-  Workstation.getModelDescriptor().cache.clear();
 });
 
 function render(node: React.ReactNode) {
@@ -86,20 +85,6 @@ describe('bot users in the interface', () => {
     expect(botIconsNear(teams.container, '@coder')).toBe(1);
     expect(botIconsNear(teams.container, '@bob')).toBe(0);
     act(() => teams.root.unmount());
-
-    // Держатель и гость станции.
-    const ws = new Workstation({
-      id: 3,
-      name: 'build',
-      state: 'ready',
-      holder_id: 4,
-      holder_name: 'coder',
-      holder_kind: 'bot',
-      guests: [{ user_id: 5, name: 'reviewer', kind: 'bot' }],
-    });
-    const station = render(<WorkstationCard ws={ws} onChanged={() => {}} />);
-    expect(station.container.querySelectorAll('[data-testid="bot-icon"]').length).toBe(2);
-    act(() => station.root.unmount());
   });
 
   it('у человека, включившего своего агента, значка бота нет', () => {

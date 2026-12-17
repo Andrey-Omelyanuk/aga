@@ -7,8 +7,8 @@ import { createRoot } from 'react-dom/client';
 
 // Станции двух «разных проектов» — раньше страница делила их на два списка.
 const stations = [
-  { id: 1, name: 'a', state: 'ready', description: '', holder_id: null, holder_name: null, guests: [], isFree: true, isReady: true, handle: 'ws-1' },
-  { id: 2, name: 'b', state: 'ready', description: '', holder_id: 5, holder_name: 'alice', guests: [], isFree: false, isReady: true, handle: 'ws-2' },
+  { id: 1, name: 'a', state: 'ready', description: '', isReady: true, handle: 'ws-1' },
+  { id: 2, name: 'b', state: 'ready', description: '', isReady: true, handle: 'ws-2' },
 ];
 
 vi.mock('@/utils/mobx', () => ({

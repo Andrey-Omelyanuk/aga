@@ -94,6 +94,15 @@ export const AgentList = observer((props: AgentListProps) => {
     }
   };
 
+  const toggleAdmin = async (agent: Agent) => {
+    try {
+      await agentApi.setAdmin(agent.id, !agent.is_admin);
+      onChanged();
+    } catch {
+      toaster.show({ message: t('agents.adminError'), intent: 'danger' });
+    }
+  };
+
   return (
     <div>
       {free.length > 0 && (
@@ -135,6 +144,9 @@ export const AgentList = observer((props: AgentListProps) => {
               <Badge variant={agent.enabled ? 'ok' : 'warn'}>
                 {t(agent.enabled ? 'agents.on' : 'agents.off')}
               </Badge>
+              {agent.is_admin && (
+                <Badge variant="warn">{t('agents.adminBadge')}</Badge>
+              )}
             </CardTitle>
             {agent.description && <CardMeta>{agent.description}</CardMeta>}
             <CardMeta>
@@ -143,11 +155,18 @@ export const AgentList = observer((props: AgentListProps) => {
             <CardMeta>
               {t('agents.skills')}: {agent.skills.join(', ') || '—'}
             </CardMeta>
-            {canToggle(agent, users, isAdmin, meId) && (
-              <div className="mt-2" onClick={(e) => e.stopPropagation()}>
-                <Button variant="outline" size="sm" onClick={() => void toggle(agent)}>
-                  {t(agent.enabled ? 'agents.turnOff' : 'agents.turnOn')}
-                </Button>
+            {(canToggle(agent, users, isAdmin, meId) || isAdmin) && (
+              <div className="mt-2 flex gap-2" onClick={(e) => e.stopPropagation()}>
+                {canToggle(agent, users, isAdmin, meId) && (
+                  <Button variant="outline" size="sm" onClick={() => void toggle(agent)}>
+                    {t(agent.enabled ? 'agents.turnOff' : 'agents.turnOn')}
+                  </Button>
+                )}
+                {isAdmin && (
+                  <Button variant="outline" size="sm" onClick={() => void toggleAdmin(agent)}>
+                    {t(agent.is_admin ? 'agents.removeAdmin' : 'agents.makeAdmin')}
+                  </Button>
+                )}
               </div>
             )}
           </Card>

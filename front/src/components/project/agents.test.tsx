@@ -20,6 +20,7 @@ function agent(id: number, userId: number, userName: string, enabled: boolean): 
   a.skills = ['review'];
   a.mcp = [];
   a.enabled = enabled;
+  a.is_admin = false;
   return a;
 }
 
@@ -168,6 +169,25 @@ describe('agents page', () => {
     const asCarol = list(6, false);
     expect(buttons(asCarol.container)).toEqual(['agents.bind']);
     act(() => asCarol.root.unmount());
+  });
+
+  it('человек-админ назначает агента-админом', () => {
+    const adminAgent = agent(9, 7, 'helper', true);
+    adminAgent.is_admin = true;
+    const { container, root } = render(
+      <AgentList
+        agents={[adminAgent]}
+        users={users}
+        selectedId={null}
+        onSelect={() => {}}
+        onChanged={() => {}}
+        isAdmin
+        meId={3}
+      />,
+    );
+    expect(container.textContent).toContain('agents.adminBadge');
+    expect(buttons(container)).toContain('agents.removeAdmin');
+    act(() => root.unmount());
   });
 
   it('агента не удалить ни админу, ни пользователю', () => {

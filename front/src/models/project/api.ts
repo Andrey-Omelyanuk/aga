@@ -69,6 +69,8 @@ export const agentApi = {
   /** Выключатель: пользователь агента; админ выключает любого, включает —
    *  агента бота. Удаления агента нет. */
   setEnabled: (id: number, enabled: boolean) => http.post(`/agents/${id}/enabled`, { enabled }),
+  /** Назначить/снять агента-админа: только глобальный админ. */
+  setAdmin: (id: number, admin: boolean) => http.post(`/agents/${id}/admin`, { admin }),
 };
 
 export const projectApi = {

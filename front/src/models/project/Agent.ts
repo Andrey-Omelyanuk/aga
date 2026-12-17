@@ -24,6 +24,8 @@ export class Agent extends Model {
   /** MCP-серверы каталога по имени. */
   @field() mcp: string[] = [];
   @field(BOOLEAN()) enabled!: boolean;
+  /** Агент-админ: root на любой станции и раздача доступа к папкам. */
+  @field(BOOLEAN()) is_admin: boolean = false;
 }
 
 /** Тело создания/правки агента (настройки целиком). */

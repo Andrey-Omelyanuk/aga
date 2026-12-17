@@ -59,9 +59,9 @@ const VarForm = ({
   );
 };
 
-/** Переменные окружения и секреты проекта: переменные видны всем, у
- *  секрета — только имя. На станциях проекта новые значения появляются
- *  после перезапуска станции (держателю приходит сообщение). */
+/** Переменные окружения и секреты проекта: переменные видны всем, значения
+ *  секретов — только админу (остальным только имя). На станциях проекта новые
+ *  значения появляются после передачи агентом-админом и перезапуска станции. */
 export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: ProjectEnvProps) => {
   const { t } = useTranslation();
   const [vars, setVars] = useState<ProjectVar[]>([]);
@@ -101,7 +101,10 @@ export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: Projec
             <li key={v.name} className="flex items-center gap-2">
               <code>{v.name}</code>
               {v.is_secret ? (
-                <Badge variant="warn">{t('projects.secret')}</Badge>
+                <>
+                  <Badge variant="warn">{t('projects.secret')}</Badge>
+                  {v.value != null && <code className="text-muted-foreground">= {v.value}</code>}
+                </>
               ) : (
                 <code className="text-muted-foreground">= {v.value}</code>
               )}

@@ -188,7 +188,11 @@
     "save": "Save agent",
     "saved": "Agent saved",
     "saveFailed": "Failed to save agent",
-    "forMe": "myself (@{{name}})"
+    "forMe": "myself (@{{name}})",
+    "adminBadge": "station admin",
+    "makeAdmin": "Make station admin",
+    "removeAdmin": "Remove station admin",
+    "adminError": "Failed to change station admin"
   },
   "history": {
     "historyTitle": "Change history",
@@ -222,7 +226,7 @@
     "llmConnections": "LLM connections",
     "llmDescription": "Name, API url, access key and model. A set agent chooses a connection; one of the connections is the default LLM, agents without their own connection use it.",
     "mcpServers": "MCP servers",
-    "mcpDescription": "MCP servers catalog: http — server by url, stdio — command that runs on the agent's station (the first one it holds). An agent gets tools from servers marked for it; they work only with LLM in tool calling mode.",
+    "mcpDescription": "MCP servers catalog: http — server by url, stdio — command that runs on a station where the agent has folder access (for an admin agent — on any station). An agent gets tools from servers marked for it; they work only with LLM in tool calling mode.",
     "httpTransport": "http — server by url",
     "stdioTransport": "stdio — command in agent's workstation",
     "connectionCreated": "Connection created",
