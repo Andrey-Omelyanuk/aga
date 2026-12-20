@@ -1,8 +1,8 @@
 import { observer } from 'mobx-react-lite';
 import { Suspense, useEffect, useState } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { autoResetId, NUMBER, ObjectInput } from 'mobx-model-ui';
-import { AppHeader } from '@/components/core/AppHeader';
+import { AppSidebar } from '@/components/core/AppSidebar';
 import { BotLoginWarning } from '@/components/core/BotLoginWarning';
 import { Toaster } from '@/components/core/Toaster';
 import { cn } from '@/lib/utils';
@@ -16,9 +16,18 @@ import LoginPage from './login';
 
 const AppLayout = observer(() => {
   useMobX_ORM();
-  // Чат и файлы — во всю высоту под шапкой: без отступов и своей прокрутки
-  // у main, панели страницы скроллятся сами (h-full).
-  const fullBleed = /^\/(chat|files)(\/|$)/.test(useLocation().pathname);
+  const location = useLocation();
+  const navigate = useNavigate();
+  // Чат, файлы, Spaces, Users, Teams и каталоги (Skills/Shortcuts) — во всю
+  // высоту: без отступов и своей прокрутки у main, панели страницы скроллятся
+  // сами (h-full).
+  const fullBleed =
+    /^\/(chat|files)(\/|$)/.test(location.pathname) ||
+    location.pathname === '/spaces' ||
+    location.pathname === '/config/users' ||
+    location.pathname === '/config/teams' ||
+    location.pathname === '/config/skills' ||
+    location.pathname === '/config/shortcuts';
 
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -30,8 +39,8 @@ const AppLayout = observer(() => {
   }, []);
 
   const [projects] = useQueryCacheSync(Project, { autoupdate: true });
-  // Активный проект — ObjectInput с URL-sync (?project=): глобальный фильтр,
-  // на который реактивно смотрят страницы воркстейшнов и сессий.
+  // Активный проект — ObjectInput с URL-sync (?project=): выбор в сайдбаре,
+  // на который реактивно смотрят чаты и страницы настроек.
   const activeProject = useObjectInput(
     () =>
       new ObjectInput(NUMBER(), {
@@ -41,6 +50,19 @@ const AppLayout = observer(() => {
       }),
     true,
   );
+
+  // Без проектов режим чатов недоступен: с /chat уводим в проекты, чтобы
+  // человек сначала завёл проект (переключатель в сайдбаре остаётся выключен).
+  const [projectsReady, setProjectsReady] = useState(false);
+  useEffect(() => {
+    void projects.ready().then(() => setProjectsReady(true));
+  }, [projects]);
+  useEffect(() => {
+    if (!ready || !projectsReady) return;
+    if (projects.items.length === 0 && /^\/chat(\/|$)/.test(location.pathname)) {
+      navigate('/config/projects', { replace: true });
+    }
+  }, [ready, projectsReady, projects.items.length, location.pathname, navigate]);
 
   if (!ready) {
     return <div className="h-dvh p-10 text-muted-foreground">Загрузка…</div>;
@@ -53,19 +75,21 @@ const AppLayout = observer(() => {
 
   return (
     <AppContext.Provider value={{ activeProject }}>
-      <div className="flex h-dvh flex-col">
-        <AppHeader />
-        <BotLoginWarning />
-        <main
-          className={cn(
-            'min-h-0 flex-1',
-            fullBleed ? 'overflow-hidden' : 'overflow-auto p-3 sm:p-5',
-          )}
-        >
-          <Suspense fallback={<div>Загрузка…</div>}>
-            <Outlet />
-          </Suspense>
-        </main>
+      <div className="flex h-dvh overflow-hidden">
+        <AppSidebar />
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <BotLoginWarning />
+          <main
+            className={cn(
+              'min-h-0 flex-1',
+              fullBleed ? 'overflow-hidden' : 'overflow-auto p-3 sm:p-5',
+            )}
+          >
+            <Suspense fallback={<div>Загрузка…</div>}>
+              <Outlet />
+            </Suspense>
+          </main>
+        </div>
         <Toaster />
       </div>
     </AppContext.Provider>

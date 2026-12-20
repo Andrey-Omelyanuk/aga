@@ -15,8 +15,13 @@ export class Workstation extends Model {
     return this.state === 'ready';
   }
 
-  /** Как станцию называют агенты: имя пода `ws-<id>`. */
+  /** Отображаемое имя space: служебный префикс `ws-` в UI — `space-`. */
+  get displayName(): string {
+    return this.name.replace(/^ws-/, 'space-');
+  }
+
+  /** Как станцию называют в интерфейсе: `space-<id>`. */
   get handle(): string {
-    return `ws-${this.id}`;
+    return `space-${this.id}`;
   }
 }

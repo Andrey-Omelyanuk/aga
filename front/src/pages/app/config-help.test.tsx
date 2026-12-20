@@ -1,14 +1,18 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { act } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { NUMBER, ObjectInput, type Query } from 'mobx-model-ui';
-import { AppHeader } from '@/components/core/AppHeader';
+import { AppSidebar } from '@/components/core/AppSidebar';
 import { AppContext } from '@/store-hooks';
 import type { Project } from '@/models/project';
 import ConfigHelpPage, { HELP_LANG_KEY } from '@/pages/app/configHelp';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock('@/utils/mobx', () => ({
+  useQuery: () => [{ items: [], load: vi.fn() }, Promise.resolve(true)],
+}));
 
 async function renderHelp() {
   const container = document.createElement('div');
@@ -28,7 +32,7 @@ async function renderHelp() {
 
 function stubProjectInput(): ObjectInput<Project> {
   return new ObjectInput(NUMBER(), {
-    options: [] as unknown as Query<Project>,
+    options: { items: [] } as unknown as Query<Project>,
   }) as ObjectInput<Project>;
 }
 
@@ -37,7 +41,7 @@ beforeEach(() => {
 });
 
 describe('ConfigHelpPage', () => {
-  it('Config tab menu has a Help item opening the help page', async () => {
+  it('Settings sidebar has the menu: Spaces, Users, Teams, Skills, Shortcuts, LLM, Profile', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root: Root = createRoot(container);
@@ -45,15 +49,19 @@ describe('ConfigHelpPage', () => {
       root.render(
         <AppContext.Provider value={{ activeProject: stubProjectInput() }}>
           <MemoryRouter initialEntries={['/config/projects']}>
-            <AppHeader />
+            <AppSidebar />
           </MemoryRouter>
         </AppContext.Provider>,
       );
     });
 
-    const link = container.querySelector('a[href="/config/help"]');
-    expect(link).not.toBeNull();
-    expect(link?.textContent).toBe('navigation.help');
+    expect(container.querySelector('a[href="/spaces"]')?.textContent).toBe('navigation.spaces');
+    expect(container.querySelector('a[href="/config/users"]')?.textContent).toBe('navigation.users');
+    expect(container.querySelector('a[href="/config/teams"]')?.textContent).toBe('navigation.teams');
+    expect(container.querySelector('a[href="/config/skills"]')?.textContent).toBe('navigation.skills');
+    expect(container.querySelector('a[href="/config/shortcuts"]')?.textContent).toBe('navigation.shortcuts');
+    expect(container.querySelector('a[href="/config/llms"]')?.textContent).toBe('navigation.llms');
+    expect(container.querySelector('a[href="/profile"]')?.textContent).toBe('navigation.profile');
 
     act(() => root.unmount());
   });
@@ -66,7 +74,7 @@ describe('ConfigHelpPage', () => {
       root.render(
         <AppContext.Provider value={{ activeProject: stubProjectInput() }}>
           <MemoryRouter initialEntries={['/config/projects']}>
-            <AppHeader />
+            <AppSidebar />
           </MemoryRouter>
         </AppContext.Provider>,
       );
@@ -79,7 +87,7 @@ describe('ConfigHelpPage', () => {
     act(() => root.unmount());
   });
 
-  it('agent sets are gone from the interface: Config menu has Teams and Agents, no Agent Set', async () => {
+  it('agent sets are gone from the interface: Config menu has Teams, no Agent Set and no Agents page', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root: Root = createRoot(container);
@@ -87,14 +95,14 @@ describe('ConfigHelpPage', () => {
       root.render(
         <AppContext.Provider value={{ activeProject: stubProjectInput() }}>
           <MemoryRouter initialEntries={['/config/projects']}>
-            <AppHeader />
+            <AppSidebar />
           </MemoryRouter>
         </AppContext.Provider>,
       );
     });
 
     expect(container.querySelector('a[href="/config/teams"]')?.textContent).toBe('navigation.teams');
-    expect(container.querySelector('a[href="/config/agents"]')?.textContent).toBe('navigation.agents');
+    expect(container.querySelector('a[href="/config/agents"]')).toBeNull();
     expect(container.querySelector('a[href="/config/agent-sets"]')).toBeNull();
     expect(container.textContent).not.toContain('navigation.agentSets');
 
@@ -109,10 +117,10 @@ describe('ConfigHelpPage', () => {
     act(() => root.unmount());
   });
 
-  it('describes the whole config: Projects, Users, Skills, Teams, Agents, LLM', async () => {
+  it('describes the whole config: Projects, Users, Skills, Teams, LLM', async () => {
     const { container, root } = await renderHelp();
     const text = container.textContent ?? '';
-    for (const name of ['Projects', 'Users', 'Skills', 'Teams', 'Agents', 'LLM']) {
+    for (const name of ['Projects', 'Users', 'Skills', 'Teams', 'LLM']) {
       expect(text).toContain(name);
     }
     expect(text).toContain('Из чего состоит конфиг');

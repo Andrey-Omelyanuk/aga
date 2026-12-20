@@ -35,7 +35,7 @@ const CONTENT: Record<
       },
       {
         name: 'Users',
-        text: 'пользователи: локальные учётки (логин/пароль в aga), люди из опционального SSO (Keycloak) и боты; админ заводит людей и ботов, активирует и деактивирует любого',
+        text: 'пользователи и их агенты: локальные учётки (логин/пароль в aga), люди из опционального SSO (Keycloak) и боты; админ заводит людей и ботов, активирует и деактивирует любого; агент привязан к пользователю (один на пользователя): своего настраивает сам пользователь, агента бота — админ, выключить любого агента может админ, удаления нет',
       },
       {
         name: 'Skills',
@@ -44,10 +44,6 @@ const CONTENT: Record<
       {
         name: 'Teams',
         text: 'команды: члены, проекты команды и история состава; создаёт команды и ведёт состав глобальный админ',
-      },
-      {
-        name: 'Agents',
-        text: 'агенты: к какому пользователю привязан, включён ли и его настройки; человек настраивает агента на себе, агентов ботов — админ; админ может выключить любого, удаления нет',
       },
       {
         name: 'LLM',
@@ -77,7 +73,7 @@ const CONTENT: Record<
       },
       {
         name: 'Users',
-        text: 'users: local accounts (login/password in aga), people from optional SSO (Keycloak) and bots; the admin creates people and bots, activates and deactivates anyone',
+        text: 'users and their agents: local accounts (login/password in aga), people from optional SSO (Keycloak) and bots; the admin creates people and bots, activates and deactivates anyone; an agent is bound to a user (one per user): a person configures their own agent, the admin configures bots\' agents and can turn any agent off, there is no deleting',
       },
       {
         name: 'Skills',
@@ -86,10 +82,6 @@ const CONTENT: Record<
       {
         name: 'Teams',
         text: 'teams: members, the team projects and the membership history; the global admin creates teams and manages members',
-      },
-      {
-        name: 'Agents',
-        text: 'agents: which user an agent is bound to, whether it is on, and its settings; a person configures their own agent, the admin configures bots\' agents; the admin can turn any agent off, there is no deleting',
       },
       {
         name: 'LLM',

@@ -4,6 +4,7 @@ import { CoreFiles } from '@/components/files/CoreFiles';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
+import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
 import me from '@/services/me';
 
 const ProfilePage = observer(() => {
@@ -22,6 +23,12 @@ const ProfilePage = observer(() => {
           <Button variant="outline" size="sm" onClick={me.logout}>
             Выйти
           </Button>
+        </div>
+      </Card>
+      <Card>
+        <CardTitle>{t('profile.language')}</CardTitle>
+        <div className="mt-2">
+          <LanguageSwitcher />
         </div>
       </Card>
       {user && (

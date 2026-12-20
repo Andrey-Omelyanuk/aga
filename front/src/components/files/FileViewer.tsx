@@ -29,8 +29,8 @@ export const FileViewer = observer(() => {
         >
           ← {t('common.back')}
         </Button>
-        <span className="truncate" title={fileBrowser.currentPath}>
-          📄 {fileBrowser.currentPath}
+        <span className="truncate" title={`/${fileBrowser.currentPath}`}>
+          📄 /{fileBrowser.currentPath}
         </span>
       </div>
       <div className="flex-1 overflow-auto p-3 sm:p-5">

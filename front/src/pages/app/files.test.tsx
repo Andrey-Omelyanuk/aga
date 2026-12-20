@@ -27,7 +27,7 @@ describe('FilesPage', () => {
     const root = createRoot(container);
     await act(async () => {
       root.render(
-        <MemoryRouter initialEntries={['/files?ws=3']}>
+        <MemoryRouter initialEntries={['/files?space=3']}>
           <Routes>
             <Route path="files" element={<FilesPage />} />
           </Routes>

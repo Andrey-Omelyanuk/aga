@@ -19,11 +19,18 @@
   },
   "navigation": {
     "projects": "Проекты",
-    "workstations": "Воркстейшны",
+    "spaces": "Spaces",
+    "workstations": "Spaces",
     "sessions": "Сессии",
     "files": "Файлы",
     "chat": "Чат",
+    "chats": "Чаты",
     "config": "Настройки",
+    "settings": "Настройки",
+    "selectProject": "Выберите проект",
+    "noProjectsHint": "Создайте проект, чтобы пользоваться чатами",
+    "collapseSidebar": "Свернуть сайдбар",
+    "expandSidebar": "Развернуть сайдбар",
     "users": "Users",
     "skills": "Skills",
     "shortcuts": "Shortcuts",
@@ -36,8 +43,10 @@
     "allProjects": "— все проекты —"
   },
   "workstations": {
-    "empty": "Станций нет",
-    "allWorkstations": "Станции",
+    "empty": "Пространств нет",
+    "allWorkstations": "Spaces",
+    "selectSpace": "Выберите пространство, чтобы увидеть детали",
+    "description": "Описание",
     "insufficientPermissions": "Недостаточно прав",
     "failedToFree": "Не удалось освободить станцию",
     "free": "Свободна",
@@ -114,8 +123,10 @@
     "threadMessagePlaceholder": "Сообщение в нить…",
     "selectAgent": "Выберите агента…",
     "newSession": "+ Новая сессия",
+    "newChat": "+ Новый чат",
+    "selectProject": "Выберите проект…",
     "selectSession": "Выберите сессию",
-    "selectOrNewSession": "Выберите сессию или откройте новую",
+    "selectOrNewSession": "Выберите чат или начните новый",
     "messagePlaceholder": "Введите сообщение...",
     "sendFailed": "Сообщение не отправлено — текст остался в поле ввода"
   },
@@ -171,7 +182,13 @@
     "changeError": "Не удалось изменить команду",
     "history": "История состава",
     "historyAdded": "добавил",
-    "historyRemoved": "убрал"
+    "historyRemoved": "убрал",
+    "searchPlaceholder": "Поиск по участнику или проекту",
+    "notFound": "Команды не найдены",
+    "name": "Название команды",
+    "saveName": "Сохранить название",
+    "renamed": "Название команды изменено",
+    "renameError": "Не удалось изменить название команды"
   },
   "agents": {
     "empty": "Агентов пока нет",
@@ -307,6 +324,9 @@
     "clearKey": "Удалить ключ",
     "adminOnly": "Менять эти настройки может только администратор."
   },
+  "profile": {
+    "language": "Язык интерфейса"
+  },
   "users": {
     "bot": "бот",
     "botLoginWarning": "Вы вошли под пользователем бота @{{name}}: сообщения уходят от его имени, и на обращения к нему отвечает его агент.",
@@ -325,6 +345,11 @@
     "kindHuman": "человек",
     "activate": "Активировать",
     "deactivate": "Деактивировать",
-    "activeError": "Не удалось изменить пользователя"
+    "activeError": "Не удалось изменить пользователя",
+    "selectUser": "Выберите пользователя слева",
+    "botAgent": "Агент бота",
+    "noAgent": "Агент не привязан",
+    "bindAgent": "Привязать агента",
+    "agent": "Агент"
   }
 }

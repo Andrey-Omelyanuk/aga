@@ -7,6 +7,10 @@ use serde::Serialize;
 /// для k8s и docker-бэкенда (см. cluster.rs).
 pub const PROJECT_ROOT: &str = "/work/project";
 
+/// Корень просмотра станции человеком: вся файловая система (`/`), а не
+/// только папка проекта (`PROJECT_ROOT`).
+pub const STATION_ROOT: &str = "/";
+
 /// Ошибка просмотра содержимого проекта.
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {

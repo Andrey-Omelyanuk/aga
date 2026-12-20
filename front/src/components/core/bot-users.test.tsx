@@ -3,7 +3,7 @@ import { act } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { MessageList } from '@/components/chat/MessageList';
-import { TeamList } from '@/components/project/TeamList';
+import { TeamEditor } from '@/components/project/TeamEditor';
 
 import { BotLoginWarning } from './BotLoginWarning';
 import type { Chat } from '@/models/chat';
@@ -61,7 +61,7 @@ function chat(): Chat {
 }
 
 describe('bot users in the interface', () => {
-  it('имя бота в интерфейсе помечено значком бота', () => {
+  it('имя бота в интерфейсе помечено значком бота', async () => {
     // Автор сообщения в чате.
     const messages = render(<MessageList chat={chat()} />);
     const reply = messages.container.querySelector('[data-message-id="2"]')!;
@@ -69,7 +69,7 @@ describe('bot users in the interface', () => {
     expect(reply.querySelector('[data-testid="bot-icon"]')?.getAttribute('aria-label')).toBe('users.bot');
     act(() => messages.root.unmount());
 
-    // Член команды.
+    // Член команды — в деталях команды справа.
     const team = Object.assign(Object.create(Team.prototype) as Team, {
       id: 1,
       name: 'core',
@@ -79,12 +79,25 @@ describe('bot users in the interface', () => {
       ],
       projects: [],
     });
-    const teams = render(
-      <TeamList teams={[team]} selectedId={null} onSelect={() => {}} onChanged={() => {}} canCreate={false} />,
-    );
-    expect(botIconsNear(teams.container, '@coder')).toBe(1);
-    expect(botIconsNear(teams.container, '@bob')).toBe(0);
-    act(() => teams.root.unmount());
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <TeamEditor
+            team={team}
+            users={[]}
+            canManage={false}
+            onChanged={() => {}}
+            loadHistory={async () => []}
+          />
+        </MemoryRouter>,
+      );
+    });
+    expect(botIconsNear(container, '@coder')).toBe(1);
+    expect(botIconsNear(container, '@bob')).toBe(0);
+    act(() => root.unmount());
   });
 
   it('у человека, включившего своего агента, значка бота нет', () => {

@@ -3,14 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Select } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/tabs';
-import { ChatList } from '@/components/chat/ChatList';
 import { MessageList } from '@/components/chat/MessageList';
 import { UserName } from '@/components/core/UserName';
 import { Chat, collectThreadIds, loadChatDetail, messageApi } from '@/models/chat';
 import { coreFilesApi } from '@/models/files';
-import { Agent, Shortcut } from '@/models/project';
+import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
 import { useQuery } from '@/utils/mobx';
 import pub_sub from '@/services/pub-sub';
@@ -59,12 +57,8 @@ const ChatPage = observer(() => {
   const chatIdRef = useRef<number | null>(chatId);
   chatIdRef.current = chatId;
 
-  const [chats] = useQuery(Chat, { autoupdate: true });
-  const [agentList] = useQuery(Agent, { autoupdate: true });
   const [shortcuts] = useQuery(Shortcut, { autoupdate: true });
   const [users] = useQuery(User, { autoupdate: true });
-  // Агент отвечает за своего пользователя: спросить агента — упомянуть `@имя`.
-  const agents: string[] = agentList.items.filter((a) => a.enabled).map((a) => `@${a.user_name}`);
 
   const loadDetail = useCallback(
     (id: number, onDone?: (c: Chat) => void) => {
@@ -92,19 +86,16 @@ const ChatPage = observer(() => {
     // Всплеск событий (агент публикует шаги один за другим) — не по запросу на
     // событие: первое перезагружает сразу, остальные в окне — одним повтором.
     const reloadDetail = throttle(() => void load(), 500);
-    const reloadList = throttle(() => void chats.load(), 1000);
     const unsubscribe = pub_sub.on_message((data: any) => {
       // Событие приходит и для самих нитей (их id — тоже чаты): перезагружаем
       // открытый чат, если сообщение появилось в нём или в одной из его нитей.
       const open = currentChatRef.current;
       const threadIds = collectThreadIds(open?.threads ?? []);
       if (data?.chat_id === chatId || threadIds.includes(data?.chat_id)) reloadDetail();
-      reloadList();
     });
     return () => {
       cancelled = true;
       reloadDetail.cancel();
-      reloadList.cancel();
       unsubscribe();
     };
   }, [chatId]);
@@ -140,12 +131,6 @@ const ChatPage = observer(() => {
     } finally {
       setSending(false);
     }
-  };
-
-  const createNew = async () => {
-    const chat = new Chat({ title: t('chat.newSession') });
-    await chat.create();
-    navigate(`/chat/${chat.id}`);
   };
 
   const reloadDetail = () => {
@@ -246,55 +231,16 @@ const ChatPage = observer(() => {
   };
 
   return (
-    // Телефон: либо список сессий, либо открытый чат (назад — в шапке чата);
-    // с md — две колонки.
-    <div className="flex h-full">
-      <div
-        className={cn(
-          'w-full flex-col border-border bg-background md:flex md:w-64 md:border-r lg:w-72',
-          chatId !== null ? 'hidden' : 'flex',
-        )}
-      >
-        <div className="border-b border-border p-3 sm:p-4">
-          <Select className="w-full">
-            <option value="">{t('chat.selectAgent')}</option>
-            {agents.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </Select>
-        </div>
-        <div className="p-2.5">
-          <Button variant="outline" className="w-full" onClick={createNew}>
-            {t('chat.newSession')}
-          </Button>
-        </div>
-        <ChatList
-          chats={chats.items}
-          currentId={chatId}
-          onSelect={(cid) => navigate(`/chat/${cid}`)}
-        />
-      </div>
-
-      <div
-        className={cn(
-          'min-w-0 flex-1 flex-col bg-background md:flex',
-          chatId !== null ? 'flex' : 'hidden',
-        )}
-      >
-        <div className="flex items-center gap-2 border-b border-border px-3 py-2 sm:px-5 sm:py-3.5">
+    <div className="flex h-full flex-col bg-background">
+        <div className="flex items-center gap-2 border-b border-border px-3 py-2 md:hidden">
           <Button
             variant="ghost"
             size="sm"
-            className="-ml-2 shrink-0 md:hidden"
+            className="-ml-2 shrink-0"
             onClick={() => navigate('/chat')}
           >
             ← {t('common.back')}
           </Button>
-          <div className="truncate font-semibold text-foreground">
-            {currentChat ? currentChat.title || `${t('chat.sessionNumber')}${currentChat.id}` : t('chat.selectSession')}
-          </div>
         </div>
         <div className="flex-1 overflow-y-auto p-3 sm:p-5">
           {!currentChat ? (
@@ -378,7 +324,6 @@ const ChatPage = observer(() => {
             </div>
           </div>
         </div>
-      </div>
     </div>
   );
 });

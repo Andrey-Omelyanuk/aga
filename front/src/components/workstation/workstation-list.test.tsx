@@ -7,38 +7,35 @@ import { WorkstationList } from './WorkstationList';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('@/utils/toaster', () => ({ toaster: { show: vi.fn() } }));
-
 describe('WorkstationList', () => {
-  it('в списке станций видны имя, состояние, описание и ссылки', async () => {
-    const ws = new Workstation({
-      id: 3,
-      name: 'build',
-      state: 'ready',
-      description: 'Rust 1.98 и Docker для интеграционных тестов',
-    });
-    const free = new Workstation({ id: 4, name: 'spare', state: 'ready', description: '' });
+  it('список станций как сайдбар: имя, handle, состояние; выбор отдаётся наверх', async () => {
+    const ws = new Workstation({ id: 3, name: 'ws-3', state: 'ready', description: 'Rust 1.98' });
+    const free = new Workstation({ id: 4, name: 'spare', state: 'down', description: '' });
+    const onSelect = vi.fn();
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root: Root = createRoot(container);
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <WorkstationList title="Станции" workstations={[ws, free]} />
+          <WorkstationList
+            title="Spaces"
+            workstations={[ws, free]}
+            selectedId={3}
+            onSelect={onSelect}
+          />
         </MemoryRouter>,
       );
     });
     const held = container.querySelector('[data-testid="station-3"]')!.textContent ?? '';
-    expect(held).toContain('ws-3');
-    expect(held).toContain('Rust 1.98 и Docker для интеграционных тестов');
-    expect(container.querySelector('[data-testid="station-4"]')!.textContent ?? '').toContain(
-      'workstations.noDescription',
-    );
-    expect(container.querySelector('a[href="/files?ws=3"]')?.textContent).toBe('workstations.files');
-    expect(container.querySelector('a[href="/workstations/3/changes"]')?.textContent).toBe(
-      'workstations.changes',
-    );
-    // Держателя, гостей и кнопки освобождения в списке нет.
+    expect(held).toContain('space-3');
+    expect(held).not.toContain('ws-3');
+    expect(held).toContain('ready');
+    await act(async () => {
+      (container.querySelector('[data-testid="station-4"]') as HTMLButtonElement).click();
+    });
+    expect(onSelect).toHaveBeenCalledWith(4);
+    // Держателя, гостей и кнопок освобождения в списке нет.
     expect(container.textContent).not.toContain('workstations.holder');
     expect(container.textContent).not.toContain('workstations.guest');
     expect(container.textContent).not.toContain('workstations.free_action');

@@ -2,6 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page } from '@/components/core/Page';
+import { EmptyState } from '@/components/ui/tabs';
 import { TeamList } from '@/components/project/TeamList';
 import { TeamEditor } from '@/components/project/TeamEditor';
 import { Team } from '@/models/project';
@@ -9,8 +10,9 @@ import { User } from '@/models/core';
 import me from '@/services/me';
 import { useQuery } from '@/utils/mobx';
 
-/** Команды: слева список (члены, проекты), справа — состав выбранной и его
- *  история; создаёт команды и правит состав только глобальный админ. */
+/** Команды: слева список-сайдбар (как Spaces) с поиском по участнику/проекту,
+ *  справа — состав выбранной, проекты и история; создаёт команды и правит
+ *  состав только глобальный админ. */
 const TeamsPage = observer(() => {
   const { t } = useTranslation();
   const [teams] = useQuery(Team, { autoupdate: true });
@@ -25,8 +27,8 @@ const TeamsPage = observer(() => {
   const selected = teams.items.find((team) => team.id === selectedId) ?? null;
 
   return (
-    <Page queries={[teams, users]}>
-      <div className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-[minmax(0,380px)_1fr]">
+    <Page queries={[teams, users]} className="h-full">
+      <div className="flex h-full overflow-hidden">
         <TeamList
           teams={teams.items}
           selectedId={selectedId}
@@ -34,7 +36,7 @@ const TeamsPage = observer(() => {
           onChanged={reload}
           canCreate={me.is_admin}
         />
-        <div>
+        <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
           {selected ? (
             <TeamEditor
               key={selected.id}
@@ -44,7 +46,7 @@ const TeamsPage = observer(() => {
               onChanged={reload}
             />
           ) : (
-            <div className="p-10 text-muted-foreground">{t('teams.selectTeam')}</div>
+            <EmptyState>{t('teams.selectTeam')}</EmptyState>
           )}
         </div>
       </div>

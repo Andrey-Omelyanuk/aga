@@ -11,7 +11,7 @@ import type { CatalogItem } from '@/models/project';
 import { useQuery } from '@/utils/mobx';
 
 /** Страницы каталога под Config: вид записи (skills/shortcuts) — из
- * пути (/config/skills, /config/shortcuts), как в capabilityHistory. */
+ *  пути (/config/skills, /config/shortcuts), как в capabilityHistory. */
 const ConfigCapabilitiesPage = observer(() => {
   const kind = useLocation().pathname.split('/')[2] as CapabilityKind;
   const [skills] = useQuery(Skill, { autoupdate: true });
@@ -40,15 +40,13 @@ const ConfigCapabilitiesPage = observer(() => {
   const query = kind === 'shortcuts' ? shortcuts : skills;
 
   return (
-    <Page queries={[query]}>
-      <div className="mt-4">
-        <CapabilityEditor
-          kind={kind}
-          items={query.items}
-          deleted={deleted}
-          onChanged={reload}
-        />
-      </div>
+    <Page queries={[query]} className="h-full">
+      <CapabilityEditor
+        kind={kind}
+        items={query.items}
+        deleted={deleted}
+        onChanged={reload}
+      />
     </Page>
   );
 });

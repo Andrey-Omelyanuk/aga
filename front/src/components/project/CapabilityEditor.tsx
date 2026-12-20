@@ -44,10 +44,9 @@ export interface CapabilityEditorProps {
 const textareaClass =
   'min-h-[44px] w-full rounded-lg border border-input px-3 py-2 text-base md:text-sm bg-transparent outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring';
 
-// lg+: две колонки во всю высоту под шапкой. Уже — стопкой: список по
-// содержимому, редактор — на большую часть экрана.
-const columnClass = 'flex flex-col lg:h-[calc(100dvh-9rem)]';
-const detailClass = 'flex h-[70dvh] flex-col lg:h-[calc(100dvh-9rem)]';
+// Страница во всю высоту (fullBleed): деталь занимает правую колонку и
+// прокручивается внутри неё; на узком экране редактор — на большую часть экрана.
+const detailClass = 'flex h-[70dvh] flex-col lg:h-[calc(100dvh-3rem)]';
 
 /** Список способностей слева: клик выбирает запись для правки справа; у каждой
  *  записи — удаление с подтверждением и переход к истории. */
@@ -98,10 +97,10 @@ const CapabilityList = observer(
     };
 
     return (
-      <div className={cn(columnClass, 'gap-3')}>
-        <div>
-          <div className="mb-2 text-sm font-medium text-foreground">{texts.newLabel}</div>
-          <div className="flex items-center gap-2">
+      <>
+        <div className="border-b border-border p-2">
+          <div className="mb-1 text-xs font-medium text-muted-foreground">{texts.newLabel}</div>
+          <div className="flex flex-col gap-1.5">
             <Input
               placeholder={t('config.namePlaceholder')}
               value={name}
@@ -110,11 +109,7 @@ const CapabilityList = observer(
                 if (e.key === 'Enter') void create();
               }}
             />
-            <Button
-              size="sm"
-              onClick={create}
-              disabled={busy || !name.trim()}
-            >
+            <Button size="sm" onClick={create} disabled={busy || !name.trim()}>
               {t('config.create')}
             </Button>
           </div>
@@ -123,15 +118,13 @@ const CapabilityList = observer(
         {items.length === 0 ? (
           <EmptyState>{t('config.catalogEmpty')}</EmptyState>
         ) : (
-          <div className="flex-1 space-y-1 overflow-y-auto">
+          <div className="flex-1 overflow-y-auto p-2">
             {items.map((item) => (
               <div
                 key={item.id}
                 className={cn(
-                  'flex items-center gap-1 rounded-md px-2 py-1.5 transition-colors',
-                  selectedId === item.id
-                    ? 'bg-muted'
-                    : 'hover:bg-muted/50',
+                  'mb-1 flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors',
+                  selectedId === item.id ? 'bg-muted' : 'hover:bg-muted/50',
                 )}
               >
                 <button
@@ -174,7 +167,7 @@ const CapabilityList = observer(
             onCancel={() => setConfirming(null)}
           />
         )}
-      </div>
+      </>
     );
   },
 );
@@ -211,7 +204,7 @@ const CapabilityDetail = observer(
     };
 
     return (
-      <Card className={detailClass}>
+      <Card className={cn(detailClass, 'mb-0 max-w-3xl')}>
         <div className="mb-3 flex items-center gap-2">
           <Input value={name} onChange={(e) => setName(e.target.value)} />
           <Button
@@ -256,9 +249,9 @@ const CapabilityDetail = observer(
   },
 );
 
-/** Редактор каталога способностей: слева список записей (выбор, удаление с
- *  подтверждением, переход к истории), справа — редактор выбранной записи
- *  (правка/просмотр, сохранение). Внизу списка — «Удалённые». */
+/** Редактор каталога способностей: слева список-сайдбар записей (создание,
+ *  выбор, удаление с подтверждением, переход к истории, «Удалённые»), справа —
+ *  редактор выбранной записи (правка/просмотр, сохранение). */
 export const CapabilityEditor = observer(
   ({ kind, items, deleted, onChanged }: CapabilityEditorProps) => {
     const { t } = useTranslation();
@@ -277,8 +270,11 @@ export const CapabilityEditor = observer(
     const selected = items.find((item) => item.id === selectedId) ?? null;
 
     return (
-      <div className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-[minmax(0,320px)_1fr]">
-        <Card className={cn(columnClass, 'mb-0')}>
+      <div className="flex h-full overflow-hidden">
+        <div
+          aria-label={t(kind === 'shortcuts' ? 'navigation.shortcuts' : 'navigation.skills')}
+          className="flex w-64 shrink-0 flex-col border-r border-border bg-background sm:w-72"
+        >
           <CapabilityList
             kind={kind}
             items={items}
@@ -287,16 +283,15 @@ export const CapabilityEditor = observer(
             onChanged={onChanged}
           />
           {deleted.length > 0 && (
-            <div className="mt-3 border-t border-border pt-3">
-              <div className="mb-1 text-xs font-medium text-muted-foreground">{t('config.deleted')}</div>
+            <div className="border-t border-border p-2">
+              <div className="mb-1 text-xs font-medium text-muted-foreground">
+                {t('config.deleted')}
+              </div>
               <div className="space-y-1">
                 {deleted.map((item) => (
                   <div key={item.id} className="flex items-center gap-2 text-xs">
                     <span className="text-muted-foreground line-through">{item.name}</span>
-                    <Link
-                      to={`/${kind}/${item.id}/history`}
-                      className="link"
-                    >
+                    <Link to={`/${kind}/${item.id}/history`} className="link">
                       {t('config.history')}
                     </Link>
                   </div>
@@ -304,22 +299,20 @@ export const CapabilityEditor = observer(
               </div>
             </div>
           )}
-        </Card>
+        </div>
 
-        <div>
+        <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
           {selected ? (
-            <CapabilityDetail
-              key={selected.id}
-              kind={kind}
-              item={selected}
-              onChanged={onChanged}
-            />
+            <div data-testid={`capability-details-${selected.id}`}>
+              <CapabilityDetail
+                key={selected.id}
+                kind={kind}
+                item={selected}
+                onChanged={onChanged}
+              />
+            </div>
           ) : (
-            <Card className={cn(detailClass, 'mb-0 items-center justify-center')}>
-              <EmptyState>
-                {t('config.selectItemToEdit')}
-              </EmptyState>
-            </Card>
+            <EmptyState>{t('config.selectItemToEdit')}</EmptyState>
           )}
         </div>
       </div>

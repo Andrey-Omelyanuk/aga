@@ -2,8 +2,9 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Card, CardMeta, CardTitle } from '@/components/ui/card';
+import { Card, CardMeta } from '@/components/ui/card';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
+import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { UserName } from '@/components/core/UserName';
 import { toaster } from '@/utils/toaster';
@@ -28,8 +29,11 @@ export interface TeamEditorProps {
 export const TeamEditor = observer((props: TeamEditorProps) => {
   const { t } = useTranslation();
   const { team, users, canManage, onChanged, loadHistory = teamApi.history } = props;
+/** Поле названия команды в деталях: правит только глобальный админ. */
+  const [name, setName] = useState(team.name);
   const [newUser, setNewUser] = useState('');
   const [history, setHistory] = useState<TeamHistoryEntry[] | null>(null);
+  const [savingName, setSavingName] = useState(false);
   // Состав в истории меняется вместе с составом команды — перечитываем.
   const membersKey = team.members.map((m) => m.user_id).join(',');
 
@@ -62,10 +66,49 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
     );
   };
 
+  const saveName = async () => {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === team.name) return;
+    setSavingName(true);
+    try {
+      await teamApi.rename(team.id, trimmed);
+      setName(trimmed);
+      toaster.show({ message: t('teams.renamed'), intent: 'success' });
+      onChanged();
+    } catch {
+      toaster.show({ message: t('teams.renameError'), intent: 'danger' });
+    } finally {
+      setSavingName(false);
+    }
+  };
+
   return (
-    <div className="space-y-2.5">
+    <div className="max-w-2xl space-y-2.5" data-testid={`team-details-${team.id}`}>
+      {canManage ? (
+        <div className="mb-4 flex items-center gap-2">
+          <Input
+            className="max-w-72"
+            aria-label={t('teams.name')}
+            placeholder={t('teams.name')}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void saveName();
+            }}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void saveName()}
+            disabled={savingName || !name.trim() || name.trim() === team.name}
+          >
+            {t('teams.saveName')}
+          </Button>
+        </div>
+      ) : (
+        <h1 className="text-lg font-semibold text-foreground">{team.name}</h1>
+      )}
       <Card>
-        <CardTitle>{team.name}</CardTitle>
         <CardMeta>{t('teams.members')}</CardMeta>
         <div className="mt-2 space-y-1.5">
           {team.members.map((m) => (

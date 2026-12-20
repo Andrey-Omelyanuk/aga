@@ -10,11 +10,12 @@ export interface SelectInputProps<M extends Model> {
   optionLabel?: (item: M) => string;
   emptyLabel?: string;
   className?: string;
+  disabled?: boolean;
 }
 
 export const SelectInput = observer(<M extends Model>(props: SelectInputProps<M>) => {
   const { t } = useTranslation();
-  const { input, label, optionKey = (item) => String(item.id), optionLabel = (item) => String(item.id), emptyLabel = t('common.select'), className } = props;
+  const { input, label, optionKey = (item) => String(item.id), optionLabel = (item) => String(item.id), emptyLabel = t('common.select'), className, disabled } = props;
 
   const items = input.options?.items ?? [];
 
@@ -25,12 +26,13 @@ export const SelectInput = observer(<M extends Model>(props: SelectInputProps<M>
   };
 
   return (
-    <label className="flex items-center gap-2 text-sm text-muted-foreground">
+    <label className="flex w-full items-center gap-2 text-sm text-muted-foreground">
       {label && <span>{label}</span>}
       <Select
         className={className}
         value={input.value !== undefined && input.value !== null ? String(input.value) : ''}
         onChange={onChange}
+        disabled={disabled}
       >
         <option value="">{emptyLabel}</option>
         {items.map((item) => {

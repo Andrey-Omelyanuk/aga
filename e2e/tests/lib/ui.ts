@@ -18,7 +18,7 @@ export async function loginViaLocal(page: Page, user: UserName) {
 }
 
 export function profileLink(page: Page): Locator {
-  return page.locator('header a[title="Профиль"]');
+  return page.locator('a[title="Профиль"]');
 }
 
 /** Карточка списка (Card): заголовок h4 и его родитель. */

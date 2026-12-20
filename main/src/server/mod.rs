@@ -83,7 +83,10 @@ use projects::{
     push_project_external, set_project_external, set_project_frozen, set_project_team,
 };
 use sso::{auth_callback, auth_config, auth_local_login, auth_login, auth_logout, auth_refresh};
-use teams::{add_team_member, create_team, get_team, list_teams, remove_team_member, team_history};
+use teams::{
+    add_team_member, create_team, get_team, list_teams, remove_team_member, rename_team,
+    team_history,
+};
 use workstations::{
     get_trace, list_workstations, workstation_changes, workstation_file, workstation_tree,
 };
@@ -263,7 +266,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         // === Команды: члены без ролей, история состава (правит админ) ===
         .route("/teams", get(list_teams).post(create_team))
-        .route("/teams/:id", get(get_team))
+        .route("/teams/:id", get(get_team).patch(rename_team))
         .route("/teams/:id/history", get(team_history))
         .route("/teams/:id/members", post(add_team_member))
         .route(

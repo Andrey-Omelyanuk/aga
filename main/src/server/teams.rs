@@ -151,6 +151,36 @@ pub(super) async fn create_team(
 }
 
 #[derive(Deserialize)]
+pub struct RenameTeamRequest {
+    pub name: String,
+}
+
+/// Переименовать команду: только глобальный админ (участник — 403). Команды
+/// нет — 404, пустое имя — 400, занятое другой командой — 409.
+pub(super) async fn rename_team(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<RenameTeamRequest>,
+) -> Result<Json<TeamView>, AppError> {
+    require_admin(&state, &headers).await?;
+    let Some(team) = state.trace_store.get_team(id).await? else {
+        return Err(StatusCode::NOT_FOUND.into());
+    };
+    let name = payload.name.trim();
+    if name.is_empty() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    if name != team.name && state.trace_store.team_name_taken(name).await? {
+        return Err(StatusCode::CONFLICT.into());
+    }
+    if !state.trace_store.rename_team(id, name).await? {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    Ok(Json(team_view(&state, id).await?))
+}
+
+#[derive(Deserialize)]
 pub struct AddMemberRequest {
     pub user_id: i64,
 }

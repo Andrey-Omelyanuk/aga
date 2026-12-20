@@ -52,6 +52,8 @@ export const mcpApi = {
 export const teamApi = {
   /** Только глобальный админ; он становится членом команды. */
   create: (name: string) => http.post('/teams', { name }),
+  /** Переименовать команду: только глобальный админ. */
+  rename: (id: number, name: string) => http.patch(`/teams/${id}`, { name }),
   addMember: (teamId: number, userId: number) =>
     http.post(`/teams/${teamId}/members`, { user_id: userId }),
   removeMember: (teamId: number, userId: number) =>

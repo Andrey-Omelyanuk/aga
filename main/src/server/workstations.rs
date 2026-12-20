@@ -43,10 +43,11 @@ pub struct ProjectFilePathQuery {
     pub path: String,
 }
 
-/// Дерево папок и файлов проекта воркстейшна. Читается напрямую из
-/// под/контейнера (exec find) и доступно любому вошедшему участнику —
-/// персональной видимости нет (см. `can_read`). Ошибки чтения — по
-/// `From<FileError> for AppError`: путь 400, нет пути 404, сбой exec 500.
+/// Дерево папок и файлов станции от корня `/` (не только проект).
+/// Читается напрямую из пода/контейнера (exec find) и доступно любому
+/// вошедшему участнику — персональной видимости нет (см. `can_read`).
+/// Ошибки чтения — по `From<FileError> for AppError`: путь 400, нет пути 404,
+/// сбой exec 500.
 pub(super) async fn workstation_tree(
     Path(id): Path<i64>,
     State(state): State<AppState>,
@@ -59,13 +60,13 @@ pub(super) async fn workstation_tree(
     }
     let executor = crate::workstation::executor_for_workstation(Some(id), &state.cluster);
     let tree =
-        crate::project_files::tree(&executor, crate::project_files::PROJECT_ROOT, &params.path)
+        crate::project_files::tree(&executor, crate::project_files::STATION_ROOT, &params.path)
             .await?;
     Ok(Json(tree))
 }
 
-/// Содержимое файла: текст (text/plain, подсветка на фронте) или байты
-/// с MIME (картинки/видео/аудио). Только чтение — записывать нельзя.
+/// Содержимое файла станции (от корня `/`): текст (text/plain, подсветка на
+/// фронте) или байты с MIME (картинки/видео/аудио). Только чтение.
 pub(super) async fn workstation_file(
     Path(id): Path<i64>,
     State(state): State<AppState>,
@@ -78,7 +79,7 @@ pub(super) async fn workstation_file(
     }
     let executor = crate::workstation::executor_for_workstation(Some(id), &state.cluster);
     let content =
-        crate::project_files::read(&executor, crate::project_files::PROJECT_ROOT, &params.path)
+        crate::project_files::read(&executor, crate::project_files::STATION_ROOT, &params.path)
             .await?;
     Ok(file_response(content))
 }

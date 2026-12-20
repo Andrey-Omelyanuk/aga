@@ -7,8 +7,24 @@ import { createRoot } from 'react-dom/client';
 
 // Станции двух «разных проектов» — раньше страница делила их на два списка.
 const stations = [
-  { id: 1, name: 'a', state: 'ready', description: '', isReady: true, handle: 'ws-1' },
-  { id: 2, name: 'b', state: 'ready', description: '', isReady: true, handle: 'ws-2' },
+  {
+    id: 1,
+    name: 'ws-1',
+    displayName: 'space-1',
+    state: 'ready',
+    description: 'backend',
+    isReady: true,
+    handle: 'space-1',
+  },
+  {
+    id: 2,
+    name: 'ws-2',
+    displayName: 'space-2',
+    state: 'ready',
+    description: '',
+    isReady: true,
+    handle: 'space-2',
+  },
 ];
 
 vi.mock('@/utils/mobx', () => ({
@@ -22,7 +38,7 @@ vi.mock('@/services/me', () => ({ default: { is_admin: false } }));
 import WorkstationsPage from './workstations';
 
 describe('WorkstationsPage', () => {
-  it('список станций один, без деления на станции текущего проекта и остальные', async () => {
+  it('список станций один, а по клику открываются детали выбранного space', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -33,11 +49,24 @@ describe('WorkstationsPage', () => {
         </MemoryRouter>,
       );
     });
-    const headings = Array.from(container.querySelectorAll('h3')).map((h) => h.textContent);
-    expect(headings).toEqual(['workstations.allWorkstations (2)']);
+    // Заголовка над списком нет — список выглядит как ещё один сайдбар.
+    expect(container.querySelector('h3')).toBeNull();
     expect(container.querySelector('[data-testid="station-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="station-2"]')).not.toBeNull();
+    expect(container.textContent).toContain('workstations.selectSpace');
     expect(container.textContent).not.toContain('onCurrentProject');
+
+    await act(async () => {
+      (container.querySelector('[data-testid="station-1"]') as HTMLButtonElement).click();
+    });
+    const details = container.querySelector('[data-testid="station-details-1"]');
+    expect(details?.textContent).toContain('space-1');
+    expect(details?.textContent).toContain('backend');
+    expect(container.querySelector('a[href="/files?space=1"]')?.textContent).toBe(
+      'workstations.files',
+    );
+    // Страница изменений убрана из интерфейса.
+    expect(container.querySelector('a[href*="/changes"]')).toBeNull();
     act(() => root.unmount());
   });
 });

@@ -98,6 +98,70 @@ async fn admin_creates_team_and_becomes_its_member() {
 }
 
 #[tokio::test]
+async fn admin_renames_team() {
+    let (state, file) = test_state(true).await;
+    let admin = auth_headers("root", &["admin"]);
+    let alice = auth_headers("alice", &["participant"]);
+    let team = create_team(&alice, &state).await;
+    let other = create_team(&alice, &state).await;
+    let (_, other_body) = get(&format!("/teams/{other}"), &admin, state.clone()).await;
+    let other_name = json_get(&other_body, &["name"])
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Участник не переименовывает (даже свою команду) — 403.
+    let (status, _) = patch_json(
+        &format!("/teams/{team}"),
+        &alice,
+        state.clone(),
+        serde_json::json!({ "name": "renamed" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Пустое имя — 400, занятое другой командой — 409.
+    for (name, expected) in [
+        (" ", StatusCode::BAD_REQUEST),
+        (other_name.as_str(), StatusCode::CONFLICT),
+    ] {
+        let (status, _) = patch_json(
+            &format!("/teams/{team}"),
+            &admin,
+            state.clone(),
+            serde_json::json!({ "name": name }),
+        )
+        .await;
+        assert_eq!(status, expected, "{name:?}");
+    }
+
+    // Админ переименовывает — имя меняется в ответе и в списке/деталях.
+    let (status, body) = patch_json(
+        &format!("/teams/{team}"),
+        &admin,
+        state.clone(),
+        serde_json::json!({ "name": "  renamed  " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_get(&body, &["name"]).unwrap(), "renamed");
+    let (_, body) = get(&format!("/teams/{team}"), &admin, state.clone()).await;
+    assert_eq!(json_get(&body, &["name"]).unwrap(), "renamed");
+
+    // Нет команды — 404.
+    let (status, _) = patch_json(
+        "/teams/999",
+        &admin,
+        state.clone(),
+        serde_json::json!({ "name": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
 async fn team_members_have_no_roles_only_membership() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);

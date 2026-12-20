@@ -37,6 +37,16 @@ impl TraceStore {
         Ok(id)
     }
 
+    /// Переименовать команду (только админ — проверяется в хендлере).
+    pub async fn rename_team(&self, team_id: i64, name: &str) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("UPDATE teams SET name = ? WHERE id = ?")
+            .bind(name)
+            .bind(team_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Занято ли имя команды.
     pub async fn team_name_taken(&self, name: &str) -> Result<bool, sqlx::Error> {
         let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM teams WHERE name = ?) AS taken")

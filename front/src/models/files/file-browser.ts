@@ -84,7 +84,7 @@ export class FileBrowser {
     await this.loadDir('');
   }
 
-  /** Содержимое папки проекта станции (`''` — корень). */
+  /** Содержимое папки станции (`''` — корень файловой системы `/`). */
   async listDir(relPath: string): Promise<TreeEntry[]> {
     if (this.workstationId === null) return [];
     const qs = relPath ? `?path=${encodeURIComponent(relPath)}` : '';
