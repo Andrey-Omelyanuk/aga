@@ -323,7 +323,7 @@ front/
   (`shadowLoad()`), т.к. ядро не всегда возвращает обновлённый объект.
 - **`WS` pub-sub:** клиент centrifuge (`services/pub-sub.ts`) подключается к
   центрифуго по `pubSubUrl()`: `PUBSUB_ENDPOINT` или fallback
-  `ws(s)://pub-sub.localhost[:порт страницы]` (dev-compose и k8s; `wss` на
+  адрес pub-sub инстанса (`pub-sub.<user>.localhost:<порт>` в dev, `pub-sub.localhost` в k8s; `wss` на
   https). `pub_sub.init()` зовётся в layout вместе с `me.init()`, но
   подключение держит реакция на вход: только вошедшему (или анонимному
   режиму), при выходе — отключение; 401/404 на `/connection-jwt/` —

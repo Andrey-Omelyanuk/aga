@@ -8,13 +8,22 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.63.0-noble"
-# Порты стенда опубликованы только на 127.0.0.1 (dev-compose.yml).
-CORE="http://127.0.0.1:${PORT:-8080}"
+# Инстанс dev-стенда = Linux-пользователь: контейнеры с префиксом, свой проект
+# compose, свои порты. Переменные экспортирует makefile (make dev-e2e); при
+# ручном запуске выводим те же значения из окружения/$USER.
+INSTANCE="${AGA_INSTANCE:-${INSTANCE:-$USER}}"
+NAME_PREFIX="${NAME_PREFIX:-aga-${INSTANCE}}"
+WS_PREFIX="${WS_PREFIX:-${NAME_PREFIX}-}"
+MOCK_NAME="${NAME_PREFIX}-llm-mock"
+PROXY_PORT="${AGA_PROXY_PORT:-8080}"
+CORE="${CORE:-http://127.0.0.1:${AGA_CORE_PORT:-8080}}"
+E2E_BASE_URL="${E2E_BASE_URL:-http://dev.${INSTANCE}.localhost:${PROXY_PORT}}"
+DC=(docker compose --env-file .env -p "aga-${INSTANCE}" -f infra/dev-compose.yml)
 
-cleanup() { docker rm -f aga-llm-mock >/dev/null 2>&1 || true; }
+cleanup() { docker rm -f "$MOCK_NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-echo "==> stand is up"
+echo "==> stand is up ($INSTANCE, base $E2E_BASE_URL)"
 for _ in $(seq 1 90); do
   [ "$(curl -s -o /dev/null -w '%{http_code}' "$CORE/users" || true)" = "401" ] && break
   sleep 2
@@ -24,15 +33,15 @@ done
 
 echo "==> seed DB, restart agent runtime, reload proxy"
 # --yes: сид стирает всю БД, без флага ядро отказывается.
-docker exec aga-core /app/aga seed --yes >/dev/null
-docker restart aga-agent >/dev/null
-# Прокси держит IP пересозданных контейнеров — без reload api.localhost отдаёт 502.
-docker exec aga-proxy nginx -s reload >/dev/null 2>&1
+"${DC[@]}" exec -T core /app/aga seed --yes >/dev/null
+"${DC[@]}" restart agent >/dev/null
+# Прокси держит IP пересозданных контейнеров — без reload api.<instance> отдаёт 502.
+"${DC[@]}" exec -T proxy nginx -s reload >/dev/null 2>&1
 
 echo "==> mock LLM (e2e/fixtures/mock-llm.js)"
-AGENT_NET=$(docker inspect aga-agent --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')
+AGENT_NET=$(docker inspect "${NAME_PREFIX}-agent" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')
 cleanup
-docker run -d --name aga-llm-mock --network "$AGENT_NET" \
+docker run -d --name "$MOCK_NAME" --network "$AGENT_NET" \
   -v "$PWD/e2e/fixtures/mock-llm.js":/s.js:ro node:22 node /s.js >/dev/null
 
 # Тесты устойчивости перезапускают контейнеры стенда: в контейнер Playwright
@@ -52,7 +61,9 @@ docker run --rm --network host --ipc host \
   -e HOME=/tmp -e CI=1 -e PATH="/e2e/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
   -e E2E_LLM_MODEL="${E2E_LLM_MODEL:-}" \
   -e E2E_CORE="$CORE" \
-  -e E2E_BASE_URL="http://dev.localhost${AGA_DEV_URL_PORT:-}" \
+  -e E2E_BASE_URL="$E2E_BASE_URL" \
+  -e E2E_CONTAINER_PREFIX="$NAME_PREFIX" \
+  -e E2E_MOCK_LLM_URL="http://${MOCK_NAME}:8000/v1" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD/e2e":/e2e -w /e2e "$PLAYWRIGHT_IMAGE" \
   sh -c '[ -d node_modules/@playwright/test ] || npm ci --no-audit --no-fund --loglevel=error; exec npx playwright test "$@"' \

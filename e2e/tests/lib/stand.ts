@@ -5,6 +5,17 @@ import { execFileSync } from 'node:child_process';
 
 export const CORE = process.env.E2E_CORE ?? 'http://localhost:8080';
 
+// Инстанс dev-стенда = Linux-пользователь (несколько на машине): контейнеры
+// именуются с префиксом aga-<user> (см. makefile/run.sh).
+export const CONTAINER_PREFIX = process.env.E2E_CONTAINER_PREFIX ?? 'aga';
+/** Имя контейнера сервиса инстанса (agent, centrifugo, …). */
+export function container(service: string): string {
+  return `${CONTAINER_PREFIX}-${service}`;
+}
+
+/** Адрес mock-LLM инстанса (контейнер создаёт run.sh). */
+export const MOCK_LLM_URL = process.env.E2E_MOCK_LLM_URL ?? 'http://aga-llm-mock:8000/v1';
+
 /** Локальные учётки стенда, совпадают с сидом (`aga seed`). Учётки
  *  агентов (coder, reviewer) — без пароля, войти под ними нельзя. */
 export const USERS = {

@@ -110,21 +110,27 @@ aga/
 - Dev-стенд без кластера (ядро + маленькая LLM + веб-клиент + 2 воркстейшна
   в docker compose; по умолчанию локальный вход со своей страницей входа,
   Keycloak опционален — `make dev-up SSO=1`):
-  `make dev-roles`, `make dev-up`, `make dev-down`,
+  `make dev-roles`, `make dev-proxy`, `make dev-up`, `make dev-down`,
   `make dev-logs`, `make dev-ps`, `make dev-reset`, `make dev-verify`.
-  Воркстейшны — контейнеры `ws-1`/`ws-2` с пустыми git-репо в отдельных named
-  volumes (проект агент наполняет сам); ядро в docker-режиме
-  (`AGA_WS_BACKEND=docker`) переиспользует
-  их; маленькая LLM — контейнер `ollama` с `granite4:tiny-h` (MoE, ~1B
+  Инстанс dev-стенда = Linux-пользователь (`$USER`): несколько инстансов на
+  одной машине делят loopback и Docker-демон, поэтому проект compose
+  (`aga-<user>`), порты (блок из `PORT_BASE`), префикс контейнеров
+  (`aga-<user>-...`) и ws-контейнеров (`aga-<user>-ws-1`/`-ws-2`, env
+  `AGA_WS_PREFIX`) выводятся из `$USER` (см. `makefile`). Воркстейшны — с
+  пустыми git-репо в отдельных named volumes (проект агент наполняет сам);
+  ядро в docker-режиме (`AGA_WS_BACKEND=docker`) переиспользует
+  их; маленькая LLM — контейнер с `granite4:tiny-h` (MoE, ~1B
   активных, на iGPU через Vulkan — хосту нужен `/dev/dri`; лимиты 8 ГБ /
   2 CPU, контекст 16k),
   подключение к нему в БД создаёт сид (`make dev-seed`, адрес `ollama:11434/v1`)
   или настраивается вручную на странице «LLM» — из env LLM не читается;
-  фронт — сервис `front` (vite, `:8081`); прокси `*.localhost` на `:80`
-  (`dev.localhost` → front, `api.localhost` → core, `auth.localhost` → Keycloak
-  при `SSO=1`) — как в k8s-стенде. `make dev-roles` генерирует
-  `infra/dev-roles.yaml` (локальный вход; `SSO=1` добавляет sso-блок для
-  dev-Keycloak).
+  фронт — сервис `front` (vite); прокси `*.localhost` на порту инстанса
+  `AGA_PROXY_PORT` (`dev.<user>.localhost` → front,
+  `api.<user>.localhost` → core, `auth.<user>.localhost` → Keycloak при
+  `SSO=1`, `pub-sub.<user>.localhost` → Centrifugo). `make dev-roles`
+  генерирует `infra/dev-roles.yaml` (локальный вход; `SSO=1` добавляет
+  sso-блок для dev-Keycloak), `make dev-proxy` — `infra/dev-proxy/nginx.conf`
+  с хостами инстанса.
 - Тестовый стенд — в k8s (minikube): `make k8s-up`, `make k8s-build`, `make k8s-load`,
   `make k8s-deploy`, `make k8s-wait`, `make k8s-web`, `make k8s-verify`; ручной
   доступ по `*.localhost` (dev/api/auth) — `make k8s-dev` (локальный nginx-прокси
@@ -223,7 +229,8 @@ aga/
   читается вовсе (LLM_API_URL/LLM_API_KEY/LLM_MODEL и bootstrap нет) — всё
   настраивается в БД.
 - В стенде SPA и API разнесены по сервисам: `dev.localhost` → `front/`,
-  `api.localhost` → `main/`. Ядро статику не раздаёт.
+  `api.localhost` → `main/` (в dev-стенде — `dev.<user>.localhost:<порт>`,
+  `api.<user>.localhost:<порт>`). Ядро статику не раздаёт.
 
 ## Verification
 - Сборка и линт ядра: `make build`, `make lint` — без ошибок.

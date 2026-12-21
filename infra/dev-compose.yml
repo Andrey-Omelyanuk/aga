@@ -13,6 +13,12 @@
 # (ws-1-data/ws-2-data, без доступа с хоста); GIT_URL не задан, entrypoint
 # инициализирует пустое репо сам. Проект агент наполняет сам в dev.
 #
+# Инстанс dev-стенда = Linux-пользователь: проект compose задаётся извне
+# (-p aga-<user>, см. makefile), поэтому у каждого пользователя свои контейнеры,
+# сеть и named volume (в т.ч. отдельная БД). Имена контейнеров —
+# ${NAME_PREFIX} (aga-<user>), ws-контейнеры — ${WS_PREFIX}ws-<id> (их ищет
+# ядро по AGA_WS_PREFIX). Порты и публичные хосты — от инстанса (${INSTANCE}).
+#
 # Секреты (ключи Centrifugo, секрет клиента и пароль админа Keycloak) — из .env:
 # их генерирует make init; без них compose не стартует. Порты публикуются
 # только на loopback (127.0.0.1) — стенд не виден из LAN.
@@ -20,22 +26,21 @@
 # AGA_PROXY_PORT=80 (браузер пишет адрес без «:80»), иначе `:<порт>`; задаёт
 # makefile. Из него собираются origin фронта, redirect_uri и KC_HOSTNAME —
 # Keycloak сверяет их строкой.
-name: aga-dev
 
 services:
   core:
-    image: aga-core:dev
+    image: aga-core:${INSTANCE}
     build:
       context: ../main
       dockerfile: Dockerfile
-    container_name: aga-core
+    container_name: ${NAME_PREFIX}-core
     # Воркстейшны управляются через docker.sock хоста; образ ядра запускается
     # пользователем aga (uid 1000) — для dev переходим на root.
     user: "0:0"
     depends_on:
       - s3
     ports:
-      - "127.0.0.1:${PORT:-8080}:8080"
+      - "127.0.0.1:${AGA_CORE_PORT:-8080}:8080"
     volumes:
       # Конфиг ядра со включённым SSO (dev-roles.yaml), указывающим на Keycloak
       # этого compose. Генерируется из main/config/roles.yaml — make dev-roles
@@ -45,14 +50,17 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - RUST_LOG=${RUST_LOG:-info}
-      - PORT=${PORT:-8080}
+      - PORT=8080
       - AGA_CONFIG_PATH=/etc/aga/roles.yaml
       - AGA_DB_PATH=/var/lib/aga/trace.db
       # Воркстейшны как docker-контейнеры (не поды): переиспользуем ws-1/ws-2
       # из compose, при необходимости создаём через docker run.
       - AGA_WS_BACKEND=docker
+      # Префикс имён ws-контейнеров инстанса (ws-<id> без него сталкиваются
+      # у разных пользователей на общем Docker-демоне).
+      - AGA_WS_PREFIX=${WS_PREFIX}
       # Образ воркстейшна: тот же, что собирает compose (server ниже).
-      - AGA_K8S_IMAGE=aga-workstation:dev
+      - AGA_K8S_IMAGE=aga-workstation:${INSTANCE}
       - AGA_MAX_THREAD_DEPTH=${AGA_MAX_THREAD_DEPTH:-10}
       - AGA_MAX_THREAD_MESSAGES=${AGA_MAX_THREAD_MESSAGES:-100}
       # Хранилище файлов ядра (S3-совместимое, сервис s3 ниже). Ключи есть
@@ -66,7 +74,7 @@ services:
       # (post_logout_redirect_uri). Задаём явно, а не из .env: там
       # AGA_FRONT_URL=http://localhost:8081 (для make run), что ломает возврат
       # токена в SSO-флоу dev-стенда. Совпадает с AGA_KC_FRONT_URL Keycloak.
-      - AGA_FRONT_URL=http://dev.localhost${AGA_DEV_URL_PORT:-}
+      - AGA_FRONT_URL=http://dev.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
     restart: "no"
 
   # Агент-рантайм — отдельный процесс того же образа (`aga agent`): подписан на
@@ -76,8 +84,8 @@ services:
   # команды агентов идут в контейнеры ws через docker.sock (AGA_WS_BACKEND=docker).
   # Centrifugo обязателен: без него рантайм не поднимается (нет источника событий).
   agent:
-    image: aga-core:dev
-    container_name: aga-agent
+    image: aga-core:${INSTANCE}
+    container_name: ${NAME_PREFIX}-agent
     command: ["agent"]
     user: "0:0"
     volumes:
@@ -89,12 +97,15 @@ services:
       - AGA_CONFIG_PATH=/etc/aga/roles.yaml
       - AGA_DB_PATH=/var/lib/aga/trace.db
       - AGA_WS_BACKEND=docker
-      - AGA_K8S_IMAGE=aga-workstation:dev
+      # Префикс имён ws-контейнеров инстанса (ws-<id> без него сталкиваются
+      # у разных пользователей на общем Docker-демоне).
+      - AGA_WS_PREFIX=${WS_PREFIX}
+      - AGA_K8S_IMAGE=aga-workstation:${INSTANCE}
       - AGA_MAX_THREAD_DEPTH=${AGA_MAX_THREAD_DEPTH:-10}
       - AGA_MAX_THREAD_MESSAGES=${AGA_MAX_THREAD_MESSAGES:-100}
       # Адрес ядра, как его видят станции (общая сеть compose): команды агента
       # ходят туда в git проектов с доступом на время команды.
-      - AGA_STATION_CORE_URL=http://core:${PORT:-8080}
+      - AGA_STATION_CORE_URL=http://core:8080
     depends_on:
       - core
       - centrifugo
@@ -113,7 +124,7 @@ services:
   # ollama:11434/v1) или вручную на странице «LLM».
   ollama:
     image: ollama/ollama:latest
-    container_name: aga-ollama
+    container_name: ${NAME_PREFIX}-ollama
     # Entrypoint образа — ollama, поэтому явно задаём shell: поднимаем сервер и
     # тянем модель (после первого раза pull — no-op, volume хранит).
     entrypoint: ["/bin/sh", "-c"]
@@ -151,7 +162,7 @@ services:
     # compose `sso`). По умолчанию в стенде — локальный вход (своя страница входа).
     profiles: ["sso"]
     image: quay.io/keycloak/keycloak:26.0
-    container_name: aga-keycloak
+    container_name: ${NAME_PREFIX}-keycloak
     command: ["start-dev", "--import-realm"]
     environment:
       # Админ master-realm (создаётся при первом старте; пароль — из .env).
@@ -162,15 +173,15 @@ services:
       # auth.localhost), а ядро обращается по keycloak:8080. Без фиксированного
       # hostname Keycloak отклоняет refresh из ядра: «Invalid token issuer»
       # (тихое обновление токена в SPA не работало). Пойман e2e (access.spec.ts).
-      - KC_HOSTNAME=http://auth.localhost${AGA_DEV_URL_PORT:-}
+      - KC_HOSTNAME=http://auth.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
       - KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true
       # Плейсхолдеры realm (keycloak-realm.json, подставляются при импорте):
       # секрет клиента aga, адрес ядра (redirect_uri — <api>/auth/callback) и
       # origin фронта (post_logout_redirect_uri). Без переменной Keycloak
       # оставил бы строку `${...}` как есть — поэтому `:?`.
       - AGA_KC_CLIENT_SECRET=${AGA_KC_CLIENT_SECRET:?run make init (stand secrets in .env)}
-      - AGA_KC_API_URL=http://api.localhost${AGA_DEV_URL_PORT:-}
-      - AGA_KC_FRONT_URL=http://dev.localhost${AGA_DEV_URL_PORT:-}
+      - AGA_KC_API_URL=http://api.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
+      - AGA_KC_FRONT_URL=http://dev.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
     ports:
       - "127.0.0.1:${KEYCLOAK_PORT:-8082}:8080"
     volumes:
@@ -183,7 +194,7 @@ services:
       # Правки подхватываются без пересборки образа; прод-сборка (nginx, dist/)
       # остаётся отдельной: make build + k8s/front.
       image: node:22
-      container_name: aga-front
+      container_name: ${NAME_PREFIX}-front
       working_dir: /app
       command: npm run dev -- --host 0.0.0.0 --port 80 --strictPort
       volumes:
@@ -203,7 +214,7 @@ services:
   # раздаются). Порт наружу не публикуется: ходит туда только ядро.
   s3:
     image: rustfs/rustfs:latest
-    container_name: aga-s3
+    container_name: ${NAME_PREFIX}-s3
     environment:
       - RUSTFS_ACCESS_KEY=${AGA_S3_ACCESS_KEY:?run make init (stand secrets in .env)}
       - RUSTFS_SECRET_KEY=${AGA_S3_SECRET_KEY:?run make init (stand secrets in .env)}
@@ -214,7 +225,7 @@ services:
 
   centrifugo:
     image: centrifugo/centrifugo:v6
-    container_name: aga-centrifugo
+    container_name: ${NAME_PREFIX}-centrifugo
     environment:
       # Centrifugo v6: имена env — по путям конфига (client.token_hmac_secret_key,
       # http.api_key, client.allowed_origins, uni_sse.enabled), uni-SSE по
@@ -223,7 +234,7 @@ services:
       - CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY=${AGA_CENTRIFUGO_SECRET:?run make init (stand secrets in .env)}
       - CENTRIFUGO_HTTP_API_KEY=${AGA_CENTRIFUGO_API_KEY:?run make init (stand secrets in .env)}
       # SPA живёт на dev.localhost (прокси) — это и есть Origin websocket-соединения.
-      - CENTRIFUGO_CLIENT_ALLOWED_ORIGINS=http://dev.localhost${AGA_DEV_URL_PORT:-}
+      - CENTRIFUGO_CLIENT_ALLOWED_ORIGINS=http://dev.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
       # Unidirectional SSE (/connection/sse): им пользуется агент-рантайм
       # (`aga agent`) для серверной подписки на общий канал (runtime.rs).
       - CENTRIFUGO_UNI_SSE_ENABLED=true
@@ -239,7 +250,7 @@ services:
   # 127.0.0.1/::1 (RFC 6761), порт 80 — как в стенде. Конфиг: dev-proxy/nginx.conf.
   proxy:
     image: nginx:alpine
-    container_name: aga-proxy
+    container_name: ${NAME_PREFIX}-proxy
     depends_on:
       - core
       - front
@@ -250,9 +261,9 @@ services:
     restart: "no"
 
   ws-1:
-    image: aga-workstation:dev
+    image: aga-workstation:${INSTANCE}
     build: ./k8s/workstation-image
-    container_name: ws-1
+    container_name: ${WS_PREFIX}ws-1
     # Rootful DinD (dockerd внутри работает root'ом); команды агента ядро
     # выполняет через `docker exec -u 1000`, поэтому файлы проекта в volume
     # принадлежат uid 1000. Проект в отдельном named volume (не bind-mount) —
@@ -268,9 +279,9 @@ services:
     restart: "no"
 
   ws-2:
-    image: aga-workstation:dev
+    image: aga-workstation:${INSTANCE}
     build: ./k8s/workstation-image
-    container_name: ws-2
+    container_name: ${WS_PREFIX}ws-2
     privileged: true
     volumes:
       - ws-2-data:/work/project

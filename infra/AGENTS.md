@@ -30,7 +30,10 @@ Docker Compose в проекте
   и sso с секретами из env.
 - `image-tag.sh` — тег образов k8s-стенда: `<git sha>` или
   `<sha>-dirty-<хеш правок>`.
-- `dev-compose.yml` — dev-стенд: ядро (docker.sock, `AGA_WS_BACKEND=docker`),
+- `dev-compose.yml` — dev-стенд: проект compose `aga-<user>` (инстанс =
+  Linux-пользователь: свои порты из `PORT_BASE`, префикс контейнеров
+  `${NAME_PREFIX}` и ws-контейнеров `${WS_PREFIX}` — env `AGA_WS_PREFIX`),
+  ядро (docker.sock, `AGA_WS_BACKEND=docker`),
   агент-рантайм (`agent`: тот же образ `aga-core:dev`, команда `aga agent`,
   общий с ядром том БД `aga-data` и docker.sock — подписан на Centrifugo,
   агентов ядро не запускает),
@@ -55,8 +58,9 @@ Docker Compose в проекте
   unidirectional-SSE (`CENTRIFUGO_UNI_SSE=true`) — транспорт подписки
   агент-рантайма; ключи — `AGA_CENTRIFUGO_*` из `.env`, те же попадают в
   центрифуго-блок dev-roles.yaml). Прокси маршрутизирует как ingress
-  `dev.localhost` → front, `api.localhost` → core, `auth.localhost` →
-  Keycloak (при `SSO=1`), `pub-sub.localhost` → centrifugo.
+  `dev.<user>.localhost` → front, `api.<user>.localhost` → core,
+  `auth.<user>.localhost` → Keycloak (при `SSO=1`),
+  `pub-sub.<user>.localhost` → centrifugo (порт инстанса `AGA_PROXY_PORT`).
   Все host-порты опубликованы только на `127.0.0.1` — стенд не виден из LAN.
   Конфиг ядра — `infra/dev-roles.yaml` (0600, генерируется `make dev-roles`
   через `stand-roles.sh` из `main/config/roles.yaml`: centrifuge-блок —
@@ -120,7 +124,8 @@ Docker Compose в проекте
 - Веб-клиент разнесён с API по сервисам: `dev.localhost` → фронт,
   `api.localhost` → ядро, `pub-sub.localhost` → Centrifugo, `auth.localhost` →
   Keycloak (при включённом SSO) (см. `k8s/core/70-ingress.yaml`). В
-  dev-compose те же маршруты — `dev-proxy/nginx.conf`.
+  dev-compose те же маршруты с хостом инстанса (`dev.<user>.localhost` и т.д.) —
+  `dev-proxy/nginx.conf`, генерируется из `nginx.conf.template` (`make dev-proxy`).
 
 ## Изоляция воркстейшна (как есть)
 - Под/контейнер станции — `privileged` (ради DinD). Privileged-контейнер —

@@ -2,21 +2,18 @@ import { Centrifuge, UnauthorizedError } from 'centrifuge';
 import { reaction, type IReactionDisposer } from 'mobx';
 import http from './http';
 import me from './me';
+import { wsUrl } from './endpoints';
 
 /** Адрес centrifugo: `window.PUBSUB_ENDPOINT` (подставляется при старте
- *  контейнера, как API_ENDPOINT) или fallback — `pub-sub.localhost` на порту
- *  страницы (dev-compose и k8s-стенд), `wss` на https-странице. */
+ *  контейнера, как API_ENDPOINT) или fallback — `pub-sub.<instance>.localhost`
+ *  на порту страницы (dev-стенд), `wss` на https-странице. */
 export function pubSubUrl(
-  loc: Pick<Location, 'protocol' | 'port'> = location,
+  loc: Pick<Location, 'protocol' | 'port'> & Partial<Pick<Location, 'hostname'>> = location,
   override: unknown = (window as any)?.PUBSUB_ENDPOINT,
 ): string {
-  if (typeof override === 'string' && override && override !== '<PUBSUB_ENDPOINT>') {
-    return override;
-  }
-  const scheme = loc.protocol === 'https:' ? 'wss' : 'ws';
-  const port = loc.port ? `:${loc.port}` : '';
-  return `${scheme}://pub-sub.localhost${port}/connection/websocket`;
+  return wsUrl(loc, override);
 }
+
 // Канал обновлений чата: один общий для всех аутентифицированных (см. историю
 // chat-websocket-centrifuge). Пока без пер-чатовых каналов.
 const CHANNEL = 'common';

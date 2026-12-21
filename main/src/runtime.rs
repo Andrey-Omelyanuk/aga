@@ -738,7 +738,7 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
 
 /// Строка станции в списке для агента: имя, состояние, описание и (обычному
 /// агенту) выданные папки.
-fn station_line(ws: &Workstation, folders: Option<&[String]>) -> String {
+fn station_line(ws: &Workstation, folders: Option<&[String]>, cluster: &Cluster) -> String {
     let description = if ws.description.is_empty() {
         "—"
     } else {
@@ -750,7 +750,7 @@ fn station_line(ws: &Workstation, folders: Option<&[String]>) -> String {
     };
     format!(
         "{} «{}» — {}\n  описание: {description}{folders}",
-        Cluster::pod_name(ws.id),
+        cluster.pod_name(ws.id),
         ws.name,
         ws.state
     )
@@ -907,7 +907,7 @@ impl RuntimeStations {
             let mut lines = Vec::new();
             for ws in &list {
                 if self.is_admin {
-                    lines.push(station_line(ws, None));
+                    lines.push(station_line(ws, None, &self.cluster));
                 } else {
                     let folders = self
                         .chat_store
@@ -915,7 +915,7 @@ impl RuntimeStations {
                         .await
                         .unwrap_or_default();
                     if !folders.is_empty() {
-                        lines.push(station_line(ws, Some(&folders)));
+                        lines.push(station_line(ws, Some(&folders), &self.cluster));
                     }
                 }
             }
@@ -929,7 +929,7 @@ impl RuntimeStations {
         }
         let handle = str_arg(args, "station").ok_or("нужен аргумент station (ws-<номер>)")?;
         let ws = self.station(handle).await?;
-        let name = Cluster::pod_name(ws.id);
+        let name = self.cluster.pod_name(ws.id);
         let store = &self.chat_store;
         let err = |e: StationError| format!("{name}: {e}");
         match tool {
@@ -1065,7 +1065,7 @@ impl Stations for RuntimeStations {
         let this = self.clone();
         Box::pin(async move {
             let ws = this.station(&station).await?;
-            let name = Cluster::pod_name(ws.id);
+            let name = this.cluster.pod_name(ws.id);
             let access = if this.is_admin {
                 if ws.state != "ready" {
                     return Err(format!(
@@ -1261,6 +1261,7 @@ mod tests {
             namespace: "default".into(),
             template: "/nonexistent.yaml".into(),
             image: "img".into(),
+            ws_prefix: String::new(),
             wait_timeout_secs: 1,
         }
     }

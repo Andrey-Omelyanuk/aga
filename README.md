@@ -120,9 +120,12 @@ make dev-verify  # проверка стенда
 make dev-e2e     # e2e-сценарии (см. e2e/README.md)
 ```
 
-Веб-клиент — `http://dev.localhost`, API — `http://api.localhost` (порты
-стенда открыты только на `127.0.0.1`; Keycloak при `SSO=1` —
-`http://auth.localhost`). Вход на свою страницу входа:
+Dev-стенд изолирован по Linux-пользователю (`$USER`): свой проект compose,
+блок портов (по умолчанию `20000 + uid%1000*10`), префикс контейнеров
+`aga-<user>`. Веб-клиент — `http://dev.<user>.localhost:<AGA_PROXY_PORT>`, API
+— `http://api.<user>.localhost:<AGA_PROXY_PORT>` (порты открыты только на
+`127.0.0.1`; Keycloak при `SSO=1` — `http://auth.<user>.localhost:<порт>`).
+Вход на свою страницу входа:
 `alice`/`alice-pass` (participant), `bob`/`bob-pass` (admin) — тестовые
 локальные учётки.
 

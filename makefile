@@ -6,6 +6,24 @@ ifneq (,$(wildcard .env))
 	export
 endif
 
+# Dev-инстанс = Linux-пользователь: несколько инстансов на одной машине делят
+# loopback (порты) и Docker-демон (имена контейнеров и named volume), поэтому
+# имена и порты выводим из $USER и не пересекаемся между пользователями.
+# Переопределяется в .env (INSTANCE / PORT_BASE / NAME_PREFIX / WS_PREFIX).
+INSTANCE ?= $(USER)
+# Блок из 4 портов на пользователя: proxy, core, front, keycloak (контейнеры
+# слушают 80/8080 внутри, наружу публикуется порт инстанса).
+PORT_BASE ?= $(shell echo $$(( 20000 + (($$(id -u)) % 1000) * 10 )))
+AGA_PROXY_PORT := $(shell expr $(PORT_BASE) + 0)
+AGA_CORE_PORT  := $(shell expr $(PORT_BASE) + 1)
+AGA_FRONT_PORT := $(shell expr $(PORT_BASE) + 2)
+KEYCLOAK_PORT  := $(shell expr $(PORT_BASE) + 3)
+# Префикс имён контейнеров инстанса (и ws-контейнеров, которые ищет ядро).
+NAME_PREFIX ?= aga-$(INSTANCE)
+WS_PREFIX   ?= $(NAME_PREFIX)-
+# PORT намеренно не переопределяем: его читают k8s deploy.sh и локальный 'make run'.
+export INSTANCE PORT_BASE AGA_PROXY_PORT AGA_CORE_PORT AGA_FRONT_PORT KEYCLOAK_PORT NAME_PREFIX WS_PREFIX
+
 CARGO ?= cargo
 KUBECTL ?= kubectl
 
@@ -24,10 +42,9 @@ WAIT_TIMEOUT ?= 300
 # Доп. аргументы minikube start, например --cni=calico (NetworkPolicy).
 MINIKUBE_START_ARGS ?=
 
-# Хост-порт прокси dev-стенда (*.localhost). При 80 браузер пишет адреса без
-# порта — в origin'ах и redirect_uri суффикса нет, иначе `:<порт>` (Keycloak
-# сравнивает redirect_uri строкой, `:80` не нормализует).
-export AGA_PROXY_PORT := $(or $(AGA_PROXY_PORT),80)
+# Порт в публичных адресах *.localhost инстанса: пусто при AGA_PROXY_PORT=80
+# (браузер пишет адрес без «:80»), иначе `:<порт>`. Keycloak сравнивает
+# redirect_uri строкой и `:80` не нормализует.
 export AGA_DEV_URL_PORT := $(if $(filter 80,$(AGA_PROXY_PORT)),,:$(AGA_PROXY_PORT))
 
 K8S_CORE = infra/k8s/core
@@ -41,7 +58,7 @@ CARGO_IN_MAIN = cd main && $(CARGO)
         k8s-up k8s-down k8s-build k8s-load k8s-deploy k8s-wait \
         k8s-logs k8s-web k8s-dev k8s-dev-stop k8s-reset k8s-verify \
  dev-up dev-down dev-logs dev-ps dev-reset dev-verify dev-e2e \
-        dev-roles dev-seed k8s-seed
+        dev-roles dev-proxy dev-seed k8s-seed
 
 help:
 	@echo "init        - Copy example files to working config (.env, roles.yaml), add missing stand secrets to .env"
@@ -58,7 +75,8 @@ help:
 	@echo "front-lint  - Lint frontend (ESLint)"
 	@echo "front-typecheck - Typecheck frontend (tsc --noEmit)"
 	@echo "storybook   - Run Storybook dev server"
-	@echo "dev-roles   - Generate infra/dev-roles.yaml with SSO enabled (dev Keycloak)"
+	@echo "dev-roles   - Generate infra/dev-roles.yaml (local auth; SSO=1 enables dev Keycloak)"
+	@echo "dev-proxy   - Generate infra/dev-proxy/nginx.conf for the instance"
 	@echo "dev-up      - Start dev stand (docker compose: core + Keycloak + ws-1 + ws-2)"
 	@echo "dev-down    - Stop dev stand (docker compose down)"
 	@echo "dev-logs    - Follow dev stand logs"
@@ -149,23 +167,31 @@ DEV_COMPOSE = infra/dev-compose.yml
 # вход по логину/паролю (своя страница входа).
 SSO ?= 0
 DEV_COMPOSE_PROFILES = $(if $(filter 1,$(SSO)),--profile sso,)
-DEV_COMPOSE_CMD = docker compose --env-file .env $(DEV_COMPOSE_PROFILES) -f $(DEV_COMPOSE)
+# Проект compose привязан к инстансу (-p aga-<user>): у каждого пользователя
+# свои контейнеры, сеть и named volume (в т.ч. отдельная БД).
+DEV_COMPOSE_CMD = docker compose --env-file .env $(DEV_COMPOSE_PROFILES) -p aga-$(INSTANCE) -f $(DEV_COMPOSE)
 
-# Конфиг dev-стенда со включённым SSO: из main/config/roles.yaml (локальный,
-# sso выключен) генерируется infra/dev-roles.yaml (infra/stand-roles.sh, как в
-# k8s core/deploy.sh): centrifuge- и sso-блоки — стендовые, секреты — из .env
-# (make init), authorize — через auth.localhost. Файл с секретами — 0600.
+# Конфиг dev-стенда: из main/config/roles.yaml (локальный вход) генерируется
+# infra/dev-roles.yaml (infra/stand-roles.sh, как в k8s core/deploy.sh):
+# centrifuge-блок — стендовый, секреты — из .env (make init), authorize — через
+# auth.<instance>.localhost:<порт> при SSO=1. Файл с секретами — 0600.
 dev-roles:
-	@umask 077 && AGA_STAND_SSO=$(SSO) bash infra/stand-roles.sh main/config/roles.yaml http://auth.localhost$(AGA_DEV_URL_PORT) > infra/dev-roles.yaml.tmp \
+	@umask 077 && AGA_STAND_SSO=$(SSO) bash infra/stand-roles.sh main/config/roles.yaml http://auth.$(INSTANCE).localhost$(AGA_DEV_URL_PORT) > infra/dev-roles.yaml.tmp \
 		&& cat infra/dev-roles.yaml.tmp > infra/dev-roles.yaml && chmod 600 infra/dev-roles.yaml; \
 		rc=$$?; rm -f infra/dev-roles.yaml.tmp; exit $$rc
-	@echo "dev-roles.yaml written ($(if $(filter 1,$(SSO)),SSO enabled -> dev Keycloak,local auth enabled))"
+	@echo "dev-roles.yaml written ($(if $(filter 1,$(SSO)),SSO enabled -> dev Keycloak,local auth enabled), instance $(INSTANCE))"
 
-dev-up: dev-roles
+# nginx-прокси инстанса: server_name из шаблона (dev.<instance>.localhost и т.д.).
+# Генерируется из шаблона, т.к. зависит от инстанса; монтируется в сервис proxy.
+dev-proxy:
+	@sed "s/__INSTANCE__/$(INSTANCE)/g" infra/dev-proxy/nginx.conf.template > infra/dev-proxy/nginx.conf
+	@echo "dev-proxy nginx.conf written (instance $(INSTANCE))"
+
+dev-up: dev-roles dev-proxy
 	$(DEV_COMPOSE_CMD) up -d --build
 	# Прокси монтирует nginx.conf bind'ом — compose не пересоздаёт его при смене
-	# файла; reload подхватывает новую конфигурацию (в т.ч. auth.localhost).
-	@docker exec aga-proxy nginx -s reload >/dev/null 2>&1 || true
+	# файла; reload подхватывает новую конфигурацию (в т.ч. auth.<instance>).
+	@$(DEV_COMPOSE_CMD) exec -T proxy nginx -s reload >/dev/null 2>&1 || true
 
 dev-down:
 	$(DEV_COMPOSE_CMD) down
@@ -181,19 +207,19 @@ dev-reset:
 	rm -f main/data/trace.db main/data/trace.db-wal main/data/trace.db-shm
 	$(MAKE) dev-up SSO=$(SSO)
 
-dev-verify: dev-roles
+dev-verify: dev-roles dev-proxy
 	AGA_STAND_SSO=$(SSO) bash e2e/dev-verify.sh
 
 # Восстановить тестовый набор в БД dev-стенда (контейнер aga-core).
 # Пересобирает образ ядра — seed-подкоманда живёт в бинаре /app/aga.
-dev-seed:
+dev-seed: dev-roles dev-proxy
 	$(DEV_COMPOSE_CMD) up -d --build
-	docker exec aga-core /app/aga seed --yes
+	$(DEV_COMPOSE_CMD) exec -T core /app/aga seed --yes
 
 # E2E через веб-клиент (Playwright) на dev-стенде: e2e/run.sh, описание —
 # e2e/README.md. Ядро и агент-рантайм — один образ: пересоздаём оба, иначе
 # рантайм останется на старом бинаре. Фронт — vite с HMR, пересборка не нужна.
-dev-e2e: dev-roles
+dev-e2e: dev-roles dev-proxy
 	$(DEV_COMPOSE_CMD) up -d --build --force-recreate core agent ws-1 ws-2
 	AGA_STAND_SSO=$(SSO) bash e2e/run.sh
 

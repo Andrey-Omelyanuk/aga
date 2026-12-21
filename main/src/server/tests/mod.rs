@@ -44,6 +44,7 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         namespace: "default".into(),
         template: "/nonexistent.yaml".into(),
         image: "img".into(),
+        ws_prefix: String::new(),
         wait_timeout_secs: 1,
     };
     let centrifuge = CentrifugeClient::from_config(&crate::config::CentrifugeConfig {

@@ -7,17 +7,24 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SSO="${AGA_STAND_SSO:-0}"
+# Инстанс = Linux-пользователь (переменные экспортирует makefile).
+INSTANCE="${AGA_INSTANCE:-${INSTANCE:-$USER}}"
+NAME_PREFIX="${NAME_PREFIX:-aga-${INSTANCE}}"
+WS_PREFIX="${WS_PREFIX:-${NAME_PREFIX}-}"
 # Порты опубликованы только на 127.0.0.1 (dev-compose.yml).
-CORE="${CORE:-http://127.0.0.1:${PORT:-8080}}"
+CORE="${CORE:-http://127.0.0.1:${AGA_CORE_PORT:-8080}}"
 FRONT="http://127.0.0.1:${AGA_FRONT_PORT:-8081}"
 PROXY_PORT="${AGA_PROXY_PORT:-80}"
 # В адресе порт 80 браузер опускает — так же строит адреса стенд.
 URL_PORT="$([ "$PROXY_PORT" = 80 ] || echo ":$PROXY_PORT")"
-LOCAL=(--resolve "dev.localhost:$PROXY_PORT:127.0.0.1" --resolve "api.localhost:$PROXY_PORT:127.0.0.1"
-       --resolve "auth.localhost:$PROXY_PORT:127.0.0.1")
-DEV="http://dev.localhost$URL_PORT"
-API="http://api.localhost$URL_PORT"
-AUTH="http://auth.localhost$URL_PORT"
+DEV_HOST="dev.${INSTANCE}.localhost"
+API_HOST="api.${INSTANCE}.localhost"
+AUTH_HOST="auth.${INSTANCE}.localhost"
+LOCAL=(--resolve "$DEV_HOST:$PROXY_PORT:127.0.0.1" --resolve "$API_HOST:$PROXY_PORT:127.0.0.1"
+       --resolve "$AUTH_HOST:$PROXY_PORT:127.0.0.1")
+DEV="http://$DEV_HOST$URL_PORT"
+API="http://$API_HOST$URL_PORT"
+AUTH="http://$AUTH_HOST$URL_PORT"
 
 ok() { echo "$* OK"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -34,7 +41,7 @@ wait_for() {
 }
 
 if [ "$SSO" = "1" ]; then
-  echo "Waiting for Keycloak realm (auth.localhost)..."
+  echo "Waiting for Keycloak realm (${AUTH_HOST})..."
   wait_for 120 sh -c "curl -s ${LOCAL[*]} $AUTH/realms/aga | grep -q '\"realm\"'" \
     || fail "Keycloak realm aga"
 fi
@@ -57,21 +64,22 @@ BAD_LOGIN=$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application
 [ "$BAD_LOGIN" = "401" ] && ok "core local login rejects bad credentials" || fail "core local login ($BAD_LOGIN)"
 
 for ws in ws-1 ws-2; do
-  docker exec "$ws" sh -c "test -d /work/project/.git" && ok "$ws" || fail "$ws"
+  name="${WS_PREFIX}${ws}"
+  docker exec "$name" sh -c "test -d /work/project/.git" && ok "$name" || fail "$name"
 done
 
 # Первый pull granite4:tiny-h — ~4,2 ГБ, поэтому ждём дольше.
 echo "Waiting for LLM model (ollama:granite4:tiny-h)..."
-wait_for 900 sh -c "docker exec aga-ollama ollama list | grep -q 'granite4:tiny-h'" || fail "ollama granite4:tiny-h"
+wait_for 900 sh -c "docker exec ${NAME_PREFIX}-ollama ollama list | grep -q 'granite4:tiny-h'" || fail "ollama granite4:tiny-h"
 ok "ollama small LLM"
 
 curl -fsS "$FRONT/" >/dev/null && ok "front" || fail "front"
-curl -fsS "${LOCAL[@]}" "$DEV/" >/dev/null && ok "proxy dev.localhost" || fail "proxy dev.localhost"
-[ "$(code "$API/users")" = "401" ] && ok "proxy api.localhost (auth)" || fail "proxy api.localhost"
+curl -fsS "${LOCAL[@]}" "$DEV/" >/dev/null && ok "proxy ${DEV_HOST}" || fail "proxy ${DEV_HOST}"
+[ "$(code "$API/users")" = "401" ] && ok "proxy ${API_HOST} (auth)" || fail "proxy ${API_HOST}"
 
 if [ "$SSO" = "1" ]; then
   curl -s "${LOCAL[@]}" "$AUTH/realms/aga" | grep -q '"realm"' \
-    && ok "proxy auth.localhost (keycloak)" || fail "proxy auth.localhost"
+    && ok "proxy ${AUTH_HOST} (keycloak)" || fail "proxy ${AUTH_HOST}"
   # Вход через api.localhost: Keycloak принимает redirect_uri ядра
   # (<api>/auth/callback из realm) и отвергает чужой.
   LOGIN=$(curl -s -o /dev/null -w '%{redirect_url}' "${LOCAL[@]}" "$API/auth/login")
@@ -81,6 +89,6 @@ if [ "$SSO" = "1" ]; then
 fi
 
 # Порты стенда не торчат наружу: всё опубликованное — на 127.0.0.1.
-EXPOSED=$(docker ps --filter label=com.docker.compose.project=aga-dev --format '{{.Names}} {{.Ports}}' \
+EXPOSED=$(docker ps --filter label=com.docker.compose.project=aga-${INSTANCE} --format '{{.Names}} {{.Ports}}' \
   | grep -E '(0\.0\.0\.0|\[::\]|::):[0-9]+->' || true)
 [ -z "$EXPOSED" ] && ok "ports bound to loopback only" || fail "ports exposed beyond loopback: $EXPOSED"

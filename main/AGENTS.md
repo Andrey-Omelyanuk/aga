@@ -569,7 +569,7 @@ src/
   модель то и дело пересылает вопрос людям через `ask_human` — контейнер ollama
   dev-стенда; локально `cargo run -- seed --yes`
   для host-ollama адрес правится на странице «LLM»). Запуск:
-  `make dev-seed` (контейнер aga-core) / `make k8s-seed` (кластер); локально —
+  `make dev-seed` (контейнер ядра стенда) / `make k8s-seed` (кластер); локально —
   `cargo run -- seed --yes` в `main/`. `roles.yaml` для сида не нужен — подкоманда
   отрабатывает до загрузки конфига. Пользователи `alice`/`bob` (пароли
   `alice-pass`/`bob-pass`) — локальные учётки с фиксированными `sso_subject`

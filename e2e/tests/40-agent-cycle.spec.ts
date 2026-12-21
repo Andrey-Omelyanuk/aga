@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { PROJECT } from './lib/stand';
+import { PROJECT, MOCK_LLM_URL } from './lib/stand';
 import { agentReply, as, card, messages, replyTo, send } from './lib/ui';
 
 // Рабочий цикл агентов через веб-клиент: alice и bob — два браузера на одном
@@ -224,6 +224,9 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
 
   // LLM-подключение — через страницу «LLM» (правит только админ).
   const conn = fixture('mock-llm-connection.json');
+  // Адрес mock-LLM — контейнер инстанса (имя с префиксом aga-<user>, см. run.sh),
+  // а не общий aga-llm-mock из фикстуры.
+  conn.api_url = MOCK_LLM_URL;
   await bob.goto('/config/llms');
   await bob.getByPlaceholder('Название').fill(conn.name);
   await bob.getByPlaceholder('URL API (…/v1)').fill(conn.api_url);
