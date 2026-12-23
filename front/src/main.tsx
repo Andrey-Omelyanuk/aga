@@ -35,7 +35,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
           }
         >
           <Route index element={<Navigate to="/chat" replace />} />
-          <Route path="config/projects" element={<ProjectsPage />} />
+          <Route path="config/projects/:id?/:tab?" element={<ProjectsPage />} />
           <Route path="config/env" element={<Navigate to="/config/projects" replace />} />
           <Route path="config/users" element={<ConfigUsersPage />} />
           <Route path="config/skills" element={<ConfigCapabilitiesPage />} />

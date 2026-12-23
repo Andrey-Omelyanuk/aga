@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { ProjectEnv } from '@/components/project/ProjectEnv';
 
-/** Переменные и секреты проекта: в Storybook ядра нет — список пустой. */
+/** Переменные и секреты проекта: в Storybook ядра нет — вместо
+ *  списка — сбой загрузки с повтором. */
 const meta = {
   title: 'project/ProjectEnv',
   component: ProjectEnv,

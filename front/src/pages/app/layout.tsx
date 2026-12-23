@@ -20,11 +20,11 @@ import LoginPage from './login';
 const AuthorizedLayout = observer(() => {
   const location = useLocation();
   const navigate = useNavigate();
-  // Чат, файлы, Spaces, Users, Teams и каталоги (Skills/Shortcuts) — во всю
+  // Чат, файлы, проекты, Spaces, Users, Teams и каталоги (Skills/Shortcuts) — во всю
   // высоту: без отступов и своей прокрутки у main, панели страницы скроллятся
   // сами (h-full).
   const fullBleed =
-    /^\/(chat|files)(\/|$)/.test(location.pathname) ||
+    /^\/(chat|files|config\/projects)(\/|$)/.test(location.pathname) ||
     location.pathname === '/spaces' ||
     location.pathname === '/config/users' ||
     location.pathname === '/config/teams' ||

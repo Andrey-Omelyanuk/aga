@@ -76,38 +76,108 @@ export const agentApi = {
 };
 
 export const projectApi = {
+  /** Создать проект с командой, где состоит автор (админу — любая). */
+  create: async (name: string, teamId: number) =>
+    (await http.post<{ id: number }>('/projects', { name, team_id: teamId })).data,
+  /** Переименовать проект: только админ. */
+  rename: (id: number, name: string) => http.patch(`/projects/${id}`, { name }),
+  /** Кто, когда и что изменил в проекте; последние правки — первыми. */
+  history: async (id: number) =>
+    (await http.get<ProjectHistoryEntry[]>(`/projects/${id}/history`)).data,
   /** Сменить команду проекта: только глобальный админ. */
   setTeam: (id: number, teamId: number) => http.post(`/projects/${id}/team`, { team_id: teamId }),
   /** Завести проекту git-репозиторий в ядре: только админ. */
   createGit: (id: number) => http.post(`/projects/${id}/git`, {}),
+  /** Ветки репозитория в ядре и их последние коммиты. */
+  branches: async (id: number) => (await http.get<ProjectBranches>(`/projects/${id}/git`)).data,
   /** Адрес внешнего репозитория и ключ: только админ. Ключ `undefined` —
-   *  оставить прежний, `''` — удалить. */
-  setExternal: (id: number, url: string, key?: string) =>
-    http.patch(`/projects/${id}/external`, key === undefined ? { url } : { url, key }),
+   *  оставить прежний (для другого сервера ядро его сбросит), `''` — удалить. */
+  setExternal: async (id: number, url: string, key?: string) =>
+    (
+      await http.patch<{ external_url: string | null; has_external_key: boolean }>(
+        `/projects/${id}/external`,
+        key === undefined ? { url } : { url, key },
+      )
+    ).data,
   /** Отправить ветку во внешний репозиторий: только админ. */
   push: (id: number, branch: string) => http.post(`/projects/${id}/external/push`, { branch }),
   /** Подтянуть ветку из внешнего репозитория (только перемоткой вперёд). */
   pull: (id: number, branch: string) => http.post(`/projects/${id}/external/pull`, { branch }),
-  /** Переменные и секреты проекта (у секрета значения нет). */
+  /** Переменные и секреты проекта (значение секрета — только админу). */
   env: async (id: number): Promise<ProjectVar[]> => (await http.get(`/projects/${id}/env`)).data,
+  /** Что из переменных проекта сейчас на станциях (без значений). */
+  envStations: async (id: number): Promise<StationEnv[]> =>
+    (await http.get(`/projects/${id}/env-stations`)).data,
   /** Заморозить или разморозить проект: только админ. */
   setFrozen: (id: number, frozen: boolean) => http.post(`/projects/${id}/frozen`, { frozen }),
-  /** Задать переменную: член команды проекта. */
-  setVariable: (id: number, name: string, value: string) =>
-    http.put(`/projects/${id}/env/${encodeURIComponent(name)}`, { value }),
-  /** Задать секрет: только админ. */
-  setSecret: (id: number, name: string, value: string) =>
-    http.put(`/projects/${id}/secrets/${encodeURIComponent(name)}`, { value }),
+  /** Задать и удалить переменную: член команды проекта. */
+  setVariable: async (id: number, name: string, value: string): Promise<EnvChanged> =>
+    (await http.put(`/projects/${id}/env/${encodeURIComponent(name)}`, { value })).data,
+  deleteVariable: async (id: number, name: string): Promise<EnvChanged> =>
+    (await http.delete(`/projects/${id}/env/${encodeURIComponent(name)}`)).data,
+  /** Задать и удалить секрет: только админ. */
+  setSecret: async (id: number, name: string, value: string): Promise<EnvChanged> =>
+    (await http.put(`/projects/${id}/secrets/${encodeURIComponent(name)}`, { value })).data,
+  deleteSecret: async (id: number, name: string): Promise<EnvChanged> =>
+    (await http.delete(`/projects/${id}/secrets/${encodeURIComponent(name)}`)).data,
 };
 
-/** Переменная или секрет проекта: значение секрета ядро не отдаёт. */
+/** Переменная или секрет проекта: значение секрета ядро отдаёт только админу. */
 export interface ProjectVar {
   name: string;
   value: string | null;
   is_secret: boolean;
+  /** Кто задал значение последним. */
+  updated_by: string | null;
+  updated_at: string;
 }
 
-/** Причина отказа ядра текстом (операции с внешним репозиторием). */
+/** Узнает ли об изменении агент-админ: `no_chat` — у проекта нет открытых
+ *  чатов, `no_agent` — отвечать некому. */
+export type EnvNotice = 'sent' | 'no_chat' | 'no_agent';
+
+export interface EnvChanged {
+  notice: EnvNotice;
+}
+
+/** Переменная на станции: то же значение, прежнее, ещё не передана, удалена из
+ *  проекта, занята значением другого проекта, другое значение неизвестно чьё. */
+export type StationVarState = 'current' | 'stale' | 'missing' | 'deleted' | 'other_project' | 'unknown_project';
+
+export interface StationEnv {
+  workstation_id: number;
+  vars: Array<{ name: string; state: StationVarState }>;
+}
+
+export interface ProjectBranches {
+  default_branch: string;
+  branches: Array<{ name: string; commit: string; subject: string; author: string; date: string }>;
+}
+
+/** Запись истории проекта; `detail` — имя команды, переменной, ветки и т.п. */
+export interface ProjectHistoryEntry {
+  id: number;
+  action:
+    | 'created'
+    | 'renamed'
+    | 'team'
+    | 'frozen'
+    | 'unfrozen'
+    | 'git_created'
+    | 'external'
+    | 'pushed'
+    | 'pulled'
+    | 'variable_set'
+    | 'variable_deleted'
+    | 'secret_set'
+    | 'secret_deleted';
+  detail: string;
+  actor_id: number;
+  actor_name: string;
+  created_at: string;
+}
+
+/** Причина отказа ядра текстом. */
 export function errorText(e: unknown): string {
   const data = (e as { response?: { data?: unknown } })?.response?.data;
   return typeof data === 'string' ? data.trim() : '';
