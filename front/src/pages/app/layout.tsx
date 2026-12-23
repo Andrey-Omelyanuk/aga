@@ -46,16 +46,18 @@ const AuthorizedLayout = observer(() => {
 
   // Без проектов режим чатов недоступен: с /chat уводим в проекты, чтобы
   // человек сначала завёл проект (переключатель в сайдбаре остаётся выключен).
+  // Список не загрузился (ядро перезапускается) — это не «проектов нет»:
+  // адрес чата остаётся, перезагрузка страницы вернёт человека туда же.
   const [projectsReady, setProjectsReady] = useState(false);
   useEffect(() => {
     void projects.ready().then(() => setProjectsReady(true));
   }, [projects]);
   useEffect(() => {
-    if (!projectsReady) return;
+    if (!projectsReady || projects.error) return;
     if (projects.items.length === 0 && /^\/chat(\/|$)/.test(location.pathname)) {
       navigate('/config/projects', { replace: true });
     }
-  }, [projectsReady, projects.items.length, location.pathname, navigate]);
+  }, [projectsReady, projects.error, projects.items.length, location.pathname, navigate]);
 
   return (
     <AppContext.Provider value={{ activeProject }}>
