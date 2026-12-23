@@ -8,7 +8,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: centrifugo
-  namespace: aga
 spec:
   replicas: 1
   selector:
@@ -42,9 +41,9 @@ spec:
                 secretKeyRef:
                   name: aga-stand
                   key: centrifugo-api-key
-            # SPA живёт на dev.localhost (ingress) — это Origin websocket-соединения.
+            # Адрес SPA стенда — это Origin websocket-соединения.
             - name: CENTRIFUGO_CLIENT_ALLOWED_ORIGINS
-              value: http://dev.localhost
+              value: __DEV_URL__
             # Unidirectional SSE (/connection/sse): транспорт агент-рантайма
             # (`aga agent`, runtime.rs) — серверные подписки на user:<id>
             # и каналы чатов сессий.
@@ -56,6 +55,9 @@ spec:
             # (chat:<id> и user:<id>; общий канал `common` — без namespace).
             - name: CENTRIFUGO_CHANNEL_NAMESPACES
               value: '[{"name":"chat"},{"name":"user"}]'
+            # /health для readinessProbe — по умолчанию выключен.
+            - name: CENTRIFUGO_HEALTH_ENABLED
+              value: "true"
             - name: CENTRIFUGO_LOG_LEVEL
               value: info
           ports:
@@ -65,5 +67,4 @@ spec:
             httpGet:
               path: /health
               port: http
-            initialDelaySeconds: 5
-            periodSeconds: 5
+            periodSeconds: 2

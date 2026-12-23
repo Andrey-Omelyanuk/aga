@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { api, PROJECT, MOCK_LLM_URL } from './lib/stand';
+import { api, PROJECT } from './lib/stand';
 import {
   agentReply,
   as,
@@ -217,6 +217,7 @@ test('stations: one read-only list with descriptions; files open from the statio
 });
 
 test('agent (ollama): bob asks @alice, the agent answers as alice live in the chat', async ({ browser }) => {
+  test.skip(!process.env.E2E_LLM_MODEL, 'нужна модель кластера: make llm-up, E2E_LLM_MODEL');
   // Дефолтная LLM сида — OpenCode Go: платная и с ключом. Тест идёт на
   // локальной модели.
   const ollama = (await api<any[]>('bob', 'GET', '/llms')).find((c) => c.name === 'ollama-local');
@@ -253,9 +254,6 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
 
   // LLM-подключение — через страницу «LLM» (правит только админ).
   const conn = fixture('mock-llm-connection.json');
-  // Адрес mock-LLM — контейнер инстанса (имя с префиксом aga-<user>, см. run.sh),
-  // а не общий aga-llm-mock из фикстуры.
-  conn.api_url = MOCK_LLM_URL;
   await bob.goto('/config/llms');
   await bob.getByPlaceholder('Название').fill(conn.name);
   await bob.getByPlaceholder('URL API (…/v1)').fill(conn.api_url);

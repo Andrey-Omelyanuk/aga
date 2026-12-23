@@ -186,9 +186,11 @@ front/
   ставится в рантайме и в исходниках не встречается — без safelist Tailwind 3
   выкидывает блок `.dark { --… }` из `index.css`, и тёмная тема молча не
   включается.
-- **Смена `tailwind.config.ts` в dev-стенде — перезапуск `aga-front`**
-  (`docker restart aga-front`): vite в контейнере держит старый конфиг, новые
-  токены (`border-border` и т.п.) дают 500 на `index.css`.
+- **Правки с горячей перезагрузкой — `make front-dev`:** vite запускается на
+  хосте, а адрес стенда (`http://dev.<стенд>.localhost`) временно ведёт на него;
+  без неё стенд отдаёт собранный образ, правки приезжают с `make up`.
+- **После смены `tailwind.config.ts` перезапусти `make front-dev`:** vite держит
+  старый конфиг, новые токены (`border-border` и т.п.) дают 500 на `index.css`.
 - **Справка Help — статическая документация, не данные:** `ConfigHelpPage`
   (`/config/help`, `components/settings/HelpContent` + `TeamDiagram` +
   `ErDiagram`) не ходит к API и не зависит от настроенного — текст и диаграммы
@@ -265,14 +267,14 @@ front/
 - **API_ENDPOINT / PUBSUB_ENDPOINT в runtime:** index.html содержит
   `window.API_ENDPOINT = '<API_ENDPOINT>'` и `window.PUBSUB_ENDPOINT =
   '<PUBSUB_ENDPOINT>'`; Dockerfile/`replace-env.sh` подставляют значения при
-  старте контейнера (экранируя для JS-строки и sed; k8s: `env` в deployment).
+  старте контейнера (экранируя для JS-строки и sed); на стенде они пустые.
   Пусто — fallback по hostname.
 - **Действия воркстейшнов/сессий** — `model.action(name, kwargs)` →
   `POST endpoint/{id}/{name}/`. После действия страница перезагружает Query
   (`shadowLoad()`), т.к. ядро не всегда возвращает обновлённый объект.
 - **`WS` pub-sub:** клиент centrifuge (`services/pub-sub.ts`) подключается к
   центрифуго по `pubSubUrl()`: `PUBSUB_ENDPOINT` или fallback
-  адрес pub-sub инстанса (`pub-sub.<user>.localhost:<порт>` в dev, `pub-sub.localhost` в k8s; `wss` на
+  адрес pub-sub стенда (`pub-sub.<стенд>.localhost`; `wss` на
   https). `pub_sub.init()` зовётся в layout вместе с `me.init()`, но
   подключение держит реакция на вход: только вошедшему (или анонимному
   режиму), при выходе — отключение; 401/404 на `/connection-jwt/` —
@@ -297,8 +299,7 @@ front/
   проверяет, что каждый `t('…')` есть в en и ru.
 - Компоненты: `stories/` — у каждого экранного/переиспользуемого компонента
   есть `*.stories.tsx`; Storybook строится без ошибок (`npm run build-storybook`).
-- Стенд: `curl http://dev.localhost/` возвращает собранный `dist/index.html`;
-  ядро (`api.localhost`) отвечает с CORS для `Origin: http://dev.localhost`.
+- Стенд: `make verify` — SPA отвечает, ядро пускает её по CORS.
 - Критерий готовности: фреймворк компилируется, тесты проходят, станции
   показываются с описаниями, сессии открываются по проекту, персонал
   показывается, есть логин-ссылка.

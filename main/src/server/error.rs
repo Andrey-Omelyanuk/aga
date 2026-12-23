@@ -123,7 +123,7 @@ impl From<InvalidHeaderValue> for AppError {
 }
 
 /// Чтение содержимого проекта: недопустимый путь — 400, пути нет — 404,
-/// сбой самого exec (нет kubectl/docker) — 500.
+/// сбой самого exec (нет kubectl) — 500.
 impl From<crate::project_files::FileError> for AppError {
     #[track_caller]
     fn from(e: crate::project_files::FileError) -> Self {

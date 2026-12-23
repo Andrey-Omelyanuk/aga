@@ -45,10 +45,8 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         centrifuge: None,
     };
     let cluster = Cluster {
-        backend: crate::cluster::Backend::K8s,
         kubectl: "kubectl".into(),
         namespace: "default".into(),
-        ws_prefix: String::new(),
     };
     let centrifuge = CentrifugeClient::from_config(&crate::config::CentrifugeConfig {
         api_url: "http://centrifugo:8000".into(),

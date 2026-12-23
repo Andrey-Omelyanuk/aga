@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# roles.yaml ядра для стенда (dev-compose — make dev-roles, k8s — core/deploy.sh).
+# roles.yaml ядра для стенда (зовёт k8s/deploy.sh).
 # Блоки до `auth:`/`sso:` берутся из локального main/config/roles.yaml, кроме
 # centrifuge: он стендовый, секреты — из env (.env, их генерирует make init).
 # Локальный вход (auth.local: true) включён всегда; SSO (Keycloak) — опционален:
 # включается AGA_STAND_SSO=1 (тогда нужен AGA_KC_CLIENT_SECRET и Keycloak в
-# стенде). Centrifugo и Keycloak внутри сети стенда — centrifugo:8000 и
-# keycloak:8080 (одинаково в compose и k8s). Пишет в stdout.
+# стенде). Centrifugo и Keycloak внутри стенда — сервисы centrifugo:8000 и
+# keycloak:8080. Пишет в stdout.
 #
 # Usage: bash infra/stand-roles.sh <roles.yaml> [keycloak public url]
 #   env: AGA_CENTRIFUGO_API_KEY, AGA_CENTRIFUGO_SECRET,

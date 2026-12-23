@@ -45,10 +45,8 @@ fn cluster() -> Cluster {
     .unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     Cluster {
-        backend: crate::cluster::Backend::K8s,
         kubectl: fake.to_string_lossy().into_owned(),
         namespace: "default".into(),
-        ws_prefix: String::new(),
     }
 }
 

@@ -23,10 +23,9 @@
 //! странице «LLM», повторный сид переносит его по адресу подключения) и
 //! запасное (`ollama-local`, адрес `http://ollama:11434/v1`, модель
 //! `granite4:tiny-h`, температура 0.2 — при дефолтных 0.7 маленькая модель то и
-//! дело пересылает вопрос людям через `ask_human` — контейнер ollama
-//! dev-стенда; локально `cargo run -- seed --yes` для host-ollama адрес
-//! правится на странице «LLM»). Запуск: `make dev-seed` (контейнер ядра стенда)
-//! / `make k8s-seed` (кластер); локально — `cargo run -- seed --yes` в `main/`.
+//! дело пересылает вопрос людям через `ask_human` — ollama
+//! кластера, `make llm-up`; локально `cargo run -- seed --yes` для host-ollama адрес
+//! правится на странице «LLM»). Запуск: `make seed` (под ядра стенда); локально — `cargo run -- seed --yes` в `main/`.
 //! `roles.yaml` для сида не нужен — подкоманда отрабатывает до загрузки
 //! конфига. Пользователи `alice`/`bob` (пароли `alice-pass`/`bob-pass`) —
 //! локальные учётки с фиксированными `sso_subject` из
@@ -45,7 +44,7 @@ const OPENCODE_GO_MODEL: &str = "deepseek-v4.1-flash";
 
 /// Тестовый набор: очищает БД и восстанавливает детерминированную фикстуру
 /// (фиксированные ID) для демо и отладки. Запуск — `aga seed` (см. main.rs),
-/// из make — `make dev-seed` / `make k8s-seed`.
+/// из make — `make seed`.
 pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let platform = PlatformStore::new(db_path).await?;
     let trace = TraceStore::new(db_path).await?;
@@ -155,9 +154,9 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     // --- LLM: дефолтное — OpenCode Go (ключ вводит админ, см. выше), запасное
-    // — локальная модель. Подключение к контейнеру ollama dev-стенда
+    // — локальная модель. Подключение к ollama кластера
     // (`ollama:11434/v1`, модель granite4:tiny-h): seed запускается в
-    // контейнере ядра той же compose-сети и пишет подключение прямо в БД
+    // поде ядра стенда и пишет подключение прямо в БД
     // (ядро LLM из env не читает — всё живёт в БД). Локально `cargo run --
     // seed` адрес не поменяет: для host-ollama подключение правится на
     // странице «LLM».
@@ -343,7 +342,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     platform.set_project_git(p4).await?;
 
-    // --- Станции: готовые (контейнеры ws-1/ws-2 dev-стенда). Держателя
+    // --- Станции: готовые (поды ws-1/ws-2 стенда). Держателя
     // и гостей нет: alice выдана папка проекта на ws-1, ботам команды
     // opencode — на ws-2.
     let ws1 = chat.create_workstation("ws-1").await?;

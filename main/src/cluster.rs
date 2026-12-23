@@ -1,46 +1,23 @@
-//! # Воркстейшн = под/контейнер
+//! # Станция = под
 //!
-//! В стенде `ws-<id>` — под в неймспейсе кластера, команды агента — `kubectl
-//! exec`; в dev (`AGA_WS_BACKEND=docker`) — контейнер `ws-<id>`, команды —
-//! `docker exec`. Здесь — только куда идти: способ запуска и имя станции.
+//! Станция `ws-<id>` — под в namespace стенда, команды агента — `kubectl exec`.
+//! Здесь — только куда идти: kubectl, namespace и имя пода.
 //!
-//! Ядро станции не создаёт и не удаляет: их поднимает стенд — compose в dev,
-//! `kubectl apply` манифеста `infra/k8s/workstation-pod.yaml` в кластере;
-//! HTTP-роутов создания/удаления у `/workstations` нет. Под привилегированный
-//! (DinD) и без доступа к k8s API (`automountServiceAccountToken: false`).
-//! Станция поднимается ПУСТОЙ: entrypoint инициализирует пустое git-репо в
-//! `/work/project`. Проект на станцию ставит агент-админ (клон в
-//! `/work/project` — там его показывают файлы и изменения станции); изменения
-//! считаются от ветки по умолчанию репозитория проекта в ядре — `origin`
-//! клона. SSH-ключа aga на станциях нет: git проектов станции берут из ядра.
+//! Ядро станции не создаёт и не удаляет: их поднимает стенд — StatefulSet `ws`
+//! (`infra/k8s/core/45-stations.yaml`); HTTP-роутов создания/удаления у
+//! `/workstations` нет. Под привилегированный (DinD) и без доступа к k8s API
+//! (`automountServiceAccountToken: false`). Станция поднимается ПУСТОЙ:
+//! entrypoint инициализирует пустое git-репо в `/work/project`. Проект на
+//! станцию ставит агент-админ (клон в `/work/project` — там его показывают
+//! файлы и изменения станции); изменения считаются от ветки по умолчанию
+//! репозитория проекта в ядре — `origin` клона. SSH-ключа aga на станциях нет:
+//! git проектов станции берут из ядра.
 
-/// Способ запуска воркстейшнов: под в Kubernetes или контейнер в Docker (dev).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Backend {
-    K8s,
-    Docker,
-}
-
-impl Backend {
-    fn from_env() -> Self {
-        match std::env::var("AGA_WS_BACKEND").as_deref() {
-            Ok("docker") => Backend::Docker,
-            _ => Backend::K8s,
-        }
-    }
-}
-
-/// Где искать воркстейшны: поды Kubernetes (kubectl) или, в dev, контейнеры
-/// (docker).
+/// Где искать станции: kubectl и namespace стенда.
 #[derive(Debug, Clone)]
 pub struct Cluster {
-    pub backend: Backend,
     pub kubectl: String,
     pub namespace: String,
-    /// Префикс имён ws-контейнеров/подов (env `AGA_WS_PREFIX`). В k8s пуст;
-    /// dev-стенд задаёт `aga-<user>-`, чтобы контейнеры разных пользователей на
-    /// общем Docker-демоне не сталкивались.
-    pub ws_prefix: String,
 }
 
 fn env(key: &str, default: &str) -> String {
@@ -50,17 +27,14 @@ fn env(key: &str, default: &str) -> String {
 impl Cluster {
     pub fn from_env() -> Self {
         Self {
-            backend: Backend::from_env(),
             kubectl: env("AGA_K8S_KUBECTL", "kubectl"),
             namespace: env("AGA_K8S_NAMESPACE", "default"),
-            ws_prefix: env("AGA_WS_PREFIX", ""),
         }
     }
 
-    /// Имя пода/контейнера воркстейшна. Производное от id: стабильно и уникально.
-    /// Префикс — `ws_prefix` из env `AGA_WS_PREFIX` (dev: `aga-<user>-`; k8s: пуст).
+    /// Имя пода станции. Производное от id: стабильно и уникально.
     pub fn pod_name(&self, ws_id: i64) -> String {
-        format!("{}ws-{ws_id}", self.ws_prefix)
+        format!("ws-{ws_id}")
     }
 }
 
@@ -70,10 +44,8 @@ mod tests {
 
     fn cluster() -> Cluster {
         Cluster {
-            backend: Backend::K8s,
             kubectl: "kubectl".into(),
             namespace: "aga".into(),
-            ws_prefix: String::new(),
         }
     }
 
@@ -84,23 +56,34 @@ mod tests {
         assert_eq!(c.pod_name(1), "ws-1");
     }
 
-    #[test]
-    fn pod_name_carries_ws_prefix() {
-        let mut c = cluster();
-        c.ws_prefix = "aga-alice-".into();
-        assert_eq!(c.pod_name(1), "aga-alice-ws-1");
-    }
-
     /// Манифест, которым стенд поднимает станции.
     #[test]
     fn workstation_pod_has_no_k8s_api_access() {
         let manifest = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../infra/k8s/workstation-pod.yaml"
+            "/../infra/k8s/core/45-stations.yaml"
         ))
         .unwrap();
         assert!(manifest.contains("automountServiceAccountToken: false"));
         assert!(!manifest.contains("serviceAccountName"));
+    }
+
+    /// Имена подов StatefulSet (`<имя>-<номер>`) совпадают с `pod_name`: набор
+    /// называется `ws`, нумерация — с 1, как id станций в БД.
+    #[test]
+    fn stand_station_pods_are_named_after_station_ids() {
+        let manifest = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../infra/k8s/core/45-stations.yaml"
+        ))
+        .unwrap();
+        let set: serde_yaml::Value = serde_yaml::from_str(&manifest).unwrap();
+        let first = format!(
+            "{}-{}",
+            set["metadata"]["name"].as_str().unwrap(),
+            set["spec"]["ordinals"]["start"].as_u64().unwrap()
+        );
+        assert_eq!(first, cluster().pod_name(1));
     }
 
     /// NetworkPolicy станций (`infra/k8s/core/80-networkpolicy-workstation.yaml`):

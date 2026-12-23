@@ -1,8 +1,8 @@
+# БД ядра (общая с агент-рантаймом) и git-репозитории проектов.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: aga-data
-  namespace: aga
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:

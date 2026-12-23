@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# kubectl для управления кластером из пода (cluster.rs / agent.rs).
+# kubectl — команды в подах станций (`kubectl exec`, agent/exec.rs).
 # Статический бинарь: версия — ARG, архитектура — платформа сборки
 # (TARGETARCH от BuildKit), контрольная сумма сверяется с закреплённой.
 ARG KUBECTL_VERSION
@@ -34,25 +34,28 @@ RUN set -eu; \
     echo "${sum}  /tmp/kubectl" | sha256sum -c -; \
     chmod +x /tmp/kubectl
 
+# Профиль сборки — из Cargo.toml (LTO). Локальные стенды его ослабляют
+# (infra/build.sh): правка ядра доезжает до стенда за секунды, а не минуты.
+ARG CARGO_PROFILE_RELEASE_LTO=true
+ARG CARGO_PROFILE_RELEASE_OPT_LEVEL=3
+ARG CARGO_PROFILE_RELEASE_INCREMENTAL=false
+
 # Зависимости — строго по Cargo.lock (--locked). Реестр cargo и target/ —
 # кеш BuildKit между сборками (в слой не попадают), поэтому бинарь копируется
 # из target/ в том же RUN. Фингерпринт приложения сбрасываем: зависимости
 # берутся из кеша, а сам крейт пересобирается всегда — метки времени COPY не
-# гарантируют, что cargo заметит правки исходников.
+# гарантируют, что cargo заметит правки исходников. locked — параллельные сборки
+# (стенды из разных веток) не подменяют друг другу бинарь в общем target/.
 COPY Cargo.toml Cargo.lock ./
 COPY src/ ./src/
 # Промпты агентов встраиваются в бинарь (include_str! в agent.rs).
 COPY prompts/ ./prompts/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/app/target \
+    --mount=type=cache,target=/app/target,sharing=locked \
     rm -rf target/release/.fingerprint/aga-* \
     && cargo build --release --locked \
     && cp target/release/aga /app/aga
-
-# Статический docker-клиент (без демона): воркстейшны в dev-режиме —
-# контейнеры (AGA_WS_BACKEND=docker, cluster.rs / agent.rs).
-FROM docker:27-cli AS docker-cli
 
 # Финальный образ
 FROM debian:bookworm-slim
@@ -72,7 +75,6 @@ WORKDIR /app
 # Копируем бинарник из builder
 COPY --from=builder /app/aga /app/aga
 COPY --from=builder /tmp/kubectl /usr/local/bin/kubectl
-COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 
 # Веб-клиент — отдельный сервис (front/), ядро статику не раздаёт.
 

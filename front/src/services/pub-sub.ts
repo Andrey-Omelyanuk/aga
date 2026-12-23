@@ -5,8 +5,8 @@ import me from './me';
 import { wsUrl } from './endpoints';
 
 /** Адрес centrifugo: `window.PUBSUB_ENDPOINT` (подставляется при старте
- *  контейнера, как API_ENDPOINT) или fallback — `pub-sub.<instance>.localhost`
- *  на порту страницы (dev-стенд), `wss` на https-странице. */
+ *  контейнера, как API_ENDPOINT) или fallback — `pub-sub.<домен стенда>`
+ *  на порту страницы, `wss` на https-странице. */
 export function pubSubUrl(
   loc: Pick<Location, 'protocol' | 'port'> & Partial<Pick<Location, 'hostname'>> = location,
   override: unknown = (window as any)?.PUBSUB_ENDPOINT,

@@ -5,14 +5,13 @@
 команды, агенты пользователей, локальный вход и опциональный SSO) и — вторым процессом того же бинаря (`aga agent`) —
 агент-рантайм: подписчик Centrifugo, цикл LLM → parse → exec → trace. Один
 бинарь, режимы: `aga` (сервер), `aga agent` (рантайм), `aga seed`. Воркстейшны —
-поды Kubernetes (стенд) или контейнеры Docker (dev). Чистый бэкенд — UI в этом
+поды Kubernetes. Чистый бэкенд — UI в этом
 уровне нет.
 
 ## Boundaries
 - **Делает:** HTTP-сервер: обрабатывает запросы (Axum), хранит/отдаёт трассировку,
   управляет проектами, командами и агентами в SQLite, показывает файлы и
-  изменения станций (`kubectl exec` в стенде, `docker exec` в dev,
-  `AGA_WS_BACKEND=docker`), пишет сообщения чата и публикует события в Centrifugo,
+  изменения станций (`kubectl exec`), пишет сообщения чата и публикует события в Centrifugo,
   включает/выключает локальный вход и SSO. Агент-рантайм (`aga agent`): слушает общий канал
   Centrifugo; когда спрашивают пользователя, которого обслуживает агент
   (`@имя`, нить, начатая этим пользователем, ответ на вопрос агента), запускает
@@ -24,15 +23,14 @@
 
 ## Tech Stack
 - Rust 2021, Axum 0.7, Tokio 1, sqlx 0.7 (SQLite), reqwest 0.11, regex, serde,
-  chrono, uuid, tracing, thiserror. kubectl и docker CLI в образе (стенд — кластер,
-  dev — контейнеры воркстейшнов).
+  chrono, uuid, tracing, thiserror. kubectl в образе (команды в подах станций).
 
 ## Architecture
 Подробности модуля (роуты, коды ответов, таблицы, миграции) — в `//!` в начале
 его файла: их читают и правят вместе с кодом. Здесь — только карта.
 ```
 main/
-├── Cargo.toml, Dockerfile   # пакет aga; образ: kubectl + docker CLI + бинарь
+├── Cargo.toml, Dockerfile   # пакет aga; образ: kubectl + git + бинарь
 ├── prompts/                 # инструкция агентам и протокол инструментов (в бинаре)
 ├── config/                  # roles.yaml (runtime, gitignored); пример — config.example.yml
 ├── data/                    # runtime: trace.db, git/, files/ (gitignored)
@@ -51,13 +49,13 @@ main/
     ├── runtime/             # `aga agent`: mod.rs — события и диспетчер, job.rs — прогон
     │                        #   и ответ в чат, stations.rs — инструменты станций
     ├── agent/               # цикл агента: mod.rs — цикл, actions — инструменты модели,
-    │                        #   allowlist — проверка команд, exec — sh/kubectl/docker,
+    │                        #   allowlist — проверка команд, exec — sh/kubectl exec,
     │                        #   mcp_session — MCP прогона, output — обрезка и `***`
     ├── context.rs           # контекст агента из чата
     ├── llm.rs, mcp.rs       # клиенты LLM (OpenAI-compatible) и MCP (http, stdio)
     ├── workstation.rs       # место команды на станции (Placement), трейт Stations
     ├── scope.rs             # команда на станции: root админа / песочница папок
-    ├── cluster.rs           # станция: под (k8s) или контейнер (dev), имя
+    ├── cluster.rs           # станция: под ws-<id> в namespace стенда
     ├── testing.rs           # temp_dir() тестов: удаляется вместе с тестом
     ├── git_host.rs          # bare-репозитории проектов, внешний репозиторий
     ├── git_changes.rs, project_files.rs  # изменения и файлы проекта на станции
@@ -173,8 +171,8 @@ main/
   мок-серверы axum на случайном порту; JWT подписывает тестовый RSA-ключ
   (`auth::TEST_JWKS`).
 - Живая проверка станции (агент-админ от root и обычный агент в выданной
-  папке от `aga`): `cargo test -- --ignored station_live` (нужны docker и образ
-  `aga-workstation:dev`: `docker build -t aga-workstation:dev infra/k8s/workstation-image`).
+  папке от `aga`; секреты окружения станции участнику закрыты) и S3 —
+  `make test-station` (нужен поднятый стенд).
 - `make lint` (clippy `--all-targets -D warnings`) и `make fmt` — без замечаний.
 - **E2E** (стенд, кластер) — `e2e/README.md`.
 - **Критерий готовности:** все unit-тесты проходят; публичные API компилируются без ошибок; сервер отвечает на `/users`, `/chats`, `/chats/:id/messages`.
@@ -183,4 +181,4 @@ main/
 - Стандартная библиотека Rust
 - Внешние крейты: axum, tokio, tower-http, reqwest (rustls-tls), serde, serde_yaml, serde_json, sqlx (sqlite + uuid + chrono), uuid, chrono, tracing, thiserror, regex, base64, futures, futures-util, bytes
 - Рантайм-данные: `main/config/roles.yaml` (сборка через `make init`), `main/data/`
-- kubectl и docker CLI (в образе) — станции: поды (k8s) и контейнеры (dev)
+- kubectl (в образе) — станции: поды стенда

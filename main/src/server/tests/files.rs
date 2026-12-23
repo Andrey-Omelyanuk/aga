@@ -662,7 +662,7 @@ fn station_has_no_storage_keys() {
     }
     let manifest = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../infra/k8s/workstation-pod.yaml"
+        "/../infra/k8s/core/45-stations.yaml"
     ))
     .unwrap();
     for needle in ["S3", "MINIO", "AWS"] {

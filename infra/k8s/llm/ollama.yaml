@@ -1,0 +1,91 @@
+# Маленькая локальная LLM — одна на кластер, для всех стендов (make llm-up).
+# Считает на CPU: в узел minikube видеокарта не проброшена. Модель
+# granite4:tiny-h (MoE 7B, на токен работает ~1B, есть function calling) тянется
+# при первом старте (~4,2 ГБ) и остаётся на томе.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ollama
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama
+  namespace: ollama
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: ollama
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      containers:
+        - name: ollama
+          image: ollama/ollama:latest
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args: ["ollama serve & sleep 3 && ollama pull granite4:tiny-h && wait"]
+          env:
+            # Контекст агента (чат до 24 000 символов + промпт + инструменты) не
+            # влезает в дефолтные 4096 токенов — ollama молча режет начало.
+            - name: OLLAMA_CONTEXT_LENGTH
+              value: "16384"
+            # Одна модель в памяти и один запрос за раз (остальные ждут в
+            # очереди), модель выгружается через 5 минут.
+            - name: OLLAMA_MAX_LOADED_MODELS
+              value: "1"
+            - name: OLLAMA_NUM_PARALLEL
+              value: "1"
+            - name: OLLAMA_KEEP_ALIVE
+              value: 5m
+          ports:
+            - name: http
+              containerPort: 11434
+          # Готова, когда модель скачана.
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "ollama list | grep -q granite4:tiny-h"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              memory: 5Gi
+            limits:
+              # Сверх предела — OOM пода, а не всего узла.
+              memory: 7Gi
+          volumeMounts:
+            - name: models
+              mountPath: /root/.ollama
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: ollama
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  namespace: ollama
+spec:
+  selector:
+    app: ollama
+  ports:
+    - name: http
+      port: 11434
+      targetPort: http

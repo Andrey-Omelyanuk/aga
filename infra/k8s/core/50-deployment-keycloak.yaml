@@ -2,7 +2,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: keycloak
-  namespace: aga
 spec:
   replicas: 1
   selector:
@@ -45,8 +44,14 @@ spec:
                 secretKeyRef:
                   name: aga-stand
                   key: kc-client-secret
-            - name: KC_HOSTNAME_STRICT
-              value: "false"
+            # Издатель токенов — всегда публичный адрес (браузер ходит через
+            # auth.<домен>), а ядро обращается по keycloak:8080. Без
+            # фиксированного адреса Keycloak отклоняет refresh из ядра:
+            # «Invalid token issuer».
+            - name: KC_HOSTNAME
+              value: __AUTH_URL__
+            - name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC
+              value: "true"
             - name: KC_HTTP_PORT
               value: "8080"
           ports:

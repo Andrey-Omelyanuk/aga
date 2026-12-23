@@ -1,164 +1,106 @@
 # Infra
 
-Образы ядра и фронта, dev-стенд (docker compose) и k8s-стенд (minikube): ядро,
-веб-клиент и воркстейшны в одном кластере; Keycloak (SSO) опционален.
-Docker Compose в проекте
-есть только для локальной разработки (`dev-compose.yml`), стенд — в k8s.
+Кластер и стенды: ядро, агент-рантайм, веб-клиент, станции, Centrifugo, S3 и
+(опционально) Keycloak в Kubernetes. Локально — minikube; другого способа
+поднять стенд нет.
 
 ## Boundaries
-- **Делает:** docker-образ ядра (`main/Dockerfile`, включая kubectl и docker CLI),
-  docker-образ веб-клиента (`front/Dockerfile`, nginx), параметризация через `.env`,
-  dev-стенд без кластера (`dev-compose.yml`: ядро + агент-рантайм (`aga agent`) +
-  веб-клиент + ws-1/ws-2; Keycloak — профиль `sso`, `make dev-up SSO=1`),
-  манифесты стенда
-  (`k8s/core/`, `k8s/front/`), воркстейшны как поды Kubernetes (`k8s/`).
-- **Не делает:** не содержит логики приложения (это `main/src/` и `front/`),
-  не управляет командами и агентами (это `main/src/` и API).
+- **Делает:** локальный кластер (`cluster.sh`), сборка образов в нём
+  (`build.sh`), жизнь стендов (`stand.sh`, `k8s/`), параметры из `.env`,
+  секреты стенда.
+- **Не делает:** не содержит логики приложения (это `main/src/` и `front/`), не
+  управляет командами и агентами (это API). Проверки стенда — `e2e/`.
 
 ## Architecture
-- `main/Dockerfile` — мультистейдж-сборка бинарника ядра; в финальном образе
-  `kubectl` (стенд — кластер), docker CLI (dev — контейнеры воркстейшнов) и бинарь.
-  Статику ядро не раздаёт.
-- `front/Dockerfile` — nginx, раздаёт `front/dist` (отдельный сервис).
-- `.env.example` — шаблон, копируется в корневой `.env` через `make init`.
-- `env-secrets.sh` — секреты стенда в `.env` (`make init`): недостающие
-  `AGA_CENTRIFUGO_API_KEY`, `AGA_CENTRIFUGO_SECRET`, `AGA_KC_CLIENT_SECRET`,
-  `AGA_KC_ADMIN_PASSWORD`, `AGA_S3_ACCESS_KEY`, `AGA_S3_SECRET_KEY` дописывает случайными (`openssl rand -hex 32`),
-  заданные не трогает. В репо секретов нет.
-- `stand-roles.sh` — roles.yaml ядра для стенда (dev и k8s): блоки из
-  `main/config/roles.yaml` до `sso:` без centrifuge, плюс стендовые centrifuge
-  и sso с секретами из env.
-- `image-tag.sh` — тег образов k8s-стенда: `<git sha>` или
-  `<sha>-dirty-<хеш правок>`.
-- `dev-compose.yml` — dev-стенд: проект compose `aga-<user>` (инстанс =
-  Linux-пользователь: свои порты из `PORT_BASE`, префикс контейнеров
-  `${NAME_PREFIX}` и ws-контейнеров `${WS_PREFIX}` — env `AGA_WS_PREFIX`),
-  ядро (docker.sock, `AGA_WS_BACKEND=docker`),
-  агент-рантайм (`agent`: тот же образ `aga-core:dev`, команда `aga agent`,
-  общий с ядром том БД `aga-data` и docker.sock — подписан на Centrifugo,
-  агентов ядро не запускает),
-  веб-клиент (`front`, vite dev-server с HMR, образ `node:22`, bind-mount
-  `../front`, host-порт `${AGA_FRONT_PORT:-8081}:80`; прод-сборка nginx из
-  `dist/` — отдельно, `make build` + k8s/front),
-  Keycloak (опциональный SSO dev-стенда — профиль `sso`, тот же realm `aga`,
-  host-порт `${KEYCLOAK_PORT:-8082}:8080`, админ `admin` / `AGA_KC_ADMIN_PASSWORD`),
-  nginx-прокси `*.localhost` (`proxy`, `dev-proxy/nginx.conf`, host-порт
-  `${AGA_PROXY_PORT:-80}`) + 2 воркстейшна (`ws-1`, `ws-2`, privileged, пустые
-  git-репо в отдельных named volumes `ws-1-data`/`ws-2-data` — на хосте файлов
-  воркстейшнов нет) + маленькая LLM (`ollama`, модель `granite4:tiny-h` — MoE
-  7B, ~1B активных; считает на встроенной видеокарте через Vulkan
-  (`/dev/dri` пробрасывается, `OLLAMA_VULKAN=1`, `OLLAMA_IGPU_ENABLE=1`),
-  CPU разгружен; без `/dev/dri` на хосте контейнер не стартует; тянется при
-  старте (~4,2 ГБ); контекст `OLLAMA_CONTEXT_LENGTH=16384`, одна модель и
-  один запрос за раз, лимиты контейнера 8 ГБ памяти без свопа (память iGPU
-  — общая RAM, тоже в лимите) и 2 CPU — чтобы не вешать хост; подключение к ней в БД создаёт сид (`make dev-seed`,
-  адрес `ollama:11434/v1`) или админ вручную на странице «LLM») + Centrifugo (события чата: общий канал
-  `common` для аутентифицированных (на него же подписан агент-рантайм) +
-  каналы `chat:<id>`/`user:<id>`; включён
-  unidirectional-SSE (`CENTRIFUGO_UNI_SSE=true`) — транспорт подписки
-  агент-рантайма; ключи — `AGA_CENTRIFUGO_*` из `.env`, те же попадают в
-  центрифуго-блок dev-roles.yaml). Прокси маршрутизирует как ingress
-  `dev.<user>.localhost` → front, `api.<user>.localhost` → core,
-  `auth.<user>.localhost` → Keycloak (при `SSO=1`),
-  `pub-sub.<user>.localhost` → centrifugo (порт инстанса `AGA_PROXY_PORT`).
-  Все host-порты опубликованы только на `127.0.0.1` — стенд не виден из LAN.
-  Конфиг ядра — `infra/dev-roles.yaml` (0600, генерируется `make dev-roles`
-  через `stand-roles.sh` из `main/config/roles.yaml`: centrifuge-блок —
-  стендовый, локальный вход включён; sso-блок — только при `SSO=1`, секреты
-  из `.env`, Keycloak этого compose).
-  SSH-ключа aga нет: git проектов хранит ядро (`/var/lib/aga/git` на томе
-  `aga-data`), станции ходят туда по HTTP — рантайм знает адрес ядра для
-  станций (`AGA_STATION_CORE_URL=http://core:8080`, общая сеть compose).
-  Файлы ядра — сервис `s3` (S3-совместимый RustFS: образы MinIO больше не
-  раздаются; порт наружу не публикуется, лимит 512 МБ, том `s3-data`):
-  ключи `AGA_S3_ACCESS_KEY`/`AGA_S3_SECRET_KEY` генерирует `make init`, они
-  есть только у ядра. В образе станции — curl, CLI `aga` (файлы и
-  переменные проекта через ядро) и `aga-restart` (перезапуск станции с
-  окружением проекта: всё, кроме PID 1, останавливается, Docker станции
-  поднимается заново, файлы остаются; entrypoint держит PID 1 `exec sleep
-  infinity`).
-  Управление — `make dev-*`.
-- `k8s/core/` — стенд ядра: манифесты ядра, агент-рантайма, Keycloak,
-  Centrifugo, RBAC, PVC, сервисы, ingress, NetworkPolicy воркстейшнов;
-  `deploy.sh` собирает конфиги из `.env` и `main/config/roles.yaml`, секреты
-  кладёт в k8s Secret'ы (см. `k8s/AGENTS.md`).
-- `k8s/front/` — стенд веб-клиента: Deployment + Service nginx; `deploy.sh`.
-- `k8s/` — воркстейшны как поды и интеграционная проверка (см. `k8s/AGENTS.md`).
+```
+infra/
+├── lib.sh            # параметры стенда и кластера, .env, kubeconfig, теги образов
+├── cluster.sh        # minikube: up / stop / delete (make cluster-*)
+├── build.sh          # образы core, front, workstation — в Docker узла
+├── stand.sh          # стенд: up, down, delete, seed, list, front-dev, llm-up, …
+├── stand-roles.sh    # roles.yaml ядра: main/config/roles.yaml + стендовые блоки
+├── env-secrets.sh    # недостающие секреты стенда в .env (make init)
+├── .env.example      # шаблон корневого .env
+└── k8s/              # манифесты стенда, образ станции (см. k8s/AGENTS.md)
+```
+
+## Patterns
+- **Кластер один на машину, стенд — namespace** `aga-<STAND>` со своими БД,
+  файлами, станциями и адресами `dev.`/`api.`/`auth.`/`pub-sub.<STAND>.localhost`.
+  Стенды друг другу не мешают, отдельный стенд стоит около 0,5 ГБ памяти.
+  `STAND` — аргумент make, окружение, `.env`; иначе имя Linux-пользователя.
+- **Образы собираются прямо в узле** и помечены хешем содержимого каталога
+  сборки (`image_tag`): не менялся каталог — образ тот же, поды не
+  пересоздаются. Стенды из разных веток держат каждый свои образы; лишние
+  убирает `make prune`. Ядро для стенда собирается без LTO — полная release-сборка
+  идёт минуты.
+- **Цикл правок:** ядро и станция — `make up`; фронт — `make front-dev` (vite с
+  хоста на адресе стенда).
+- **Своя ветка — свой стенд:** в отдельном worktree задай `STAND` в `.env`.
 
 ## Non-Obvious Rules
-- Рутовый `makefile` — единственный интерфейс: `make run` (локальный dev,
-  cargo run в `main/`), `make run-front` (vite dev, `front/`), `make dev-*`
-  (dev-стенд в compose), `make k8s-*` (стенд в кластере).
-- Dev-стенд — опциональный, только для разработки; стенд поднимается в k8s.
-  Compose-команды идут с `--env-file .env` (порты, секреты стенда);
-  без секретов (`${VAR:?}`) compose падает с подсказкой `run make init`.
-- Секреты стенда живут только в `.env` (генерирует `make init`) и в
-  производных: `infra/dev-roles.yaml` (0600, в .gitignore), env контейнеров
-  compose, k8s Secret'ы `aga-stand` / `aga-roles`. Литералов в
-  репо нет; тестовые учётки realm (`alice`/`bob`) — фикстура e2e, не секрет.
+- **Скрипты не видят чужих кластеров.** `lib.sh` берёт kubeconfig из узла minikube
+  в отдельный файл (`~/.cache/aga/kubeconfig-aga`) и ставит `KUBECONFIG` на него:
+  `~/.kube/config`, где может лежать прод, не читается и не меняется. Новые
+  скрипты с kubectl подключают `lib.sh`, а не полагаются на текущий контекст. Для
+  ручной работы — `kubectl --context aga -n aga-<STAND>` (контекст есть у того,
+  кто создал кластер).
+- **Кластером пользуются все, у кого есть доступ к Docker машины,** — не только
+  тот, кто его создал.
+- **Память узла ограничена** (`AGA_CLUSTER_MEMORY`, 10 ГБ) — это общий предел для
+  всех стендов, станций и модели; машину стенды не повесят. Ограничение, порт и
+  CNI задаются при создании кластера: сменить — `make cluster-delete YES=1
+  cluster-up` (данные стендов сотрутся).
+- **Много стендов упирается в inotify раньше, чем в память.** Лимит
+  `fs.inotify.max_user_instances` общий на всю машину для root, по одному берёт
+  каждый контейнер; с обычными 128 помещается около 4 стендов, дальше не
+  стартуют kubelet и поды и сбоят службы самой машины. `make up` лишний стенд не
+  поднимет и покажет команду, которой лимит увеличивают (один раз, с `sudo`).
+  Остановленный стенд (`make down`) не занимает ничего, кроме диска.
+- **Порт кластера** (`AGA_CLUSTER_PORT`, 80) открыт только на `127.0.0.1`: ingress
+  слушает 80 на узле, отдельного прокси и `minikube tunnel` нет. Браузер сам
+  резолвит `*.localhost` в loopback; для curl нужен `--resolve`.
+- **Адреса сравниваются строкой:** CORS ядра, Origin Centrifugo, redirect_uri
+  Keycloak. Порт 80 браузер опускает — `need_cluster` в `lib.sh` считает адреса
+  один раз (`DEV_URL`, `API_URL`, `AUTH_URL`), остальные берут их оттуда.
+- **`.env` читается построчно, а не исполняется,** и не перебивает окружение.
+- **Секреты стенда** живут только в `.env` (`make init`) и в Secret'ах `aga-stand`
+  и `aga-roles`. Литералов в репо нет; учётки realm (`alice`/`bob`) — фикстура.
+- **LLM из env не читается:** подключения живут в БД (страница «LLM»), их создаёт
+  сид. Дефолтная — `opencode-go`, ключ вводит админ, повторный сид его сохраняет;
+  `make reset` и `make delete` стирают. Запасная `ollama-local` — модель кластера
+  (`make llm-up`), одна на все стенды; считает на CPU, видеокарта в узел не
+  проброшена.
+- **SSO опционален:** `SSO=1 make up` (или `SSO=1` в `.env`) добавляет Keycloak и
+  sso-блок; следующий `make up` без него Keycloak уберёт. Ядро при включённом SSO
+  без JWKS не стартует (fail-closed).
 - Realm aga (`k8s/core/keycloak-realm.json`): у клиента `aga` включена
   сервисная учётка с ролью `realm-management/view-users` — ядро по
-  `sso.users_url` (`stand-roles.sh`: `/admin/realms/aga/users`) подтягивает
-  пользователей realm в aga без их входа (админ добавляет их в команды, а
-  имя бота не может совпасть с логином realm). Ботов (`coder`, `reviewer`)
-  в realm нет — их заводит админ в самой aga.
-- Адреса стенда сравниваются строкой: Keycloak пускает только redirect_uri
-  `<api>/auth/callback` и post-logout `<front>`; при порте 80
-  браузер пишет адрес без `:80`, поэтому makefile считает
-  `AGA_DEV_URL_PORT` (пусто при 80, иначе `:<порт>`) и compose собирает из
-  него origin фронта, redirect_uri, KC_HOSTNAME и allowed origins Centrifugo.
-- LLM из env не читается вовсе (LLM_API_URL/LLM_API_KEY/LLM_MODEL и
-  AGA_K8S_LLM_API_URL не используются): подключения к LLM живут в БД и
-  выбираются на странице «LLM». Dev-стенд поднимает свою маленькую LLM
-  (`ollama`); подключение к ней создаёт в БД сид (`make dev-seed`) или
-  вручную. Дефолтным сид делает `opencode-go` — ключ вводит админ на странице
-  «LLM», повторный сид его сохраняет (`make dev-reset` стирает том с БД, а с
-  ним и ключ). В k8s-стенде подключение к внешней LLM создаётся в БД вручную
-  или сидом.
-- По умолчанию стенд использует локальный вход (своя страница входа, учётки в
-  БД aga; `stand-roles.sh` пишет `auth.local: true`). SSO/Keycloak опционален:
-  в dev — `make dev-up SSO=1` (профиль compose `sso`), в k8s — `AGA_K8S_SSO=1`
-  у `deploy.sh` (тогда применяется Deployment Keycloak и sso-блок
-  стендовый). Ядро при включённом SSO ждёт JWKS с ретраями и не стартует без
-  него (fail-closed).
-- Изоляция воркстейшна — см. раздел ниже; не считать станцию песочницей
-  уровня ВМ.
-- Веб-клиент разнесён с API по сервисам: `dev.localhost` → фронт,
-  `api.localhost` → ядро, `pub-sub.localhost` → Centrifugo, `auth.localhost` →
-  Keycloak (при включённом SSO) (см. `k8s/core/70-ingress.yaml`). В
-  dev-compose те же маршруты с хостом инстанса (`dev.<user>.localhost` и т.д.) —
-  `dev-proxy/nginx.conf`, генерируется из `nginx.conf.template` (`make dev-proxy`).
+  `sso.users_url` подтягивает пользователей realm в aga без их входа (админ
+  добавляет их в команды, а имя бота не может совпасть с логином realm). Ботов
+  (`coder`, `reviewer`) в realm нет — их заводит админ в самой aga.
 
 ## Изоляция воркстейшна (как есть)
-- Под/контейнер станции — `privileged` (ради DinD). Privileged-контейнер —
+- Под станции — `privileged` (ради DinD). Privileged-контейнер —
   не граница безопасности: из него достижимы устройства и ядро узла.
-- `kubectl exec` идёт от root пода (в dev — `docker exec -u 0`) только для
-  агента-админа; его команды идут от root без песочницы. Обычный агент
-  работает от пользователя `aga` в песочнице chroot (`unshare` + bind
-  выданных папок) — без root/sudo. Служебные команды ядра (просмотр файлов
-  и изменений) в k8s — от root пода (в dev — от uid 1000).
+- `kubectl exec` входит в под от root. Без песочницы от root работает только
+  агент-админ. Обычный агент работает от пользователя `aga` в песочнице chroot
+  (`unshare` + bind выданных папок) — без root/sudo. Служебные команды ядра
+  (просмотр файлов и изменений) снижают права до `aga` (`RunAs::Station`): от root
+  любой участник прочитал бы `/etc/aga/env` с секретами проекта.
 - Docker-демон станции (DinD) общий; доступ к нему равносилен root в
   станции — он есть только у агента-админа.
 - Граница станция ↔ кластер: у пода нет токена SA
-  (`automountServiceAccountToken: false`) и есть NetworkPolicy
-  `aga-workstation` (вход запрещён, выход — DNS и интернет без приватных
-  сетей) — только если CNI её применяет (minikube по умолчанию — нет, см.
-  `k8s/AGENTS.md`). В dev-compose станции в общей сети compose: сетевой
-  границы с ядром, Keycloak и Centrifugo нет.
+  (`automountServiceAccountToken: false`), NetworkPolicy `aga-workstation`
+  закрывает вход, а наружу пускает только в DNS, к ядру своего стенда и в
+  интернет. Её применяет Calico (`cluster.sh`), проверяет `make verify`.
 - Открытый вопрос: замена privileged DinD на rootless Docker или sysbox.
 
 ## Verification
-- `make init` — создаёт `.env` и `main/config/roles.yaml` из примеров и
-  дописывает недостающие секреты стенда (повторный запуск ничего не меняет).
-- Проверка стенда и e2e — `make dev-verify`, `make dev-e2e`, `make k8s-verify`;
-  скрипты и описание — `e2e/` (`e2e/README.md`).
-- `make dev-verify` проверяет и границы: порты только на loopback, Keycloak
-  принимает redirect_uri ядра и отвергает чужой.
-- Вход в Keycloak — тестовые учётки `alice`/`alice-pass` (participant) и
-  `bob`/`bob-pass` (admin); боты сида `coder`/`reviewer` в realm не заведены;
-  фиксированные `sso_subject` заданы в `k8s/core/keycloak-realm.json` и
-  совпадают с пользователями сида (`aga seed`).
-- `make k8s-deploy` (сам ждёт rollout core/agent/front) — стенд поднят, API
-  отвечает.
-- Критерий: ядро отвечает на HTTP, фронт раздаёт SPA, воркстейшн поднимается
-  подом в том же кластере (`make`-targets).
+- `make init` повторно ничего не меняет.
+- `make up`, `make verify` — стенд отвечает, станции изолированы.
+- `make e2e` — сценарии в браузере на отдельном стенде (`e2e/README.md`).
+
+## Dependencies
+- Docker, minikube, kubectl, jq, `ss` (iproute2) на хосте; Node.js — для
+  `make front-dev`.

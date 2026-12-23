@@ -1,9 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 
-// E2E через веб-клиент dev-стенда (http://dev.<instance>.localhost:<port>).
-// Стенд готовит e2e/run.sh (сид, mock-LLM), браузер ходит через прокси
-// *.localhost как пользователь. baseURL задаёт run.sh (E2E_BASE_URL).
+// E2E через веб-клиент стенда <STAND>-e2e (http://dev.<стенд>.localhost).
+// Стенд готовит e2e/run.sh (сид, mock-LLM), браузер открывает те же адреса, что
+// и человек. baseURL задаёт run.sh (E2E_BASE_URL).
 // Описание сценариев — e2e/README.md.
+const stand = process.env.E2E_NAMESPACE ?? '';
+
 export default defineConfig({
   testDir: './tests',
   // Сценарии — один путь пользователя на общем стенде: строго по очереди.
@@ -13,7 +15,9 @@ export default defineConfig({
   // Ответ маленькой LLM (ollama) бывает долгим.
   timeout: 15 * 60_000,
   expect: { timeout: 30_000 },
-  reporter: [['list'], ['html', { open: 'never' }]],
+  // Отчёты — по стендам: прогоны на разных стендах идут одновременно.
+  outputDir: `test-results/${stand}`,
+  reporter: [['list'], ['html', { open: 'never', outputFolder: `playwright-report/${stand}` }]],
   use: {
     baseURL: process.env.E2E_BASE_URL ?? 'http://dev.localhost',
     locale: 'ru-RU',

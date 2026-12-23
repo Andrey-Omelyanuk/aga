@@ -1,30 +1,31 @@
-# Ingress стенда: все *.localhost в браузере резолвятся в 127.0.0.1 (RFC 6761),
-# а `minikube tunnel` выставляет ingress-nginx на 127.0.0.1:80/443. Поэтому
-# /etc/hosts не нужен: dev.localhost (SPA — front/), api.localhost (API — ядро)
-# и auth.localhost (Keycloak) доступны по http без порта.
-#
-# proxy-buffering отключён для ядра: SSE /human/pending не должен буферизоваться.
+# Адреса стенда: dev.<домен> — SPA, api.<домен> — ядро, auth.<домен> — Keycloak
+# (без SSO отвечает 503), pub-sub.<домен> — Centrifugo. Домен у каждого стенда
+# свой, поэтому ingress кластера один на все. Браузер сам резолвит *.localhost
+# в loopback (RFC 6761), где слушает порт кластера, — /etc/hosts не нужен.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: aga
-  namespace: aga
   annotations:
+    # SSE ядра не буферизуется.
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    # Размер файлов ограничивает ядро (FILE_MAX_BYTES, 200 МБ); у nginx по
+    # умолчанию 1 МБ.
+    nginx.ingress.kubernetes.io/proxy-body-size: "200m"
 spec:
   ingressClassName: nginx
   rules:
-    - host: dev.localhost
+    - host: dev.__DOMAIN__
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: aga-front
+                name: __FRONT_SERVICE__
                 port:
                   number: 80
-    - host: api.localhost
+    - host: api.__DOMAIN__
       http:
         paths:
           - path: /
@@ -34,7 +35,7 @@ spec:
                 name: aga
                 port:
                   number: 8080
-    - host: auth.localhost
+    - host: auth.__DOMAIN__
       http:
         paths:
           - path: /
@@ -44,7 +45,7 @@ spec:
                 name: keycloak
                 port:
                   number: 8080
-    - host: pub-sub.localhost
+    - host: pub-sub.__DOMAIN__
       http:
         paths:
           - path: /

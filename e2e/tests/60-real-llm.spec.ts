@@ -3,8 +3,8 @@ import { api } from './lib/stand';
 import { agentReply, as, openSessionChat, send } from './lib/ui';
 
 // Настоящая LLM делает работу в станции: агент-админ создаёт файл командой
-// shell. Включается переменной E2E_LLM_MODEL (модель ollama, например модель
-// стенда granite4:tiny-h): `E2E_LLM_MODEL=granite4:tiny-h make dev-e2e`.
+// shell. Включается переменной E2E_LLM_MODEL (модель ollama кластера):
+// `make llm-up`, затем `E2E_LLM_MODEL=granite4:tiny-h make e2e`.
 // Локально прогон агента идёт минуты, поэтому по умолчанию тест пропущен.
 const MODEL = process.env.E2E_LLM_MODEL;
 const FILE = 'hello-e2e.txt';

@@ -66,12 +66,10 @@ async fn admin_agent_enters_any_station_as_root() {
     cleanup(&file).await;
 }
 
-/// На dev-стенде имя контейнера — с префиксом инстанса; агенту станция
-/// называется `ws-<id>`, и это имя принимают остальные инструменты.
+/// Имя станции из списка принимают остальные инструменты.
 #[tokio::test]
-async fn station_name_for_agent_has_no_container_prefix() {
-    let (mut runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
-    runtime.cluster.ws_prefix = "aga-alice-".into();
+async fn station_name_from_list_is_accepted_by_other_tools() {
+    let (runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
     let ws = ready_station(&chat, "build").await;
     let none = serde_json::json!({});
     let list = tool(&runtime, alice, chat_id, true, "stations", none).await;

@@ -1,0 +1,69 @@
+# Станции стенда: поды `ws-1`, `ws-2` — номер пода совпадает с id станции в БД
+# ядра (main/src/cluster.rs). Поднимаются пустыми, проект ставит агент-админ.
+# Ядро их не создаёт и не удаляет.
+#
+# На томе станции — рабочая папка, окружение проекта и образы её Docker: они
+# переживают пересоздание пода. Остальное (пакеты, поставленные агентом-админом)
+# живёт, пока не сменился образ станции.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ws
+spec:
+  serviceName: ws
+  replicas: 2
+  ordinals:
+    start: 1
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: aga-workstation
+  template:
+    metadata:
+      labels:
+        app: aga-workstation
+    spec:
+      # Станции не дают доступа к API кластера.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # PID 1 — sleep, SIGTERM не ловит: ждать дольше незачем.
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: workstation
+          image: __IMAGE_WORKSTATION__
+          imagePullPolicy: IfNotPresent
+          command: ["/entrypoint.sh"]
+          # Файл появляется, когда поднялись Docker станции и рабочая папка;
+          # на время перезапуска станции (aga-restart) его нет.
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/run/aga-restart.done"]
+            periodSeconds: 2
+          securityContext:
+            # DinD. Не граница безопасности — см. infra/k8s/AGENTS.md.
+            privileged: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /work
+              subPath: work
+            - name: data
+              mountPath: /etc/aga
+              subPath: etc-aga
+            - name: data
+              mountPath: /var/lib/docker
+              subPath: docker
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi

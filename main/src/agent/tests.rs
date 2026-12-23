@@ -86,16 +86,16 @@ async fn cleanup(file: &std::path::PathBuf) {
 #[test]
 fn agent_commands_run_in_workstation_pod() {
     assert_eq!(
-        kubectl_exec_args("aga", "ws-7", "ls -la"),
+        kubectl_exec_args("aga", "ws-7", "ls -la", RunAs::Root),
         vec!["exec", "-n", "aga", "ws-7", "--", "sh", "-c", "ls -la"]
     );
 }
 
 #[test]
-fn agent_commands_run_in_workstation_container() {
+fn station_files_are_read_as_station_user_not_root() {
     assert_eq!(
-        docker_exec_args("ws-7", "ls -la"),
-        vec!["exec", "-u", "1000:1000", "ws-7", "sh", "-c", "ls -la"]
+        kubectl_exec_args("aga", "ws-7", "ls -la", RunAs::Station),
+        vec!["exec", "-n", "aga", "ws-7", "--", "su", "-s", "/bin/sh", "aga", "-c", "ls -la"]
     );
 }
 

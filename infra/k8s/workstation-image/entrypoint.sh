@@ -3,17 +3,22 @@
 # Про кластер под ничего не знает; доступ к k8s API ему не выдан.
 set -e
 
-# Собственный Docker-демон воркстейшна (DinD). dockerd работает root'ом внутри
-# контейнера; команды агента ядро выполняет через `docker exec -u 1000`, поэтому
-# файлы проекта в bind-mount принадлежат хостовому пользователю (uid 1000).
-# Протухшие pid-файлы от прошлого запуска: контейнер переживает рестарт
-# (docker restart, перезагрузка хоста) со своей файловой системой, а dockerd
-# убивается без уборки (PID 1 — sh, SIGTERM не ловит). Увидев старый
-# containerd.pid, dockerd считает containerd запущенным и ждёт его до
-# таймаута — станция не поднимается. Образ docker:dind убирает их в своём
-# entrypoint, мы его обходим — убираем сами.
+# Окружение станции исполняет и агент-админ от root: писать туда может только
+# root, а каталоги нового тома открыты всем.
+mkdir -p /etc/aga
+chown root:root /etc/aga
+chmod 755 /etc/aga
+
+# Собственный Docker-демон воркстейшна (DinD). MTU — как у сети пода: с 1500 по
+# умолчанию большие пакеты из контейнеров станции не проходили бы в сеть
+# кластера.
+# Протухшие pid-файлы от прошлого запуска: контейнер может перезапуститься со
+# своей файловой системой, а dockerd убивается без уборки (PID 1 — sh, SIGTERM
+# не ловит). Увидев старый containerd.pid, dockerd считает containerd запущенным
+# и ждёт его до таймаута — станция не поднимается. Образ docker:dind убирает их
+# в своём entrypoint, мы его обходим — убираем сами.
 rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
-dockerd >/var/log/dockerd.log 2>&1 &
+dockerd --mtu "$(cat /sys/class/net/eth0/mtu)" >/var/log/dockerd.log 2>&1 &
 i=0
 until docker info >/dev/null 2>&1; do
   i=$((i + 1))
@@ -25,32 +30,18 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done
 
-# Клон проекта и работа на своей ветке. SSH-ключа aga на станции нет: git
-# проектов станция берёт из ядра с доступом команды агента.
+# /work — рабочая папка станции на её томе, принадлежит пользователю станции aga
+# (uid 1000). Проект ставит агент-админ; пока его нет, /work/project — пустое
+# git-репо. SSH-ключа aga на станции нет: git проектов станция берёт из ядра с
+# доступом команды агента.
 mkdir -p /work
-# /work — рабочее дерево агента. В dev-режиме команды агента идут от uid 1000
-# (docker exec -u 1000:1000): ему нужно создавать рядом с проектом временные
-# каталоги клона (/work/project.new.<pid>) — /work должен принадлежать ему.
 chown 1000:1000 /work
+chmod 755 /work
 cd /work
-if [ -n "$GIT_URL" ]; then
-  if [ ! -d project ]; then
-    git clone "$GIT_URL" project
-  fi
-  cd project
-  if [ -n "$BRANCH" ]; then
-    git checkout "$BRANCH" 2>/dev/null || git checkout -b "$BRANCH"
-  fi
-else
-  # dev-режим: /work/project — отдельный volume (не bind-mount хоста), пустого
-  # git-репо нет — инициализируем сами (раньше это делал make dev-prepare).
-  # Проект агент наполняет сам. Владелец — uid/gid 1000 (хостовый пользователь
-  # dev и команды агента через `docker exec -u 1000`).
-  if [ ! -d project/.git ]; then
-    git init -q project
-    git -C project -c user.name=aga -c user.email=dev@aga commit -q --allow-empty -m init
-    chown -R 1000:1000 project
-  fi
+if [ ! -d project/.git ]; then
+  git init -q project
+  git -C project -c user.name=aga -c user.email=dev@aga commit -q --allow-empty -m init
+  chown -R 1000:1000 project
 fi
 
 echo "workstation ready"

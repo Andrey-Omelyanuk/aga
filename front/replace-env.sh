@@ -3,7 +3,7 @@ set -eu
 
 # Подставляет адреса в index.html перед стартом nginx: API_ENDPOINT (ядро) и
 # PUBSUB_ENDPOINT (websocket Centrifugo, например wss://pub-sub.example.com/connection/websocket).
-# Пусто — фронт берёт fallback по hostname (dev.localhost / pub-sub.localhost).
+# Пусто — фронт берёт fallback по hostname (dev.<домен> → api.<домен>, pub-sub.<домен>).
 # Значение попадает в JS-строку в одинарных кавычках: экранируем `\` и `'`,
 # а для sed — ещё `|` и `&`.
 escape() {

@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Проверка поднятого стенда STAND (make verify): всё отвечает по своим адресам,
+# станции и рантайм изолированы так, как обещает infra/k8s/AGENTS.md. Стенд не
+# меняет — можно гонять на рабочем. Сценарии пользователя — e2e/run.sh.
+# Подробно — e2e/README.md.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../infra/lib.sh"
+need_stand
+
+ok() { echo "ok    $*"; }
+FAILED=0
+fail() { echo "FAIL  $*" >&2; FAILED=1; }
+check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else fail "$what"; fi; }
+# Ingress узнаёт о новом поде на секунды позже, чем под готов.
+soon() { for _ in $(seq 15); do "$@" && return 0; sleep 1; done; return 1; }
+refuse() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$what"; else ok "$what"; fi; }
+
+# ОС не резолвит *.localhost (это делает браузер) — адреса подставляем сами.
+RESOLVE=()
+for host in dev api auth pub-sub; do RESOLVE+=(--resolve "$host.$DOMAIN:$PORT_ON_HOST:127.0.0.1"); done
+web() { curl -s -m 10 "${RESOLVE[@]}" "$@"; }
+code() { web -o /dev/null -w '%{http_code}' "$@"; }
+answers() { [ "$(code "${@:2}")" = "$1" ]; }
+
+echo "== стенд '$STAND' — $DEV_URL"
+for r in $(k get deploy,statefulset -o name); do
+  check "$r готов" k rollout status "$r" --timeout=60s
+done
+
+echo "== адреса"
+spa() { web -f "$DEV_URL/" | grep -q '<main\|id="root"\|/src/main'; }
+check "SPA отвечает" soon spa
+check "API без токена — 401" soon answers 401 "$API_URL/users"
+check "API с чужим токеном — 401" answers 401 -H "Authorization: Bearer invalid.token.x" "$API_URL/users"
+check "неверный пароль — 401" answers 401 -H 'content-type: application/json' \
+  -d '{"username":"__no_such_user__","password":"wrong"}' "$API_URL/auth/login"
+check "Centrifugo отвечает" soon answers 200 "http://pub-sub.$DOMAIN$URL_PORT/health"
+allows() { web -D- -o /dev/null -H "Origin: $1" "$API_URL/users" | grep -qiF "access-control-allow-origin: $1"; }
+check "CORS пускает SPA стенда" allows "$DEV_URL"
+refuse "CORS не пускает чужой адрес" allows "http://evil.example"
+loopback_only() { ! docker port "$CLUSTER" | grep -v ' -> 127\.0\.0\.1:' | grep -q .; }
+check "порты кластера — только на loopback" loopback_only
+
+config="$(web -f "$API_URL/auth/config")"
+if k get deploy/keycloak >/dev/null 2>&1; then
+  echo "== SSO"
+  check "SSO включён" jq -e .sso_enabled <<< "$config"
+  login="$(web -o /dev/null -w '%{redirect_url}' "$API_URL/auth/login")"
+  check "Keycloak принимает redirect_uri ядра" answers 200 "$login"
+  foreign="$(sed 's|redirect_uri=[^&]*|redirect_uri=http%3A%2F%2Fevil.example%2Fauth%2Fcallback|' <<< "$login")"
+  check "Keycloak отвергает чужой redirect_uri" answers 400 "$foreign"
+else
+  check "SSO выключен" jq -e '.local_enabled and (.sso_enabled | not)' <<< "$config"
+fi
+
+echo "== станции"
+probe() { # проверки одной станции: запускаются параллельно, вывод — по порядку
+  local pod="$1"
+  in_pod() { k exec "$pod" -- "$@"; }
+  check "$pod: рабочая папка и свой Docker" in_pod sh -c 'test -d /work/project/.git && docker info'
+  refuse "$pod: окружение станции меняет только root" in_pod su -s /bin/sh aga -c 'test -w /etc/aga || test -w /etc/aga/env'
+  refuse "$pod: токена API кластера нет" in_pod test -e /var/run/secrets/kubernetes.io/serviceaccount/token
+  check "$pod: ядро доступно (git и файлы проектов)" in_pod nc -z -w 3 "aga.$NS.svc.cluster.local" 8080
+  refuse "$pod: Centrifugo закрыт" in_pod nc -z -w 3 "centrifugo.$NS.svc.cluster.local" 8000
+  refuse "$pod: хранилище файлов закрыто" in_pod nc -z -w 3 "s3.$NS.svc.cluster.local" 9000
+  refuse "$pod: API кластера закрыт" in_pod nc -z -w 3 kubernetes.default.svc.cluster.local 443
+  check "$pod: интернет доступен" in_pod nc -z -w 5 registry-1.docker.io 443
+  exit "$FAILED"
+}
+pids=(); logs=()
+for pod in $(k get pods -l app=aga-workstation -o jsonpath='{.items[*].metadata.name}'); do
+  log="$(mktemp)"; logs+=("$log")
+  (probe "$pod") > "$log" 2>&1 & pids+=($!)
+done
+[ ${#pids[@]} -gt 0 ] || fail "станций нет"
+for i in "${!pids[@]}"; do
+  wait "${pids[$i]}" || FAILED=1
+  cat "${logs[$i]}"; rm -f "${logs[$i]}"
+done
+
+echo "== права в кластере"
+for deploy in aga-core aga-agent; do
+  check "$deploy выполняет команды на станции" \
+    k exec "deploy/$deploy" -- kubectl exec ws-1 -- true
+  for verb in create delete; do
+    refuse "$deploy не может $verb pods" k exec "deploy/$deploy" -- kubectl auth can-i "$verb" pods
+  done
+  refuse "$deploy не читает секреты" k exec "deploy/$deploy" -- kubectl auth can-i get secrets
+  refuse "$deploy не видит соседние стенды" k exec "deploy/$deploy" -- kubectl auth can-i create pods/exec -n default
+done
+
+[ "$FAILED" = 0 ] || die "проверка стенда '$STAND' не прошла"
+echo "==> стенд '$STAND' в порядке"

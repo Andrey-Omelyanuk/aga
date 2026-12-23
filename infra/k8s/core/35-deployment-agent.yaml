@@ -8,7 +8,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: aga-agent
-  namespace: aga
 spec:
   replicas: 1
   # Один процесс рантайма на БД: старый под гасится до старта нового.
@@ -41,8 +40,8 @@ spec:
               topologyKey: kubernetes.io/hostname
       containers:
         - name: agent
-          # Тег :latest заменяет deploy.sh на тег сборки (git sha).
-          image: aga-core:latest
+          # Образ с тегом-хешем содержимого подставляет deploy.sh.
+          image: __IMAGE_CORE__
           imagePullPolicy: IfNotPresent
           command: ["/app/aga", "agent"]
           env:
@@ -51,7 +50,7 @@ spec:
             - name: AGA_DB_PATH
               value: /var/lib/aga/trace.db
             - name: AGA_K8S_NAMESPACE
-              value: aga
+              value: __NS__
             - name: AGA_K8S_KUBECTL
               value: kubectl
             # kubeconfig из ConfigMap aga-kubeconfig: токен SA aga-agent.

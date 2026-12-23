@@ -17,13 +17,13 @@ SPA на nginx). Стенд — в Kubernetes (`infra/`). Чат — единс�
   git-репозиторий в ядре — необязателен, внешний репозиторий ведёт админ);
   файлы проекта, чата и личные — байты в S3-совместимом хранилище (на
   стендах RustFS), адреса с секретной частью,
-  команды (`/teams`) и агенты пользователей (`/agents`) через API; воркстейшны — поды в Kubernetes (`kubectl`) или
-  контейнеры в dev (`docker`, `AGA_WS_BACKEND=docker`); модель чата (`/users`,
+  команды (`/teams`) и агенты пользователей (`/agents`) через API; воркстейшны — поды в
+  Kubernetes; модель чата (`/users`,
   `/chats`, `/messages`, `/workstations`); вход веб-клиента: локальные учётки
   (логин/пароль в БД, своя страница входа) и опциональный SSO (Keycloak:
   JWKS-проверка JWT, роли participant/admin, `/auth/login` + `/auth/callback`).
 - **Не делает:** не создаёт и не удаляет воркстейшны — их поднимает стенд, ядро
-  только выполняет в них команды (`kubectl exec` / `docker exec`); не предоставляет
+  только выполняет в них команды (`kubectl exec`); не предоставляет
   готовых агентов — агента привязывают к пользователю и настраивают через API; не
   является оркестратором (NATS, Redis); не управляет воркстейшнами из веб-интерфейса;
   локальных людей с паролем и ботов без входа заводит админ в aga; люди также
@@ -60,7 +60,8 @@ SPA на nginx). Стенд — в Kubernetes (`infra/`). Чат — единс�
   serde, regex, tracing, thiserror, base64.
 - Фронт: React SPA (Vite, mobx-model-ui, Tailwind, shadcn/ui, Storybook),
   собирается в `dist/`, раздаётся nginx.
-- Инфра: Kubernetes (minikube), Docker; SSO (Keycloak) опционален.
+- Инфра: Kubernetes (локально — minikube), Docker для сборки образов; SSO
+  (Keycloak) опционален.
 - E2E: Playwright через веб-клиент (`e2e/`, в docker-образе Playwright).
 
 ## Architecture
@@ -74,12 +75,12 @@ aga/
 │   ├── config/         # sso-конфиг (runtime) + config.example.yml
 │   ├── data/           # runtime-данные (trace.db, work/) — в .gitignore
 │   ├── Cargo.toml
-│   └── Dockerfile      # образ ядра (kubectl + docker CLI + бинарь)
+│   └── Dockerfile      # образ ядра (kubectl + git + бинарь)
 ├── front/              # веб-клиент — React SPA-сервис (см. front/AGENTS.md)
 │   ├── src/            # models / api / components / pages / styles
 │   ├── stories/        # Storybook
 │   └── Dockerfile      # образ nginx (раздаёт dist/)
-├── infra/              # .env.example, dev-compose (ядро + фронт + воркстейшны), k8s-стенд, AGENTS.md
+├── infra/              # .env.example, кластер, стенды, образ станции, AGENTS.md
 ├── e2e/                # e2e (Playwright), фикстуры, проверки стендов и README
 └── stories/            # истории разработки
 ```
@@ -107,47 +108,25 @@ aga/
   (из `main/config.example.yml`) и дописывает в `.env` недостающие секреты
   стенда случайными значениями (`infra/env-secrets.sh`: ключи Centrifugo,
   секреты опционального SSO/Keycloak) — в репозитории их нет.
-- Локальная разработка: `make build`, `make run` (ядро, cargo в `main/`),
-  `make run-front` (vite dev, `front/`), `make test`, `make lint`,
-  `make fmt`.
-- Dev-стенд без кластера (ядро + маленькая LLM + веб-клиент + 2 воркстейшна
-  в docker compose; по умолчанию локальный вход со своей страницей входа,
-  Keycloak опционален — `make dev-up SSO=1`):
-  `make dev-roles`, `make dev-proxy`, `make dev-up`, `make dev-down`,
-  `make dev-logs`, `make dev-ps`, `make dev-reset`, `make dev-verify`.
-  Инстанс dev-стенда = Linux-пользователь (`$USER`): несколько инстансов на
-  одной машине делят loopback и Docker-демон, поэтому проект compose
-  (`aga-<user>`), порты (блок из `PORT_BASE`), префикс контейнеров
-  (`aga-<user>-...`) и ws-контейнеров (`aga-<user>-ws-1`/`-ws-2`, env
-  `AGA_WS_PREFIX`) выводятся из `$USER` (см. `makefile`). Воркстейшны — с
-  пустыми git-репо в отдельных named volumes (проект агент наполняет сам);
-  ядро в docker-режиме (`AGA_WS_BACKEND=docker`) работает
-  в них; маленькая LLM — контейнер с `granite4:tiny-h` (MoE, ~1B
-  активных, на iGPU через Vulkan — хосту нужен `/dev/dri`; лимиты 8 ГБ /
-  2 CPU, контекст 16k),
-  подключение к нему в БД создаёт сид (`make dev-seed`, адрес `ollama:11434/v1`)
-  или настраивается вручную на странице «LLM» — из env LLM не читается;
-  дефолтная LLM сида — OpenCode Go (`opencode-go`, `deepseek-v4.1-flash`): ключ админ
-  вводит на странице «LLM» один раз, повторный сид его сохраняет;
-  фронт — сервис `front` (vite); прокси `*.localhost` на порту инстанса
-  `AGA_PROXY_PORT` (`dev.<user>.localhost` → front,
-  `api.<user>.localhost` → core, `auth.<user>.localhost` → Keycloak при
-  `SSO=1`, `pub-sub.<user>.localhost` → Centrifugo). `make dev-roles`
-  генерирует `infra/dev-roles.yaml` (локальный вход; `SSO=1` добавляет
-  sso-блок для dev-Keycloak), `make dev-proxy` — `infra/dev-proxy/nginx.conf`
-  с хостами инстанса. Домен и порт прокси переопределяются в `.env`:
-  `AGA_DEV_DOMAIN=localhost` и `AGA_PROXY_PORT=80` дают `http://dev.localhost`.
-- Тестовый стенд — в k8s (minikube): `make k8s-up`, `make k8s-build`, `make k8s-load`,
-  `make k8s-deploy`, `make k8s-wait`, `make k8s-web`, `make k8s-verify`; ручной
-  доступ по `*.localhost` (dev/api/auth) — `make k8s-dev` (локальный nginx-прокси
-  в Docker, без tunnel) и остановка — `make k8s-dev-stop`.
-- Тестовый набор в БД ядра (сброс + детерминированная фикстура): `make dev-seed`
-  (dev-стенд) / `make k8s-seed` (кластер); локально — `cargo run -- seed --yes` в `main/`
-  (см. `main/src/seed.rs`). Пользователи сида — локальные учётки:
-  `alice`/`alice-pass` (participant) и `bob`/`bob-pass` (admin), боты
-  `coder`/`reviewer` (без входа); фиксированные `sso_subject`
-  (см. `infra/k8s/core/keycloak-realm.json`) — если включён опциональный SSO,
-  вход через Keycloak находит тех же юзеров.
+- Стенд — namespace в локальном кластере minikube, другого способа поднять его
+  нет. Кластер один на машину (`make cluster-up`), стендов — сколько угодно:
+  `STAND=<имя>` у любой команды стенда, по умолчанию — из `.env` или имя
+  Linux-пользователя. Адрес — `http://dev.<STAND>.localhost`; `AGA_DEV_DOMAIN=localhost`
+  в `.env` открывает свой стенд по `http://dev.localhost`.
+- Стенд: `make up` (собрать изменившееся, обновить, дождаться), `make down`,
+  `make delete YES=1`, `make reset YES=1`, `make stands`, `make ps`, `make logs`;
+  `SSO=1 make up` — с Keycloak; `make llm-up` — маленькая LLM, одна на кластер.
+- Разработка: ядро — `make build`, `make test`, `make lint`, `make fmt`, на стенд —
+  `make up`; фронт — `make front-dev` (vite на адресе стенда). Без стенда —
+  `make run` и `make run-front`.
+- Тестовый набор в БД (сброс + детерминированная фикстура): `make seed`; локально —
+  `cargo run -- seed --yes` в `main/` (см. `main/src/seed.rs`). Пользователи —
+  локальные учётки `alice`/`alice-pass` (participant) и `bob`/`bob-pass` (admin),
+  боты `coder`/`reviewer` (без входа); фиксированные `sso_subject` (см.
+  `infra/k8s/core/keycloak-realm.json`) — вход через Keycloak находит тех же юзеров.
+- Дефолтная LLM сида — OpenCode Go (`opencode-go`, `deepseek-v4.1-flash`): ключ
+  админ вводит на странице «LLM» один раз, повторный сид его сохраняет.
+- Как это устроено и почему — `infra/AGENTS.md`.
 - Переменные окружения — `.env` в корне (см. `infra/.env.example`).
 
 ## Non-Obvious Rules
@@ -169,8 +148,7 @@ aga/
   в любом месте станции выдаёт и отзывает агент-админ. Всё остальное на
   станции (пакеты, проект, git, MCP, окружение, перезапуск) агент-админ
   делает по просьбе в чате. Команда агента идёт на станцию из вызова `shell`
-  (`kubectl exec` в под / `docker exec` в контейнер, dev —
-  `AGA_WS_BACKEND=docker`). Пайпы, перенаправления и цепочки разрешены;
+  (`kubectl exec` в её под). Пайпы, перенаправления и цепочки разрешены;
   список инструментов агента проверяется по каждой команде скрипта.
 - Проект — имя и команда; git-репозиторий проекта хранит ядро (заводит
   админ, проект может быть и без git — только файлы и чаты). Станции
@@ -179,10 +157,10 @@ aga/
   пользователя: клонирует любой, пушит член команды проекта. Внешний
   репозиторий (GitHub и т.п.) — адрес и ключ у проекта: отправку туда и
   подтягивание оттуда (только перемоткой вперёд) делает админ, ключ хранит
-  ядро и на станции не отдаёт; SSH-ключа aga нет. Станция — под/контейнер
+  ядро и на станции не отдаёт; SSH-ключа aga нет. Станция — под
   `ws-<id>` с собственным Docker (DinD), проект на неё ставит агент (в
-  `/work/project`). Ядро станции не создаёт: их поднимает стенд (dev-compose
-  или `kubectl apply` в кластере), ядро находит их по имени.
+  `/work/project`). Ядро станции не создаёт: их поднимает стенд, ядро находит их
+  по имени.
 - Файлы хранит ядро: байты — в S3-совместимом хранилище (`AGA_S3_*`; ключи
   только у ядра, на стендах — RustFS: образы MinIO больше не раздаются),
   структура — в БД. Области: файлы проекта (читают все, пишут члены
@@ -239,17 +217,16 @@ aga/
   одно подключение дефолтное, к нему ходят агенты без своего. LLM из env не
   читается вовсе (LLM_API_URL/LLM_API_KEY/LLM_MODEL и bootstrap нет) — всё
   настраивается в БД.
-- В стенде SPA и API разнесены по сервисам: `dev.localhost` → `front/`,
-  `api.localhost` → `main/` (в dev-стенде — `dev.<user>.localhost:<порт>`,
-  `api.<user>.localhost:<порт>`). Ядро статику не раздаёт.
+- SPA и API разнесены по сервисам: `dev.<домен стенда>` → `front/`,
+  `api.<домен>` → `main/`. Ядро статику не раздаёт.
 
 ## Verification
 - Сборка и линт ядра: `make build`, `make lint` — без ошибок.
 - Тесты ядра: `make test` (cargo test в `main/`).
 - Фронт: `make run-front` — страница грузится без ошибок консоли; Storybook
   и unit-тесты строятся без ошибок.
-- E2E: `make dev-verify`, `make dev-e2e` (dev-стенд), `make k8s-verify`
-  (кластер) — всё про e2e в `e2e/README.md`.
+- Стенд: `make verify` (отвечает и изолирован), `make e2e` (сценарии в браузере
+  на отдельном стенде) — всё в `e2e/README.md`.
 - Локально `make run` отвечает на `/users`, `/chats/:id/messages`.
 - Критерий готовности: фреймворк компилируется, ядро запускается и отвечает на
   HTTP, фронт раздаётся отдельно, цикл агента выполняется, трассировка
@@ -258,8 +235,7 @@ aga/
 ## Dependencies
 - Rust (edition 2021), nginx
 - LLM API (OpenAI-compatible: Ollama, vLLM, OpenAI, LocalAI)
-- Docker (для сборки образов ядра, фронта и воркстейшна; dev-стенд — `docker compose`)
-- Kubernetes (`kubectl`) — стенд и воркстейшны как поды; локально — minikube (`make k8s-up`)
+- Docker (узел minikube и сборка образов), minikube, kubectl, jq
 
 ## Markdown Style
 - Заголовки — `## <Section>`; списки через `-`; Код в блоках с указанием языка.

@@ -9,15 +9,14 @@
 //! нет, как у сессий). Текстовые файлы отдаются `text/plain` (подсветка на
 //! фронте по расширению), медиа — байтами с MIME по расширению (`mime_for`).
 //! 404 — только когда команда исполнилась, но пути нет («Command failed» + no
-//! such file); сбой самого exec (нет kubectl/docker) — 500.
+//! such file); сбой самого exec (нет kubectl) — 500.
 
 use crate::agent::{execute_via_executor, Executor};
 use crate::shell::quote;
 use base64::Engine;
 use serde::Serialize;
 
-/// Путь к проекту внутри воркстейшна (под/контейнер): жёстко зашит, общий
-/// для k8s и docker-бэкенда (см. cluster.rs).
+/// Путь к проекту внутри пода станции: жёстко зашит (см. cluster.rs).
 pub const PROJECT_ROOT: &str = "/work/project";
 
 /// Корень просмотра станции человеком: вся файловая система (`/`), а не
@@ -67,7 +66,7 @@ pub struct FileContent {
 }
 
 /// Очистить относительный путь и отклонить обход корня / инъекцию аргументов.
-/// Путь от корня проекта (под/контейнер). Одиночная кавычка и слеш в начале
+/// Путь от корня проекта. Одиночная кавычка и слеш в начале
 /// запрещены — команды собираются как `... '<rel>'` и не должны вырваться.
 pub fn sanitize_rel(path: &str) -> Result<String, FileError> {
     let trimmed = path.trim();
@@ -126,7 +125,7 @@ fn join_root(root: &str, rel: &str) -> String {
 
 /// Ошибка исполнения, при которой воркстейшн запустил команду, но путь
 /// отсутствует (find/base64 вернули не-ноль с «no such file»), — 404. Сбой
-/// самого исполнения (бинарщина kubectl/docker недоступна) — Exec (500).
+/// самого исполнения (kubectl недоступен) — Exec (500).
 fn exec_error_or_not_found(e: Box<dyn std::error::Error + Send + Sync>) -> FileError {
     let msg = e.to_string();
     if msg.starts_with("Command failed:")

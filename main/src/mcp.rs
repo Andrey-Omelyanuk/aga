@@ -5,8 +5,8 @@
 //! - `http` — Streamable HTTP: POST JSON-RPC на url, ответ JSON или SSE-поток;
 //!   сессия — заголовок `Mcp-Session-Id` из ответа на `initialize`.
 //! - `stdio` — процесс сервера, сообщения построчно в stdin/stdout. Процесс
-//!   запускается executor'ом агента (`docker exec -i` / `kubectl exec -i` в
-//!   воркстейшн, локально — `sh -c`) и живёт один прогон агента: закрытие stdin
+//!   запускается executor'ом агента (`kubectl exec -i` в под
+//!   станции, локально — `sh -c`) и живёт один прогон агента: закрытие stdin
 //!   завершает сервер.
 //!
 //! Клиент держится одного прогона (агент без состояния между задачами).
@@ -29,7 +29,7 @@
 //! http — Streamable HTTP: POST JSON-RPC, ответ JSON или SSE, сессия
 //! `Mcp-Session-Id` из ответа на initialize, ключ — `Authorization: Bearer`,
 //! после initialize — `MCP-Protocol-Version`. stdio — процесс `command`,
-//! запущенный на станции агента (`docker exec -i` / `kubectl exec -i`; локально
+//! запущенный на станции агента (`kubectl exec -i`; локально
 //! `sh -c`), сообщения построчно; посторонние строки stdout пропускаются,
 //! запросы сервера к клиенту получают «method not supported»; процесс живёт
 //! прогон (kill_on_drop; закрытие stdin завершает сервер). stdio-сервер

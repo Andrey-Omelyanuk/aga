@@ -1,5 +1,4 @@
-//! Станция для агента: способ исполнения команд (`kubectl exec` / `docker
-//! exec`), место команды (станция и доступ к её папкам) и инструменты
+//! Станция для агента: способ исполнения команд (`kubectl exec`), место команды (станция и доступ к её папкам) и инструменты
 //! управления станциями. Сами станции (папки доступа, описание) живут в
 //! модели чата; рантайм даёт агенту `Stations` — агент про БД и чат не знает.
 
@@ -172,22 +171,15 @@ pub fn station_tool_specs() -> Vec<serde_json::Value> {
 
 /// Разрешить способ исполнения команд для воркстейшна.
 ///
-/// Воркстейшн — под в Kubernetes (`ws-<id>`) или контейнер в docker (dev,
-/// `AGA_WS_BACKEND=docker`), команды выполняются внутри него через
-/// `kubectl exec` / `docker exec`. Без воркстейшна — локальный `sh -c`.
+/// Воркстейшн — под `ws-<id>` в Kubernetes, команды выполняются внутри него
+/// через `kubectl exec`. Без воркстейшна — локальный `sh -c`.
 pub fn executor_for_workstation(ws_id: Option<i64>, cluster: &Cluster) -> Executor {
     match ws_id {
-        Some(id) => {
-            let name = cluster.pod_name(id);
-            match cluster.backend {
-                crate::cluster::Backend::K8s => Executor::KubectlExec {
-                    kubectl: cluster.kubectl.clone(),
-                    namespace: cluster.namespace.clone(),
-                    pod: name,
-                },
-                crate::cluster::Backend::Docker => Executor::DockerExec { container: name },
-            }
-        }
+        Some(id) => Executor::KubectlExec {
+            kubectl: cluster.kubectl.clone(),
+            namespace: cluster.namespace.clone(),
+            pod: cluster.pod_name(id),
+        },
         None => Executor::Sh,
     }
 }
@@ -196,18 +188,16 @@ pub fn executor_for_workstation(ws_id: Option<i64>, cluster: &Cluster) -> Execut
 mod tests {
     use super::*;
 
-    fn cluster(backend: crate::cluster::Backend) -> Cluster {
+    fn cluster() -> Cluster {
         Cluster {
-            backend,
             kubectl: "kubectl".into(),
             namespace: "aga".into(),
-            ws_prefix: String::new(),
         }
     }
 
     #[test]
     fn workstation_executor_targets_its_pod() {
-        match executor_for_workstation(Some(5), &cluster(crate::cluster::Backend::K8s)) {
+        match executor_for_workstation(Some(5), &cluster()) {
             Executor::KubectlExec { namespace, pod, .. } => {
                 assert_eq!(namespace, "aga");
                 assert_eq!(pod, "ws-5");
@@ -217,19 +207,9 @@ mod tests {
     }
 
     #[test]
-    fn docker_backend_executor_targets_its_container() {
-        match executor_for_workstation(Some(6), &cluster(crate::cluster::Backend::Docker)) {
-            Executor::DockerExec { container } => {
-                assert_eq!(container, "ws-6");
-            }
-            _ => panic!("expected docker exec"),
-        }
-    }
-
-    #[test]
     fn without_workstation_executor_is_local_sh() {
         assert!(matches!(
-            executor_for_workstation(None, &cluster(crate::cluster::Backend::K8s)),
+            executor_for_workstation(None, &cluster()),
             Executor::Sh
         ));
     }

@@ -10,8 +10,7 @@ COPY aga-restart /usr/local/bin/aga-restart
 RUN chmod +x /usr/local/bin/aga /usr/local/bin/aga-restart
 
 # Пользователь воркстейшна (uid 1000) с домашним каталогом: от него идут
-# служебные команды ядра (просмотр файлов и изменений) в dev-режиме. Без
-# записи в /etc/passwd docker не знал бы HOME этого uid.
+# команды обычных агентов и служебные команды ядра (просмотр файлов и изменений).
 RUN adduser -D -u 1000 -h /home/aga aga
 
 COPY entrypoint.sh /entrypoint.sh

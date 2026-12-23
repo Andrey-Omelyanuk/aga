@@ -1,6 +1,6 @@
 # Веб-клиент: собирается как React SPA, раздаётся nginx статикой из dist/.
-# Ядро (main/) статику не раздаёт — dev.localhost ведёт сюда, API живёт
-# на api.localhost в ядре. API_ENDPOINT (ядро) и PUBSUB_ENDPOINT (websocket
+# Ядро (main/) статику не раздаёт — dev.<домен стенда> ведёт сюда, API живёт
+# на api.<домен> в ядре. API_ENDPOINT (ядро) и PUBSUB_ENDPOINT (websocket
 # Centrifugo) подставляются в index.html при старте контейнера
 # (replace-env.sh) — образ не зашивает адреса; пусто — fallback по hostname.
 FROM node:22-alpine AS build

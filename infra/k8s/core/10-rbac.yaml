@@ -1,10 +1,9 @@
 # Два ServiceAccount'а: ядро (HTTP-сервер) и агент-рантайм. Оба только выполняют
-# команды в подах воркстейшнов. Права — минимум в namespace aga.
+# команды в подах воркстейшнов. Права — минимум, в namespace своего стенда.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: aga-core
-  namespace: aga
 ---
 # Ядро: `kubectl exec` для служебных команд в станции (файлы и изменения
 # проекта). Поды станций поднимает стенд, ядро их не создаёт и не удаляет;
@@ -13,7 +12,6 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: aga-core
-  namespace: aga
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -26,7 +24,6 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: aga-core
-  namespace: aga
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -34,13 +31,12 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: aga-core
-    namespace: aga
+    namespace: __NS__
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: aga-agent
-  namespace: aga
 ---
 # Агент-рантайм (`aga agent`): только `kubectl exec` в поды воркстейшнов
 # (команды агентов и stdio MCP-серверы). Поды и секреты не создаёт и не удаляет.
@@ -48,7 +44,6 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: aga-agent
-  namespace: aga
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -61,7 +56,6 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: aga-agent
-  namespace: aga
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -69,4 +63,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: aga-agent
-    namespace: aga
+    namespace: __NS__

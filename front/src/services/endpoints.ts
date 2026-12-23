@@ -1,9 +1,7 @@
-// Адреса ядра и pub-sub выводятся из адреса страницы. Dev-стенд открывается по
-// dev.<instance>.localhost:<port>, где instance — Linux-пользователь (несколько
-// инстансов на одной машине различаются хостом и портом): ядро живёт на
-// api.<instance>.localhost:<port>, Centrifugo — на
-// pub-sub.<instance>.localhost:<port>. Поэтому хост и порт берём из location,
-// а не хардкодим — иначе инстансы перепутали бы друг друга.
+// Адреса ядра и pub-sub выводятся из адреса страницы. Стендов на машине много,
+// у каждого свой домен: SPA — dev.<домен>, ядро — api.<домен>, Centrifugo —
+// pub-sub.<домен>, порт у всех общий. Поэтому хост и порт берём из location, а
+// не хардкодим — иначе стенды перепутали бы друг друга.
 
 // API_ENDPOINT и PUBSUB_ENDPOINT подставляются в index.html при старте
 // контейнера (replace-env.sh, см. Dockerfile) — для прод-образа; в dev это
@@ -13,14 +11,14 @@ const PUBSUB_PLACEHOLDER = '<PUBSUB_ENDPOINT>';
 
 type Loc = Pick<Location, 'protocol' | 'port'> & Partial<Pick<Location, 'hostname'>>;
 
-// Метка инстанса: "alice.localhost" для "dev.alice.localhost", "localhost"
+// Сосед по домену стенда: "alice.localhost" для "dev.alice.localhost", "localhost"
 // для "localhost" / "dev.localhost".
 function sibling(prefix: string, loc: Loc): string | null {
   const hostname = loc.hostname ?? '';
   const head = hostname.split('.')[0];
   if (head !== 'dev' && head !== 'api' && head !== 'pub-sub' && head !== 'auth') return null;
   const suffix = hostname.slice(hostname.indexOf('.') + 1) || hostname;
-  // Стандартные порты в URL не пишем (k8s-стенд ходит по :80 без порта).
+  // Стандартные порты в URL не пишем (браузер их опускает).
   const portSuffix = loc.port && loc.port !== '80' && loc.port !== '443' ? `:${loc.port}` : '';
   return `${prefix}.${suffix}${portSuffix}`;
 }

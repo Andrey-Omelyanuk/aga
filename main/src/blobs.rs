@@ -307,15 +307,15 @@ mod tests {
     }
 
     /// Живая проверка на S3-совместимом сервере (как на стендах — RustFS):
-    /// `docker run -d --rm -p 127.0.0.1:19000:9000 -e RUSTFS_ACCESS_KEY=aga -e
-    /// RUSTFS_SECRET_KEY=aga-secret rustfs/rustfs`, затем
-    /// `cargo test -- --ignored s3_live`.
+    /// `make test-station` — против S3 стенда (адрес и ключи — в env).
     #[tokio::test]
     #[ignore]
     async fn s3_live_stores_and_returns_bytes() {
         let url =
             std::env::var("AGA_TEST_S3_URL").unwrap_or_else(|_| "http://127.0.0.1:19000".into());
-        let s3 = Blobs::S3(S3::new(&url, "aga-test", "us-east-1", "aga", "aga-secret"));
+        let key = std::env::var("AGA_S3_ACCESS_KEY").unwrap_or_else(|_| "aga".into());
+        let secret = std::env::var("AGA_S3_SECRET_KEY").unwrap_or_else(|_| "aga-secret".into());
+        let s3 = Blobs::S3(S3::new(&url, "aga-test", "us-east-1", &key, &secret));
         s3.ensure_ready().await.unwrap();
         s3.ensure_ready().await.unwrap();
         s3.put("k/1", b"bytes".to_vec(), "application/octet-stream")

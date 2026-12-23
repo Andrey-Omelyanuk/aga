@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aga-front
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aga-front
+  template:
+    metadata:
+      labels:
+        app: aga-front
+    spec:
+      containers:
+        - name: nginx
+          # Образ с тегом-хешем содержимого подставляет deploy.sh.
+          image: __IMAGE_FRONT__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          # API_ENDPOINT и PUBSUB_ENDPOINT не заданы: адреса ядра и Centrifugo
+          # фронт выводит из адреса страницы (dev.<домен> → api.<домен>).
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 2

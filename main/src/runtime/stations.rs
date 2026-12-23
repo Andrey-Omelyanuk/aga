@@ -60,7 +60,7 @@ impl AgentRuntime {
 }
 
 /// Станции агента от имени обслуживаемого пользователя: папки доступа —
-/// в модели чата, команды — `kubectl exec`/`docker exec` в под станции.
+/// в модели чата, команды — `kubectl exec` в под станции.
 #[derive(Clone)]
 pub(super) struct RuntimeStations {
     chat_store: ChatStore,
@@ -96,8 +96,7 @@ fn required<'a>(args: &'a Value, name: &str, hint: &str) -> Result<&'a str, Stri
 }
 
 /// Имя станции для агентов и чата — `ws-<id>`: его принимает
-/// `find_workstation`. Имя пода/контейнера (`Cluster::pod_name`) на dev-стенде
-/// несёт префикс инстанса — агенту оно не говорит ничего.
+/// `find_workstation`.
 fn station_handle(ws_id: i64) -> String {
     format!("ws-{ws_id}")
 }

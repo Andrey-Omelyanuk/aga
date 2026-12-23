@@ -1,21 +1,16 @@
 import { expect, test, type Page, type WebSocket } from '@playwright/test';
-import { container, docker } from './lib/stand';
+import { onStation, restart, start, stop } from './lib/stand';
 import { agentReply, as, messages, openChat, openSessionChat, send } from './lib/ui';
 
-// Устойчивость: перезапуски Centrifugo и агент-рантайма посреди работы.
+// Устойчивость: поды Centrifugo, агент-рантайма, ядра и станции падают посреди работы.
 // Браузер и рантайм переподключаются сами, сообщения не теряются и не
 // дублируются. Нужен агент alice на mock из 40-agent-cycle (включён, bob в команде).
 test.describe.configure({ mode: 'serial' });
 const run = Date.now();
 
-function waitHealthy(container: string) {
-  // Контейнеры без healthcheck: «running» достаточно, дальше ждут сами тесты.
-  expect(docker('inspect', '-f', '{{.State.Running}}', container).trim()).toBe('true');
-}
-
 // Дождаться успешного реконнекта браузера к Centrifugo. После рестарта
-// контейнер уже running, но демон ещё не слушает — первая попытка centrifuge
-// может упасть (502 через прокси). Поэтому слушаем все pub-sub-вебсокеты и
+// ingress ещё может вести на старый под — первая попытка centrifuge может
+// упасть (502). Поэтому слушаем все pub-sub-вебсокеты и
 // берём тот, что реально получил кадр `connect`, игнорируя упавшие попытки.
 function waitForReconnect(page: Page, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -47,8 +42,7 @@ test('Centrifugo restart: browsers reconnect, people keep chatting live', async 
   // опубликованное до этого, браузер не получит (истории у канала нет).
   // Слушатель ставим до рестарта, чтобы поймать любую попытку реконнекта.
   const reconnected = waitForReconnect(bob, 60_000);
-  docker('restart', container('centrifugo'));
-  waitHealthy(container('centrifugo'));
+  restart('deploy/centrifugo', 'centrifugo');
   await reconnected;
 
   await send(alice, `после рестарта Centrifugo ${run}`);
@@ -60,11 +54,11 @@ test('message sent while Centrifugo is down still reaches the agent', async ({ b
   await openSessionChat(bob);
 
   // Centrifugo лежит: ядро сохраняет сообщение, но событие никуда не уходит.
-  docker('stop', container('centrifugo'));
+  stop('deploy/centrifugo', 'centrifugo');
   try {
     await send(bob, `@alice пока шина лежит ${run}`);
   } finally {
-    docker('start', container('centrifugo'));
+    start('deploy/centrifugo');
   }
 
   // Рантайм переподключается и догружает пропущенное из БД — агент отвечает
@@ -85,8 +79,7 @@ test('agent runtime restart: the next mention is answered once, old ones are not
   await expect(agentReply(bob).first()).toBeVisible();
   const before = await agentReply(bob).count();
 
-  docker('restart', container('agent'));
-  waitHealthy(container('agent'));
+  restart('deploy/aga-agent', 'aga-agent');
 
   await send(bob, `@alice после рестарта агента ${run}`);
   const reply = agentReply(bob, new RegExp(`Готово \\(e2e mock\\).*после рестарта агента ${run}`));
@@ -94,6 +87,30 @@ test('agent runtime restart: the next mention is answered once, old ones are not
   // Старые упоминания рантайм после старта не переигрывает: новый — один ответ.
   await bob.waitForTimeout(5_000);
   await expect(agentReply(bob)).toHaveCount(before + 1);
+});
+
+test('core pod restart: chat history survives, people keep chatting', async ({ browser }) => {
+  const alice = await as(browser, 'alice');
+  await openChat(alice, 'Общий чат');
+  await send(alice, `до рестарта ядра ${run}`);
+  await expect(messages(alice, `до рестарта ядра ${run}`)).toBeVisible();
+
+  restart('deploy/aga-core', 'aga-core');
+
+  await expect(async () => {
+    await alice.reload();
+    await expect(messages(alice, `до рестарта ядра ${run}`)).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 60_000 });
+  await send(alice, `после рестарта ядра ${run}`);
+  await expect(messages(alice, `после рестарта ядра ${run}`)).toBeVisible();
+});
+
+test('station pod is recreated: files and project environment stay, docker comes back', async () => {
+  onStation('ws-1', `echo ${run} > /work/project/keep.txt; echo "export KEEP='${run}'" > /etc/aga/env`);
+  restart('statefulset/ws', 'aga-workstation');
+  expect(onStation('ws-1', 'cat /work/project/keep.txt')).toContain(String(run));
+  expect(onStation('ws-1', 'cat /etc/aga/env')).toContain(String(run));
+  onStation('ws-1', 'docker info');
 });
 
 // Известный пробел (см. README): сообщение, отправленное, пока процесс

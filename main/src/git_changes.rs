@@ -413,37 +413,45 @@ mod tests {
         assert!(s.diff.trim().is_empty());
     }
 
-    /// Живая проверка: проект поставил агент-админ (от root), изменения
-    /// ядро читает от пользователя станции — git не отказывает («dubious
-    /// ownership»). Нужны docker и образ `aga-workstation:dev`:
-    /// `cargo test -- --ignored station_live`.
+    /// Живая проверка на поде станции: проект поставил агент-админ (от root),
+    /// изменения ядро читает от пользователя станции — git не отказывает
+    /// («dubious ownership»), а окружение станции с секретами этому пользователю
+    /// закрыто. Запуск — `make test-station` (нужен поднятый стенд).
     #[tokio::test]
     #[ignore]
     async fn station_live_changes_show_project_set_up_by_admin_agent() {
-        let image =
-            std::env::var("AGA_WS_IMAGE").unwrap_or_else(|_| "aga-workstation:dev".to_string());
-        let name = format!("aga-changes-{}", uuid::Uuid::new_v4());
-        let started = std::process::Command::new("docker")
-            .args([
-                "run",
-                "-d",
-                "--privileged",
-                "--name",
-                &name,
-                "--entrypoint",
-                "sleep",
-                &image,
-                "120",
-            ])
-            .output()
-            .expect("docker недоступен");
-        assert!(
-            started.status.success(),
-            "{}",
-            String::from_utf8_lossy(&started.stderr)
-        );
-        let executor = Executor::DockerExec {
-            container: name.clone(),
+        let namespace = std::env::var("AGA_K8S_NAMESPACE").expect("AGA_K8S_NAMESPACE");
+        let image = std::env::var("AGA_WS_IMAGE").expect("AGA_WS_IMAGE");
+        let pod = format!("aga-changes-{}", uuid::Uuid::new_v4());
+        let kubectl = |args: &[&str]| {
+            let out = Command::new("kubectl")
+                .args(["-n", &namespace])
+                .args(args)
+                .output()
+                .expect("kubectl недоступен");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let image_arg = format!("--image={image}");
+        kubectl(&[
+            "run",
+            &pod,
+            &image_arg,
+            "--restart=Never",
+            "--command",
+            "--",
+            "sleep",
+            "120",
+        ]);
+        let ready = format!("pod/{pod}");
+        kubectl(&["wait", "--for=condition=Ready", &ready, "--timeout=60s"]);
+        let executor = Executor::KubectlExec {
+            kubectl: "kubectl".into(),
+            namespace: namespace.clone(),
+            pod: pod.clone(),
         };
         // Рабочая область станции — как после entrypoint (его здесь нет).
         let prep = crate::agent::run_as(
@@ -471,10 +479,19 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let env = [("TOKEN".to_string(), "s3cret".to_string())];
+        let written = crate::agent::run_as(
+            &executor,
+            &crate::scope::station_env_command(&env),
+            crate::agent::RunAs::Root,
+        )
+        .await
+        .unwrap();
+        assert!(written.status.success());
         let summary = changes(&executor, "/work/project").await;
-        let _ = std::process::Command::new("docker")
-            .args(["rm", "-f", &name])
-            .output();
+        let secrets = crate::project_files::read(&executor, "/", "etc/aga/env").await;
+        kubectl(&["delete", "pod", &pod, "--wait=false"]);
+        assert!(secrets.is_err(), "окружение станции прочитано участником");
         let summary = summary.unwrap();
         assert_eq!(summary.base.as_deref(), Some("origin/main"));
         assert!(summary.diff.contains("e2e-created.txt"), "{}", summary.diff);

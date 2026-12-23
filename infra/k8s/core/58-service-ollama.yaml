@@ -1,0 +1,10 @@
+# Имя `ollama` внутри стенда ведёт на общую модель кластера (make llm-up): на неё
+# указывает подключение `ollama-local` из сида. Модель одна на все стенды —
+# держать в памяти по копии на стенд машина не сможет.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+spec:
+  type: ExternalName
+  externalName: ollama.ollama.svc.cluster.local

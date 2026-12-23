@@ -41,6 +41,16 @@ async fn fetch_jwks(url: &str) -> Result<String, reqwest::Error> {
 /// отвергло бы все свежие токены (SSO-петля входа).
 const JWKS_REFRESH_SECS: u64 = 300;
 
+/// Подготовить хранилище файлов (бакет). Стенд поднимает ядро и S3
+/// одновременно, поэтому пробуем, пока S3 не ответит.
+async fn prepare_files(files: blobs::Blobs) {
+    while let Err(e) = files.ensure_ready().await {
+        tracing::warn!("хранилище файлов не готово: {e}");
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    tracing::info!("Хранилище файлов готово");
+}
+
 /// Фоновая задача: периодически тянет JWKS заново и подменяет верификатор.
 /// Сбой не фатален — оставляем прежний ключ и логируем.
 async fn refresh_jwks_loop(url: String, verifier: Arc<RwLock<Option<auth::JwtVerifier>>>) {
@@ -178,7 +188,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(str::to_string);
     let (sso_verifier, sso_jwks_url) = match jwks_url {
         Some(url) => {
-            // Keycloak (стенд и dev-стенд) стартует дольше ядра — тянем JWKS
+            // Keycloak стенда стартует дольше ядра — тянем JWKS
             // с ретраями, чтобы ядро не поднялось без SSO и не открыло
             // анонимный доступ. Без JWKS при включённом SSO запуск запрещён.
             tracing::info!("Загрузка JWKS из {}", url);
@@ -224,19 +234,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cluster = cluster::Cluster::from_env();
     tracing::info!(
-        "Workstations: backend={:?} kubectl={} namespace={}",
-        cluster.backend,
+        "Workstations: kubectl={} namespace={}",
         cluster.kubectl,
         cluster.namespace
     );
 
     // Создаём состояние приложения
     // Хранилище файлов: S3 из env или папка рядом с БД. Недоступно —
-    // ядро работает, файлы отвечают ошибкой (причина — в лог).
+    // ядро работает, файлы отвечают ошибкой, пока хранилище не поднимется.
     let files = blobs::Blobs::from_env(&db_path);
-    if let Err(e) = files.ensure_ready().await {
-        tracing::error!("хранилище файлов не готово: {e}");
-    }
+    tokio::spawn(prepare_files(files.clone()));
     if local_auth.is_none() && !config.sso_enabled() {
         tracing::warn!(
             "Ни локальный вход, ни SSO не включены — API работает под аноним-суперпользователем"

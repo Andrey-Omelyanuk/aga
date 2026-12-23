@@ -1,20 +1,10 @@
 import { execFileSync } from 'node:child_process';
+
 // Доступ к стенду мимо браузера — только для подготовки, которая не является
 // предметом проверки (агент на настоящей LLM, упавшая станция). Всё, что
 // проверяется, делается через UI.
 
-export const CORE = process.env.E2E_CORE ?? 'http://localhost:8080';
-
-// Инстанс dev-стенда = Linux-пользователь (несколько на машине): контейнеры
-// именуются с префиксом aga-<user> (см. makefile/run.sh).
-export const CONTAINER_PREFIX = process.env.E2E_CONTAINER_PREFIX ?? 'aga';
-/** Имя контейнера сервиса инстанса (agent, centrifugo, …). */
-export function container(service: string): string {
-  return `${CONTAINER_PREFIX}-${service}`;
-}
-
-/** Адрес mock-LLM инстанса (контейнер создаёт run.sh). */
-export const MOCK_LLM_URL = process.env.E2E_MOCK_LLM_URL ?? 'http://aga-llm-mock:8000/v1';
+export const CORE = process.env.E2E_CORE ?? 'http://api.localhost';
 
 /** Локальные учётки стенда, совпадают с сидом (`aga seed`). Учётки
  *  агентов (coder, reviewer) — без пароля, войти под ними нельзя. */
@@ -28,7 +18,7 @@ export type UserName = keyof typeof USERS;
  *  git-репозиторий хранит ядро (`/git/3.git`, README в первом коммите). */
 export const PROJECT = 'mobx-model-ui';
 
-export const authFile = (user: UserName) => `.auth/${user}.json`;
+export const authFile = (user: UserName) => `.auth/${process.env.E2E_NAMESPACE}/${user}.json`;
 
 async function token(user: UserName): Promise<string> {
   const { login, password } = USERS[user];
@@ -55,8 +45,30 @@ export async function api<T = any>(user: UserName, method: string, path: string,
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-/** docker на хосте (сокет и CLI проброшены в контейнер Playwright, см. run.sh):
- *  тесты устойчивости перезапускают контейнеры стенда. */
-export function docker(...args: string[]): string {
-  return execFileSync('docker', args, { encoding: 'utf8' });
+/** kubectl в namespace стенда (бинарь и kubeconfig даёт run.sh): тесты
+ *  устойчивости роняют и поднимают его поды. */
+function kubectl(...args: string[]): string {
+  return execFileSync('kubectl', ['-n', process.env.E2E_NAMESPACE!, ...args], { encoding: 'utf8' });
 }
+
+const waitReady = (workload: string) => kubectl('rollout', 'status', workload, '--timeout=120s');
+
+/** Под упал и поднялся заново; возвращается, когда новый готов. */
+export function restart(workload: string, app: string): void {
+  kubectl('delete', 'pod', '-l', `app=${app}`, '--wait=true');
+  waitReady(workload);
+}
+
+export function stop(workload: string, app: string): void {
+  kubectl('scale', '--replicas=0', workload);
+  kubectl('wait', '--for=delete', 'pod', '-l', `app=${app}`, '--timeout=60s');
+}
+
+export function start(workload: string): void {
+  kubectl('scale', '--replicas=1', workload);
+  waitReady(workload);
+}
+
+/** Команда на станции от root — подготовка и проверка мимо агентов. */
+export const onStation = (station: string, command: string) =>
+  kubectl('exec', station, '--', 'sh', '-c', command);
