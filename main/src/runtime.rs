@@ -739,9 +739,16 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
+/// Имя станции для агентов и чата — `ws-<id>`: его принимает
+/// `find_workstation`. Имя пода/контейнера (`Cluster::pod_name`) на dev-стенде
+/// несёт префикс инстанса — агенту оно не говорит ничего.
+fn station_handle(ws_id: i64) -> String {
+    format!("ws-{ws_id}")
+}
+
 /// Строка станции в списке для агента: имя, состояние, описание и (обычному
 /// агенту) выданные папки.
-fn station_line(ws: &Workstation, folders: Option<&[String]>, cluster: &Cluster) -> String {
+fn station_line(ws: &Workstation, folders: Option<&[String]>) -> String {
     let description = if ws.description.is_empty() {
         "—"
     } else {
@@ -753,7 +760,7 @@ fn station_line(ws: &Workstation, folders: Option<&[String]>, cluster: &Cluster)
     };
     format!(
         "{} «{}» — {}\n  описание: {description}{folders}",
-        cluster.pod_name(ws.id),
+        station_handle(ws.id),
         ws.name,
         ws.state
     )
@@ -910,7 +917,7 @@ impl RuntimeStations {
             let mut lines = Vec::new();
             for ws in &list {
                 if self.is_admin {
-                    lines.push(station_line(ws, None, &self.cluster));
+                    lines.push(station_line(ws, None));
                 } else {
                     let folders = self
                         .chat_store
@@ -918,7 +925,7 @@ impl RuntimeStations {
                         .await
                         .unwrap_or_default();
                     if !folders.is_empty() {
-                        lines.push(station_line(ws, Some(&folders), &self.cluster));
+                        lines.push(station_line(ws, Some(&folders)));
                     }
                 }
             }
@@ -932,7 +939,7 @@ impl RuntimeStations {
         }
         let handle = str_arg(args, "station").ok_or("нужен аргумент station (ws-<номер>)")?;
         let ws = self.station(handle).await?;
-        let name = self.cluster.pod_name(ws.id);
+        let name = station_handle(ws.id);
         let store = &self.chat_store;
         let err = |e: StationError| format!("{name}: {e}");
         match tool {
@@ -1068,7 +1075,7 @@ impl Stations for RuntimeStations {
         let this = self.clone();
         Box::pin(async move {
             let ws = this.station(&station).await?;
-            let name = this.cluster.pod_name(ws.id);
+            let name = station_handle(ws.id);
             let access = if this.is_admin {
                 if ws.state != "ready" {
                     return Err(format!(
@@ -2622,6 +2629,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(place.access, crate::chat::StationAccess::Admin);
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    /// На dev-стенде имя контейнера — с префиксом инстанса; агенту станция
+    /// называется `ws-<id>`, и это имя принимают остальные инструменты.
+    #[tokio::test]
+    async fn station_name_for_agent_has_no_container_prefix() {
+        let (mut runtime, alice, chat_id, _trace, chat, file, llm) = fixture("Готово").await;
+        runtime.cluster.ws_prefix = "aga-alice-".into();
+        let ws = ready_station(&chat, "build").await;
+        let none = serde_json::json!({});
+        let list = tool(&runtime, alice, chat_id, true, "stations", none).await;
+        let name = list.split_whitespace().next().unwrap().to_string();
+        assert_eq!(name, st(ws), "{list}");
+        let args = serde_json::json!({"station": name, "description": "сборка"});
+        let answer = tool(&runtime, alice, chat_id, true, "describe_station", args).await;
+        assert_eq!(answer, format!("Описание станции {} записано.", st(ws)));
         llm.abort();
         cleanup(&file).await;
     }
