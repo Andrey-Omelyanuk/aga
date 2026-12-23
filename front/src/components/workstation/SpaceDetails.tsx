@@ -9,7 +9,7 @@ export interface SpaceDetailsProps {
   ws: Workstation;
 }
 
-/** Детали выбранного space: имя, состояние, описание и файлы станции. */
+/** Детали выбранного space: имя, состояние, описание, файлы и изменения станции. */
 export const SpaceDetails = observer((props: SpaceDetailsProps) => {
   const { ws } = props;
   const { t } = useTranslation();
@@ -32,6 +32,9 @@ export const SpaceDetails = observer((props: SpaceDetailsProps) => {
       <div className="flex items-center gap-3 text-xs">
         <Link to={`/files?space=${ws.id}`} className="link">
           {t('workstations.files')}
+        </Link>
+        <Link to={`/spaces/${ws.id}/changes`} className="link">
+          {t('workstations.changes')}
         </Link>
       </div>
     </div>

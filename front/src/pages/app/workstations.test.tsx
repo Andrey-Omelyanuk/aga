@@ -65,8 +65,9 @@ describe('WorkstationsPage', () => {
     expect(container.querySelector('a[href="/files?space=1"]')?.textContent).toBe(
       'workstations.files',
     );
-    // Страница изменений убрана из интерфейса.
-    expect(container.querySelector('a[href*="/changes"]')).toBeNull();
+    expect(container.querySelector('a[href="/spaces/1/changes"]')?.textContent).toBe(
+      'workstations.changes',
+    );
     act(() => root.unmount());
   });
 });
