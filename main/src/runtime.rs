@@ -498,7 +498,10 @@ impl AgentRuntime {
 
         let runner = Agent::with_stations(
             role_config,
-            self.llm_client.clone(),
+            // Разговор для провайдера LLM — агент этого пользователя в чате.
+            self.llm_client
+                .clone()
+                .for_session(&format!("aga-{}-{}", job.chat_id, job.author_id)),
             self.trace_store.clone(),
             Arc::new(self.stations_for(job.author_id, job.chat_id, job.agent.is_admin)),
         )

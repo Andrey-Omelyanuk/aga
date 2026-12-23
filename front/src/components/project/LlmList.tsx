@@ -103,15 +103,19 @@ export const LlmList = observer((props: LlmListProps) => {
     }
   };
 
-  const save = async (id: number) => {
+  const save = async (c: Llm) => {
     if (!edit.name.trim() || !edit.api_url.trim() || !edit.model_name.trim()) return;
     try {
-      await llmApi.update(id, {
+      await llmApi.update(c.id, {
         name: edit.name.trim(),
         api_url: edit.api_url.trim(),
         ...keyPatch(edit),
         model_name: edit.model_name.trim(),
         native_tools: edit.native_tools,
+        // В форме их нет, а правка заменяет подключение целиком: без них ядро
+        // сбросило бы их на дефолт.
+        max_tokens: c.max_tokens ?? null,
+        temperature: c.temperature ?? null,
       });
       toaster.show({ message: t('config.connectionSaved'), intent: 'success' });
       setEditingId(null);
@@ -245,7 +249,7 @@ export const LlmList = observer((props: LlmListProps) => {
                   checked={edit.native_tools}
                   onChange={(v) => setEdit((d) => ({ ...d, native_tools: v }))}
                 />
-                <Button onClick={() => void save(c.id)}>{t('config.save')}</Button>
+                <Button onClick={() => void save(c)}>{t('config.save')}</Button>
                 <Button variant="ghost" onClick={() => setEditingId(null)}>
                   {t('config.cancel')}
                 </Button>

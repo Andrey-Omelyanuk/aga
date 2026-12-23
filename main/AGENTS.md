@@ -109,7 +109,12 @@ src/
   429/500/502/503/504 и сбой соединения повторяются (3 попытки, пауза по
   `Retry-After` или 2/4 с, не больше 30 с), таймаут — нет. `usage` ответа
   копится в задаче (`tasks.prompt_tokens`/`completion_tokens`, отдаётся в
-  `GET /trace/:id`) и пишется в трассу записью `llm_usage`.
+  `GET /trace/:id`) и пишется в трассу записью `llm_usage`. Клиент
+  представляется `User-Agent: aga/<версия>`; на `opencode.ai` уходит ещё
+  `x-opencode-session` (`aga-<чат>-<пользователь агента>`) — без него
+  OpenCode Go отвечает 400. `reasoning_content` ответа возвращается модели в
+  следующих запросах прогона, в чат и трассу не пишется; моделям `deepseek*`
+  сообщения ассистента без него уходят с пустой строкой (иначе 400).
 - **SQLite:** CREATE TABLE IF NOT EXISTS при старте; WAL-режим; raw-запросы. Обязательно `SqliteConnectOptions::create_if_missing(true)` — `SqlitePool::connect` файл НЕ создаёт.
 - **Инструменты агента — нативный function calling, текстовый режим — запасной:**
   режим задаёт LLM-подключение (`llm_connections.native_tools`, по умолчанию 1).
@@ -550,21 +555,25 @@ src/
   (стирает всю БД). Восстанавливает в БД детерминированную
   фикстуру (юзеры, каталог способностей — включая сокращения `review` и
   `deploy-check`; у сообщения задачи в сессии `hidden` заполнен по `/review`,
-  команды без ролей, созданные админом bob (он — член обеих), с историей
+  команды без ролей, созданные админом bob (он — член всех), с историей
   состава: `core` (bob, alice, coder, reviewer) и `ui` (bob, alice, coder),
   проекты с командой — `core` ведёт backend (git в ядре, пустой) и mobile
   (без git), `ui` — `mobx-model-ui` (git в ядре `/git/3.git` с README в
   первом коммите — его ставит станция в e2e; внешний адрес
-  `git@github.com:Andrey-Omelyanuk/mobx-model-ui.git` без ключа; сид
+  `git@github.com:Andrey-Omelyanuk/mobx-model-ui.git` без ключа),
+  `opencode` — `playground` (git в ядре `/git/4.git`; боты `developer` и
+  `critic` на подключении `opencode-go`, папка `/work/project` на ws-2; сид
   стирает прежние репозитории вместе с БД); агенты
   на ботах `coder` (скиллы `git-workflow`/`ui-review`) и `reviewer`
   (`code-review`) и агент-замена alice — выключен; станции ws-1 (описание,
-  alice выдана папка `/work/project`) и ws-2 (пустая), сессия проекта с тредом и артефактом,
+  alice выдана папка `/work/project`) и ws-2 (ботов команды `opencode`), сессия проекта с тредом и артефактом,
   общий чат с share, выполненная задача с trace-записями + pending human-запрос).
   Семантика —
   полный сброс: все таблицы очищаются (`clear_all` в TraceStore/ChatStore) и
   `sqlite_sequence` сбрасывается — ID стабильны между запусками. Seed создаёт
-  и дефолтное подключение к LLM (`ollama-local`, адрес `http://ollama:11434/v1`,
+  и подключения к LLM: дефолтное `opencode-go` (OpenCode Go, `deepseek-v4.1-flash`; ключ
+  админ вводит на странице «LLM», повторный сид переносит его по адресу
+  подключения) и запасное (`ollama-local`, адрес `http://ollama:11434/v1`,
   модель `granite4:tiny-h`, температура 0.2 — при дефолтных 0.7 маленькая
   модель то и дело пересылает вопрос людям через `ask_human` — контейнер ollama
   dev-стенда; локально `cargo run -- seed --yes`

@@ -18,4 +18,7 @@ export class Llm extends Model {
   @field(STRING()) model_name!: string;
   @field(BOOLEAN()) is_default!: boolean;
   @field(BOOLEAN()) native_tools!: boolean;
+  /** Предел токенов ответа и температура; null — дефолт ядра. */
+  @field() max_tokens: number | null = null;
+  @field() temperature: number | null = null;
 }

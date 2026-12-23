@@ -124,13 +124,16 @@ aga/
   2 CPU, контекст 16k),
   подключение к нему в БД создаёт сид (`make dev-seed`, адрес `ollama:11434/v1`)
   или настраивается вручную на странице «LLM» — из env LLM не читается;
+  дефолтная LLM сида — OpenCode Go (`opencode-go`, `deepseek-v4.1-flash`): ключ админ
+  вводит на странице «LLM» один раз, повторный сид его сохраняет;
   фронт — сервис `front` (vite); прокси `*.localhost` на порту инстанса
   `AGA_PROXY_PORT` (`dev.<user>.localhost` → front,
   `api.<user>.localhost` → core, `auth.<user>.localhost` → Keycloak при
   `SSO=1`, `pub-sub.<user>.localhost` → Centrifugo). `make dev-roles`
   генерирует `infra/dev-roles.yaml` (локальный вход; `SSO=1` добавляет
   sso-блок для dev-Keycloak), `make dev-proxy` — `infra/dev-proxy/nginx.conf`
-  с хостами инстанса.
+  с хостами инстанса. Домен и порт прокси переопределяются в `.env`:
+  `AGA_DEV_DOMAIN=localhost` и `AGA_PROXY_PORT=80` дают `http://dev.localhost`.
 - Тестовый стенд — в k8s (minikube): `make k8s-up`, `make k8s-build`, `make k8s-load`,
   `make k8s-deploy`, `make k8s-wait`, `make k8s-web`, `make k8s-verify`; ручной
   доступ по `*.localhost` (dev/api/auth) — `make k8s-dev` (локальный nginx-прокси

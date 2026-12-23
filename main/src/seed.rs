@@ -1,12 +1,27 @@
 use crate::chat::{ChatStore, USER_HUMAN};
 use crate::trace::{Actor, AgentSpec, CapabilityKind, TraceStore};
 
+/// OpenCode Go (подписка opencode.ai/go): OpenAI-совместимый адрес и модель.
+/// DeepSeek доступен, только если в консоли OpenCode включён регион Global
+/// (Settings → Privacy).
+const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go/openai/v1";
+const OPENCODE_GO_MODEL: &str = "deepseek-v4.1-flash";
+
 /// Тестовый набор: очищает БД и восстанавливает детерминированную фикстуру
 /// (фиксированные ID) для демо и отладки. Запуск — `aga seed` (см. main.rs),
 /// из make — `make dev-seed` / `make k8s-seed`.
 pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let trace = TraceStore::new(db_path).await?;
     let chat = ChatStore::new(db_path).await?;
+
+    // Ключ OpenCode Go админ вводит на странице «LLM» один раз: сид стирает
+    // БД, но ключ подключения с тем же адресом переносит в новый набор.
+    let opencode_key = trace
+        .list_llm_connections()
+        .await?
+        .into_iter()
+        .filter(|c| c.api_url == OPENCODE_GO_URL)
+        .find_map(|c| c.api_key);
 
     trace.clear_all().await?;
     chat.clear_all().await?;
@@ -44,6 +59,9 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     let coder = chat.create_bot("coder").await?;
     let reviewer = chat.create_bot("reviewer").await?;
+    // Боты команды opencode.
+    let developer = chat.create_bot("developer").await?;
+    let critic = chat.create_bot("critic").await?;
     let _ = anonymous;
 
     // --- Каталог способностей: скиллы и сокращения с одним текущим содержимым.
@@ -98,13 +116,14 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
 
-    // --- LLM: дефолтное подключение к контейнеру ollama dev-стенда
+    // --- LLM: дефолтное — OpenCode Go (ключ вводит админ, см. выше), запасное
+    // — локальная модель. Подключение к контейнеру ollama dev-стенда
     // (`ollama:11434/v1`, модель granite4:tiny-h): seed запускается в
     // контейнере ядра той же compose-сети и пишет подключение прямо в БД
     // (ядро LLM из env не читает — всё живёт в БД). Локально `cargo run --
     // seed` адрес не поменяет: для host-ollama подключение правится на
     // странице «LLM».
-    let ollama = trace
+    trace
         .create_llm_connection(&crate::trace::LlmConnectionSpec {
             name: "ollama-local".into(),
             api_url: "http://ollama:11434/v1".into(),
@@ -117,7 +136,19 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             temperature: Some(0.2),
         })
         .await?;
-    trace.set_default_llm(ollama).await?;
+    let opencode = trace
+        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+            name: "opencode-go".into(),
+            api_url: OPENCODE_GO_URL.into(),
+            api_key: opencode_key,
+            model_name: OPENCODE_GO_MODEL.into(),
+            native_tools: true,
+            // Рассуждения модели входят в предел ответа: дефолтных 2048 мало.
+            max_tokens: Some(16_384),
+            temperature: None,
+        })
+        .await?;
+    trace.set_default_llm(opencode).await?;
 
     // --- Команды: ролей внутри нет, состав ведёт глобальный админ (bob),
     // создатель — член команды. core ведёт backend и mobile (bob, alice,
@@ -142,6 +173,20 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("team ui: {e:?}"))?;
     }
 
+    // Команда opencode: все её боты — на подключении opencode-go, какой бы ни
+    // была дефолтная LLM.
+    let oc = trace.create_team("opencode", by_bob()).await?;
+    for (user, name) in [
+        (alice, "alice"),
+        (developer, "developer"),
+        (critic, "critic"),
+    ] {
+        trace
+            .add_team_member(oc, user, name, by_bob())
+            .await
+            .map_err(|e| format!("team opencode: {e:?}"))?;
+    }
+
     // --- Агенты: на ботах (coder, reviewer) — настраивает админ; агент alice
     // — её замена, пока её нет (настроила сама): выключен.
     let agent = |user_id: i64, description: &str, tools: &[&str], skills: &[&str]| AgentSpec {
@@ -155,15 +200,12 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         enabled: true,
     };
     trace
-        .create_agent(&AgentSpec {
-            llm_id: Some(ollama),
-            ..agent(
-                coder,
-                "Разработчик: API, БД, интеграции, UI-компоненты.",
-                &["cat", "ls", "grep", "find", "git"],
-                &["git-workflow", "ui-review"],
-            )
-        })
+        .create_agent(&agent(
+            coder,
+            "Разработчик: API, БД, интеграции, UI-компоненты.",
+            &["cat", "ls", "grep", "find", "git"],
+            &["git-workflow", "ui-review"],
+        ))
         .await
         .map_err(|e| format!("agent coder: {e:?}"))?;
     trace
@@ -187,6 +229,40 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         })
         .await
         .map_err(|e| format!("agent alice: {e:?}"))?;
+    trace
+        .create_agent(&AgentSpec {
+            llm_id: Some(opencode),
+            max_iterations: 40,
+            ..agent(
+                developer,
+                "Разработчик: пишет код на станции в /work/project, работает в \
+                 отдельной ветке, коммитит и пушит её в git проекта. Готовую \
+                 работу отдаёт на проверку @critic.",
+                &[
+                    "cat", "ls", "grep", "find", "head", "tail", "wc", "sort", "diff", "sed",
+                    "tee", "mkdir", "cp", "mv", "rm", "touch", "git", "aga",
+                ],
+                &["git-workflow"],
+            )
+        })
+        .await
+        .map_err(|e| format!("agent developer: {e:?}"))?;
+    trace
+        .create_agent(&AgentSpec {
+            llm_id: Some(opencode),
+            max_iterations: 20,
+            ..agent(
+                critic,
+                "Ревьюер: читает дифф и код ветки, замечания — списком. Код сам не \
+                 правит.",
+                &[
+                    "cat", "ls", "grep", "find", "head", "tail", "wc", "diff", "git",
+                ],
+                &["code-review"],
+            )
+        })
+        .await
+        .map_err(|e| format!("agent critic: {e:?}"))?;
 
     // --- Проекты с командой. git-репозиторий в ядре — у backend (пустой) и
     // mobx-model-ui (README в первом коммите: с него станция ставит проект в
@@ -217,9 +293,21 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     trace.set_project_git(p3).await?;
+    let p4 = trace.create_project("playground", oc).await?;
+    git.create(p4).await?;
+    git.seed_files(
+        p4,
+        &[(
+            "README.md",
+            "# playground\n\nПесочница команды opencode (тестовый набор aga).\n",
+        )],
+    )
+    .await?;
+    trace.set_project_git(p4).await?;
 
     // --- Станции: готовые (контейнеры ws-1/ws-2 dev-стенда). Держателя
-    // и гостей нет: alice выдана папка проекта на ws-1, ws-2 — без папок.
+    // и гостей нет: alice выдана папка проекта на ws-1, ботам команды
+    // opencode — на ws-2.
     let ws1 = chat.create_workstation("ws-1", None).await?;
     let ws2 = chat.create_workstation("ws-2", None).await?;
     chat.set_workstation_state(ws1.id, "ready").await?;
@@ -231,7 +319,14 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     chat.grant_folder(ws1.id, alice, "/work/project").await?;
-    let _ = bob;
+    chat.describe_workstation(
+        ws2.id,
+        "playground в /work/project — станция команды opencode",
+    )
+    .await?;
+    for bot in [developer, critic] {
+        chat.grant_folder(ws2.id, bot, "/work/project").await?;
+    }
 
     // --- Сессия проекта p1: чат проекта, станции у сессии нет.
     let session = chat
@@ -360,15 +455,67 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     tracing::info!(
-        "Тестовый набор восстановлен: users={}, teams={} (core)/{} (ui), \
-         projects={}/{}/{} ws, chats={}; вход в aga: alice/alice-pass, bob/bob-pass",
-        5,
+        "Тестовый набор восстановлен: users={}, teams={} (core)/{} (ui)/{} (opencode), \
+         projects={}/{}/{}/{}, chats={}; вход в aga: alice/alice-pass, bob/bob-pass",
+        7,
         core,
         ui,
+        oc,
         p1,
         p2,
         p3,
+        p4,
         session.id
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reseed_keeps_opencode_key_entered_by_admin() {
+        let dir = std::env::temp_dir().join(format!("aga-seed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trace.db").display().to_string();
+
+        // Первый сид: подключение дефолтное, ключа ещё нет.
+        seed(&path).await.unwrap();
+        let store = TraceStore::new(&path).await.unwrap();
+        let conn = store.default_llm_connection().await.unwrap().unwrap();
+        assert_eq!(conn.api_url, OPENCODE_GO_URL);
+        assert_eq!(conn.api_key, None);
+        // Все агенты сида ходят в это подключение — ключ нужен в одном месте.
+        assert!(store
+            .list_agents()
+            .await
+            .unwrap()
+            .iter()
+            .all(|a| a.llm_id.is_none_or(|id| id == conn.id)));
+
+        // Админ ввёл ключ — следующий сид его сохраняет и никому больше не даёт.
+        store
+            .update_llm_connection(
+                conn.id,
+                &crate::trace::LlmConnectionSpec {
+                    name: conn.name,
+                    api_url: conn.api_url,
+                    api_key: Some("go-key".into()),
+                    model_name: conn.model_name,
+                    native_tools: conn.native_tools,
+                    max_tokens: conn.max_tokens,
+                    temperature: conn.temperature,
+                },
+            )
+            .await
+            .unwrap();
+        seed(&path).await.unwrap();
+        for c in store.list_llm_connections().await.unwrap() {
+            let expected = (c.api_url == OPENCODE_GO_URL).then_some("go-key");
+            assert_eq!(c.api_key.as_deref(), expected, "{}", c.name);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

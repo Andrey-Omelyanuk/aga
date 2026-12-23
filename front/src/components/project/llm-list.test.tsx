@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { LlmList, keyPatch } from './LlmList';
-import type { Llm } from '@/models/project';
+import { llmApi, type Llm } from '@/models/project';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -107,6 +107,47 @@ describe('LlmList', () => {
     expect(buttons).not.toContain('config.createConnection');
     expect((container.querySelector('select') as HTMLSelectElement).disabled).toBe(true);
     act(() => root.unmount());
+  });
+
+  it('entering only the key keeps the other connection settings', async () => {
+    const update = vi.spyOn(llmApi, 'update').mockResolvedValue({} as never);
+    const connections = [
+      {
+        id: 2,
+        name: 'opencode-go',
+        api_url: 'https://opencode.ai/inference/go/openai/v1',
+        has_api_key: false,
+        model_name: 'deepseek-v4.1-flash',
+        is_default: true,
+        native_tools: true,
+        max_tokens: 16384,
+        temperature: null,
+      },
+    ] as Llm[];
+    const { container, root } = renderList(connections);
+    const button = (text: string) =>
+      Array.from(container.querySelectorAll('button')).find((b) => b.textContent === text)!;
+
+    act(() => button('config.edit').click());
+    // Первое поле пароля — форма создания, второе — правка подключения.
+    const key = container.querySelectorAll<HTMLInputElement>('input[type=password]')[1];
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(key, 'go-key');
+      key.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => button('config.save').click());
+
+    expect(update).toHaveBeenCalledWith(2, {
+      name: 'opencode-go',
+      api_url: 'https://opencode.ai/inference/go/openai/v1',
+      api_key: 'go-key',
+      model_name: 'deepseek-v4.1-flash',
+      native_tools: true,
+      max_tokens: 16384,
+      temperature: null,
+    });
+    act(() => root.unmount());
+    update.mockRestore();
   });
 
   it('edit payload keeps, replaces or clears the hidden key', () => {

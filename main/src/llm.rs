@@ -1,6 +1,7 @@
 use crate::config::LlmConfig;
 use reqwest::Client;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::borrow::Cow;
 use std::time::Duration;
 
 /// Предел токенов ответа, если в подключении он не задан.
@@ -9,6 +10,35 @@ pub const DEFAULT_MAX_TOKENS: i64 = 2048;
 const ATTEMPTS: u32 = 3;
 /// Потолок паузы перед повтором (в т.ч. по `Retry-After`).
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
+
+/// Как ядро представляется провайдеру LLM. OpenCode Go просит у клиентов свой
+/// User-Agent, а не имя HTTP-библиотеки.
+const USER_AGENT: &str = concat!("aga/", env!("CARGO_PKG_VERSION"));
+/// Заголовок с id разговора: без него OpenCode Go отвечает 400
+/// (`MissingSessionID`), по нему же держит кэш промпта.
+const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+/// Адрес OpenCode (Go/Zen)? Только туда уходит `OPENCODE_SESSION_HEADER`.
+fn is_opencode(api_url: &str) -> bool {
+    reqwest::Url::parse(api_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h == "opencode.ai"))
+        .unwrap_or(false)
+}
+
+/// DeepSeek отвечает 400, если в запросе с инструментами у сообщения ассистента
+/// нет `reasoning_content`. У сообщений, собранных из чата, рассуждений нет —
+/// им достаётся пустая строка (так же делает opencode).
+fn with_required_reasoning<'a>(model: &str, messages: &'a [Message]) -> Cow<'a, [Message]> {
+    if !model.to_lowercase().contains("deepseek") {
+        return Cow::Borrowed(messages);
+    }
+    let mut messages = messages.to_vec();
+    for m in messages.iter_mut().filter(|m| m.role == "assistant") {
+        m.reasoning_content.get_or_insert_with(String::new);
+    }
+    Cow::Owned(messages)
+}
 
 /// Таймаут одного запроса к LLM: env `AGA_LLM_TIMEOUT_SECS` (300 по умолчанию).
 /// Без него зависший сервер держал бы прогон агента (и очередь этого агента)
@@ -58,6 +88,12 @@ pub struct Message {
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,
+    /// Рассуждения думающей модели (GLM, DeepSeek, Kimi). В чат не идут, но
+    /// возвращаются модели вместе с результатами её вызовов: без них часть
+    /// провайдеров отвечает 400 или теряет ход мысли. Нет в ответе — нет и в
+    /// следующем запросе.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
     /// Ответ на вызов инструмента (role = tool): id вызова.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
@@ -163,6 +199,8 @@ pub struct LlmClient {
     client: Client,
     /// База экспоненциальной паузы между повторами (тесты её укорачивают).
     retry_base: Duration,
+    /// Id разговора для провайдеров, которым он нужен (OpenCode).
+    session: String,
 }
 
 impl Default for LlmClient {
@@ -176,12 +214,21 @@ impl LlmClient {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(request_timeout())
+            .user_agent(USER_AGENT)
             .build()
             .unwrap_or_default();
         Self {
             client,
             retry_base: Duration::from_secs(2),
+            session: uuid::Uuid::new_v4().to_string(),
         }
+    }
+
+    /// Клиент для разговора `session`: id должен быть одним и тем же во всех
+    /// запросах разговора. Не задан — случайный на клиента.
+    pub fn for_session(mut self, session: &str) -> Self {
+        self.session = session.to_string();
+        self
     }
 
     /// Пауза между повторами короче (тесты).
@@ -208,9 +255,11 @@ impl LlmClient {
             "LLM не настроена: у агента нет подключения и дефолтная LLM не выбрана".to_string()
         })?;
 
+        let model = config.model.clone().unwrap_or_default();
+        let messages = with_required_reasoning(&model, messages);
         let request = LlmRequest {
-            model: config.model.clone().unwrap_or_default(),
-            messages,
+            model,
+            messages: &messages,
             temperature: config.temperature,
             max_tokens: Some(config.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS) as i32),
             tools,
@@ -225,6 +274,9 @@ impl LlmClient {
                 .header("Content-Type", "application/json");
             if let Some(key) = config.api_key.as_ref() {
                 req = req.header("Authorization", format!("Bearer {key}"));
+            }
+            if is_opencode(api_url) {
+                req = req.header(OPENCODE_SESSION_HEADER, &self.session);
             }
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => break resp,
@@ -515,6 +567,66 @@ mod tests {
         assert_eq!(v["tool_call_id"], "c1");
         assert_eq!(v["content"], "out");
         assert!(v.get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn session_header_is_only_for_opencode() {
+        assert!(is_opencode("https://opencode.ai/inference/go/openai/v1"));
+        assert!(!is_opencode("http://ollama:11434/v1"));
+        assert!(!is_opencode("https://opencode.ai.example.com/v1"));
+        assert!(!is_opencode("не адрес"));
+    }
+
+    #[tokio::test]
+    async fn reasoning_is_returned_to_the_model_as_received() {
+        let (api_url, server, recorded) = mock_llm_server(serde_json::json!({
+            "role": "assistant",
+            "content": null,
+            "reasoning_content": "сначала посмотрю файлы",
+            "tool_calls": [{"id": "c1", "type": "function",
+                "function": {"name": "shell", "arguments": "{}"}}]
+        }))
+        .await;
+        let client = LlmClient::new();
+        let cfg = llm_config("m", Some(&api_url));
+        let reply = client
+            .chat(&cfg, &[Message::user("hi")], &[])
+            .await
+            .unwrap()
+            .message;
+        client
+            .chat(
+                &cfg,
+                &[Message::user("hi"), reply, Message::tool("c1", "a.rs")],
+                &[],
+            )
+            .await
+            .unwrap();
+        let rec = recorded.lock().await;
+        let sent = &rec[1].2["messages"];
+        assert_eq!(sent[1]["reasoning_content"], "сначала посмотрю файлы");
+        // У остальных сообщений поля нет — чужие провайдеры его не видят.
+        assert!(sent[0].get("reasoning_content").is_none());
+        assert!(sent[2].get("reasoning_content").is_none());
+        server.abort();
+    }
+
+    #[test]
+    fn deepseek_history_without_reasoning_gets_empty_one() {
+        let history = [
+            Message::user("hi"),
+            Message::assistant("из чата"),
+            Message {
+                reasoning_content: Some("думал".into()),
+                ..Message::assistant("из прогона")
+            },
+        ];
+        let sent = with_required_reasoning("deepseek-v4.1-flash", &history);
+        assert_eq!(sent[0].reasoning_content, None);
+        assert_eq!(sent[1].reasoning_content.as_deref(), Some(""));
+        assert_eq!(sent[2].reasoning_content.as_deref(), Some("думал"));
+        // Остальным моделям история уходит как есть.
+        assert_eq!(*with_required_reasoning("glm-5.3", &history), history);
     }
 
     #[tokio::test]

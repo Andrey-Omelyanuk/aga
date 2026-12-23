@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { PROJECT, MOCK_LLM_URL } from './lib/stand';
+import { api, PROJECT, MOCK_LLM_URL } from './lib/stand';
 import { agentReply, as, card, messages, replyTo, send } from './lib/ui';
 
 // Рабочий цикл агентов через веб-клиент: alice и bob — два браузера на одном
@@ -193,6 +193,11 @@ test('stations: one read-only list with descriptions; files open from the statio
 });
 
 test('agent (ollama): bob asks @alice, the agent answers as alice live in the chat', async ({ browser }) => {
+  // Дефолтная LLM сида — OpenCode Go: платная и с ключом. Тест идёт на
+  // локальной модели.
+  const ollama = (await api<any[]>('bob', 'GET', '/llms')).find((c) => c.name === 'ollama-local');
+  await api('bob', 'POST', '/settings/llm-default', { llm_id: ollama.id });
+
   const bob = await as(browser, 'bob');
   await inSession(bob);
   await send(bob, '@alice что за проект?');
