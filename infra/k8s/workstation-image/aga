@@ -91,9 +91,10 @@ case "$1 $2" in
   "env set")
     [ $# -eq 4 ] || usage
     body=$(mktemp)
+    # При отказе ядра call завершает скрипт — значение не должно остаться.
+    trap 'rm -f "$body"' EXIT
     printf '%s' "$4" > "$body"
     call PUT "/station/env/$3" "$body"
-    rm -f "$body"
     ;;
   "env rm")
     [ $# -eq 3 ] || usage

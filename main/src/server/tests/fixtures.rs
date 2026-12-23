@@ -71,6 +71,8 @@ pub(super) async fn on_station(
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    let tmp = root.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
     std::os::unix::fs::symlink(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -103,8 +105,11 @@ pub(super) async fn on_station(
             std::env::var("PATH").unwrap_or_default()
         ),
     );
+    cmd.env("TMPDIR", &tmp);
     isolated_git(&mut cmd, root.path());
     let out = cmd.output().await.unwrap();
+    // Ни ответы ядра, ни значения переменных на станции не остаются.
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "{script}");
     state.chat_store.revoke_station_token(&token).await.unwrap();
     let text = format!(
         "{}{}",
