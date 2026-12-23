@@ -1,6 +1,36 @@
 //! Вход веб-клиента: локальный логин/пароль (`POST /auth/login`) и
 //! опциональный SSO (Keycloak): `/auth/login` GET, `/auth/callback`,
 //! `/auth/refresh`, `/auth/logout` — плюс `/auth/config` с режимами входа.
+//!
+//! # Вход веб-клиента — локальный (по умолчанию) и опциональный SSO
+//!
+//! `auth.local: true` включает локальные учётки — логин/пароль в
+//! `chat_users.password_hash` (PBKDF2-HMAC-SHA256), access/refresh-токены —
+//! HMAC-JWT (HS256, секрет в `auth_settings` БД). `POST /auth/login` проверяет
+//! пару и возвращает токены + cookie `aga_token`; `POST /auth/refresh`
+//! обновляет локальную пару; `GET /auth/config` отдаёт `{local_enabled,
+//! sso_enabled}` для страницы входа. Админ заводит людей (`POST /users/local`,
+//! `POST /users/:id/password`) и ботов (`POST /users`).
+//!
+//! # SSO (Keycloak, опционален)
+//!
+//! `JwtVerifier` проверяет подпись RS256 по JWKS; роли из realm-ролей Keycloak
+//! (`participant`/`admin`). Включённый SSO без `jwks_url` — ошибка запуска
+//! (`Config::sso_jwks_url`, fail-closed), а не анонимный доступ. Вход через SSO
+//! — `GET /auth/login` (редирект в Keycloak: authorization code + PKCE S256;
+//! случайный `state` и верификатор — в HttpOnly-cookie `aga_oauth` на путь
+//! колбэка, 10 мин), `/auth/callback` (нет cookie или `state` не совпал — 400,
+//! защита от login-CSRF; обмен code→token с `code_verifier`, `redirect_uri` —
+//! только из `Host`/`X-Forwarded-Proto`, допустимые адреса держит realm;
+//! веб-клиенту токены возвращаются фрагментом URL `#token=...&refresh=...`;
+//! silent-iframe режима нет; за https кукам добавляется `Secure`), молчаливое
+//! обновление токена — `/auth/refresh` (локальный refresh или обмен у
+//! Keycloak), выход — `/auth/logout` (сброс cookie `aga_token`, при заданном
+//! `end_session_url` — редирект на end-session Keycloak). Имя учётки —
+//! `preferred_username` из JWT (логин), не UUID `sub`. Текущий пользователь —
+//! `GET /users/me`. API принимает токен из `Authorization: Bearer` или cookie
+//! `aga_token` (см. `auth.rs`). Если выключены и локальный вход, и SSO —
+//! аноним-суперпользователь (только локальная разработка).
 
 use axum::{
     extract::{Query, State},

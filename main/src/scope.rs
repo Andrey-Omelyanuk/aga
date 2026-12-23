@@ -1,3 +1,9 @@
+//! # git на станции — с репозиторием любого владельца (`scope::GIT_ANY_OWNER`, `safe.directory=*`)
+//!
+//! Участники станции работают от root, ядро (Changes) — от uid 1000; без этого
+//! git отказывал бы с «dubious ownership» в чужом репозитории. Живая проверка —
+//! `station_live_changes_show_project_set_up_by_admin_agent`.
+
 use crate::chat::StationAccess;
 use crate::shell::quote as shell_quote;
 

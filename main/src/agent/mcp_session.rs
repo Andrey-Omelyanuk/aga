@@ -42,8 +42,8 @@ impl Agent {
             .chain(station_tool_specs())
             .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
             .collect();
-        // stdio-серверы агента на станциях живут на его станции (первой по
-        // номеру), как хозяйские команды; своей станции нет — запускать негде.
+        // stdio-серверы агента живут на первой по номеру станции, где у него
+        // есть доступ; такой нет — запускать негде.
         let has_stdio = self
             .role_config
             .mcp_servers

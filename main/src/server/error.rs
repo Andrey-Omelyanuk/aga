@@ -1,5 +1,15 @@
 //! Ошибка хендлеров HTTP API: код ответа или внутренний сбой, причина
 //! которого уходит в лог, а не клиенту.
+//!
+//! # Error handling в API
+//!
+//! Хендлеры возвращают `Result<_, AppError>` (`server/error.rs`) и пробрасывают
+//! ошибки через `?`. Код ответа (`StatusCode`) уходит как есть с пустым телом.
+//! Сбой хранилища или exec (`sqlx::Error`, git/Centrifugo/заголовки,
+//! `FileError::Exec`) — 500 без деталей наружу; причина и место `?`
+//! (`#[track_caller]`) пишутся в лог `tracing::error!`. Текстом ошибки отвечает
+//! только `GET /mcp-servers/:id/tools` (400/502). Ошибки прогонов агентов — ещё
+//! и в БД (trace_entries с entry_type = "error").
 
 use std::fmt::Display;
 use std::panic::Location;

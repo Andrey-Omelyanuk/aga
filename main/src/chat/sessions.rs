@@ -1,3 +1,15 @@
+//! # Сессия (Session) — чат проекта (`sessions`)
+//!
+//! Связывает корневой чат (`chat_id`, 1:1), проект (`project_id`) и владельца
+//! (`owner_id`); здесь же `result_id`, `closed_at`. Станции у сессии нет: `POST
+//! /sessions` с `project_id` (член команды проекта или суперпользователь, иначе
+//! 403) создаёт чат и ничего не занимает и не разворачивает — станцию под
+//! работу выбирает агент. Старые БД мигрируются: `sessions` пересоздаётся без
+//! `workstation_id`/`continues_session_id`, `workstations.current_session_id`
+//! удаляется (`detach_sessions_from_workstations`). Закрытие (`close_session`,
+//! только владелец или суперпользователь локального режима) закрывает чат.
+//! Проект чата — `project_id_for_chat` (корень → `sessions.project_id`).
+
 use super::*;
 
 impl ChatStore {

@@ -10,6 +10,29 @@
 //!   логируется). `publish_message` — веером в общий канал, канал чата и канал
 //!   автора: чат публикует все изменения, подписчики (веб-клиент,
 //!   агент-процесс) разбирают события сами.
+//!
+//! # Centrifugo (события чата)
+//!
+//! `CentrifugeClient` (`centrifuge.rs`) — публикация через HTTP API (`POST
+//! /api`, method `publish`) в три канала: общий (`common`, конфиг),
+//! `chat:<chat_id>` и `user:<author_id>`; connection-JWT (HS256) вебу — на
+//! `/connection-jwt/` (право на общий канал в claims); агент-рантайму ядро
+//! токен не выдаёт — доверенный процесс подписывает `subscriber_jwt` сам тем же
+//! HMAC-секретом из конфига (серверная подписка `subscriptions`). Клиент бывает
+//! `disabled()`-заглушкой (центрифуго не настроен).
+//!
+//! # События чата — каналы и подписчики
+//!
+//! Каждое сообщение публикуется веером в `common`, `chat:<chat_id>` и
+//! `user:<author_id>` (payload: `type=message`, chat_id, message_id,
+//! author_id); жизненные события (`chat_created`, `session_opened`,
+//! `session_closed`) — в `common`. Вебу `GET /connection-jwt/` подписывает
+//! connection-JWT с `sub` = `chat_users.id` (не SSO-`sub`) и правом на `common`
+//! в claims (`channels`) — отдельного channel-токена нет, гейт — сам факт
+//! входа. Публикация best-effort: сбой центрифуго не ломает отправку, только
+//! логируется. Конфиг — блок `centrifuge:` в roles.yaml (api_url, api_key,
+//! secret, channel); не задан — клиент-заглушка (`disabled()`),
+//! `/connection-jwt/` отдаёт 404, чат без автообновления.
 
 use serde_json::json;
 use thiserror::Error;
