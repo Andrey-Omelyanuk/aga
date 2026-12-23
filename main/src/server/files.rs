@@ -57,7 +57,7 @@ fn file_error(e: FileError) -> AppError {
 
 /// В файлы замороженного проекта ничего не загружается (409 с причиной).
 async fn refuse_frozen_project(state: &AppState, project_id: i64) -> Result<(), AppError> {
-    match state.trace_store.get_project(project_id).await? {
+    match state.platform.get_project(project_id).await? {
         Some(p) => super::projects::refuse_frozen(&p),
         None => Ok(()),
     }
@@ -121,7 +121,7 @@ async fn readable_area(
     match area {
         "project" => {
             state
-                .trace_store
+                .platform
                 .get_project(owner)
                 .await?
                 .ok_or(StatusCode::NOT_FOUND)?;

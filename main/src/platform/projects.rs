@@ -18,7 +18,7 @@ fn project_from_row(r: &sqlx::sqlite::SqliteRow) -> Project {
     }
 }
 
-impl TraceStore {
+impl PlatformStore {
     // === Методы для управления проектами ===
 
     /// Создать проект с именем и командой, без git-репозитория. Имя занято —

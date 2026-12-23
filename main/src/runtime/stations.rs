@@ -7,8 +7,8 @@ use serde_json::Value;
 use super::AgentRuntime;
 use crate::chat::{ChatStore, StationError, Workstation};
 use crate::cluster::Cluster;
+use crate::platform::PlatformStore;
 use crate::scope::CoreAccess;
-use crate::trace::TraceStore;
 use crate::workstation::{executor_for_workstation, BoxFuture, Placement, Stations, STATION_TOOLS};
 
 impl AgentRuntime {
@@ -20,7 +20,7 @@ impl AgentRuntime {
     ) -> RuntimeStations {
         RuntimeStations {
             chat_store: self.chat_store.clone(),
-            trace_store: self.trace_store.clone(),
+            platform: self.platform.clone(),
             cluster: self.cluster.clone(),
             core_url: self.station_core_url.clone(),
             user_id,
@@ -36,7 +36,7 @@ impl AgentRuntime {
 pub(super) struct RuntimeStations {
     chat_store: ChatStore,
     /// Проекты: их переменные и секреты — окружение станции.
-    trace_store: TraceStore,
+    platform: PlatformStore,
     cluster: Cluster,
     /// Адрес ядра, как его видят станции (`AGA_STATION_CORE_URL`): с ним
     /// команды агента получают доступ к git проектов в ядре.
@@ -216,7 +216,7 @@ impl RuntimeStations {
             return Ok((Vec::new(), String::new()));
         };
         let vars = self
-            .trace_store
+            .platform
             .project_vars_for(project, true)
             .await
             .map_err(|e| e.to_string())?;
@@ -246,7 +246,7 @@ impl RuntimeStations {
     async fn replaced_note(&self, replaced: &[(&str, i64)]) -> String {
         let mut note = String::new();
         for (var, project) in replaced {
-            let project = match self.trace_store.get_project(*project).await {
+            let project = match self.platform.get_project(*project).await {
                 Ok(Some(p)) => p.name,
                 _ => format!("#{project}"),
             };
@@ -400,7 +400,7 @@ impl RuntimeStations {
     async fn apply_var(&self, ws: &Workstation, var: &str, secret: bool) -> Result<String, String> {
         let project = self.chat_project().await?;
         let found = self
-            .trace_store
+            .platform
             .project_var_value(project, var)
             .await
             .map_err(|e| e.to_string())?;

@@ -47,7 +47,7 @@ pub fn valid_env_name(name: &str) -> bool {
         && !name.starts_with("GIT_CONFIG_")
 }
 
-impl TraceStore {
+impl PlatformStore {
     /// Задать переменную (`is_secret` false) или секрет проекта. Имя занято
     /// записью другого вида — отказ: переменная не затирает секрет и наоборот.
     pub async fn set_project_var(

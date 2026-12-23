@@ -80,7 +80,7 @@ impl From<StatusCode> for AppError {
     }
 }
 
-/// Сбой БД (TraceStore/ChatStore).
+/// Сбой БД (любое из хранилищ).
 impl From<sqlx::Error> for AppError {
     #[track_caller]
     fn from(e: sqlx::Error) -> Self {

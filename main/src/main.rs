@@ -7,10 +7,12 @@ mod chat;
 mod cluster;
 mod config;
 mod context;
+mod db;
 mod git_changes;
 mod git_host;
 mod llm;
 mod mcp;
+mod platform;
 mod project_files;
 mod runtime;
 mod scope;
@@ -139,6 +141,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     tracing::info!("Инициализация базы данных: {}", db_path);
+    let platform = platform::PlatformStore::new(&db_path).await?;
+    tracing::info!("PlatformStore ok");
     let trace_store = trace::TraceStore::new(&db_path).await?;
     tracing::info!("TraceStore ok");
 
@@ -233,6 +237,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let state = server::AppState {
         config,
+        platform,
         trace_store,
         chat_store,
         cluster,

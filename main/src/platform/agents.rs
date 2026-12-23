@@ -7,7 +7,7 @@ fn user_taken(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(db) if db.is_unique_violation())
 }
 
-impl TraceStore {
+impl PlatformStore {
     // === Агенты: привязаны к пользователю, отвечают за него ===
 
     /// Завести агента пользователю. У пользователя уже есть агент —

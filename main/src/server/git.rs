@@ -65,7 +65,7 @@ pub(super) async fn git_http(
             "нужен доступ команды агента на станции (AGA_TOKEN): он выдаётся на время команды",
         );
     };
-    let project = match state.trace_store.get_project(project_id).await {
+    let project = match state.platform.get_project(project_id).await {
         Ok(Some(p)) if p.has_git => p,
         Ok(_) => {
             return refuse(

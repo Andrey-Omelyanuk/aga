@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::projects::{log, refuse_frozen};
 use super::{can_write_project, current_user, AppError, AppState};
-use crate::trace::{EnvError, Project, ProjectAction};
+use crate::platform::{EnvError, Project, ProjectAction};
 
 #[derive(Deserialize)]
 pub struct ValueRequest {
@@ -80,7 +80,7 @@ async fn notify_admin_agents(
     what: &str,
     origin: &str,
 ) -> Notice {
-    let agents = match state.trace_store.list_admin_agents().await {
+    let agents = match state.platform.list_admin_agents().await {
         Ok(agents) if !agents.is_empty() => agents,
         Ok(_) => return Notice::NoAgent,
         Err(e) => {
@@ -93,7 +93,7 @@ async fn notify_admin_agents(
     };
     let mut notice = Notice::NoAgent;
     let project = state
-        .trace_store
+        .platform
         .get_project(project_id)
         .await
         .ok()
@@ -137,7 +137,7 @@ async fn notify_admin_agents(
 
 async fn find_project(state: &AppState, id: i64) -> Result<Project, AppError> {
     Ok(state
-        .trace_store
+        .platform
         .get_project(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?)
@@ -154,7 +154,7 @@ pub(super) async fn list_env(
     find_project(&state, project_id).await?;
     let is_admin = state.chat_store.is_super_user(user_id).await?;
     let vars = state
-        .trace_store
+        .platform
         .project_vars_for(project_id, is_admin)
         .await?;
     let mut views = Vec::with_capacity(vars.len());
@@ -215,7 +215,7 @@ pub(super) async fn env_on_stations(
 ) -> Result<Json<Vec<StationEnvView>>, AppError> {
     current_user(&state, &headers).await?;
     find_project(&state, project_id).await?;
-    let vars = state.trace_store.project_env(project_id).await?;
+    let vars = state.platform.project_env(project_id).await?;
     let mut stations: std::collections::BTreeMap<i64, Vec<crate::chat::StationVar>> =
         Default::default();
     for var in state.chat_store.stations_env().await? {
@@ -278,7 +278,7 @@ async fn change(
     actor: i64,
     origin: &str,
 ) -> Result<Notice, AppError> {
-    let store = &state.trace_store;
+    let store = &state.platform;
     let action = match value {
         Some(value) => {
             store
@@ -438,7 +438,7 @@ pub(super) async fn station_list(State(state): State<AppState>, headers: HeaderM
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
-    match state.trace_store.project_vars(project).await {
+    match state.platform.project_vars(project).await {
         Ok(vars) => text(
             StatusCode::OK,
             vars.iter()

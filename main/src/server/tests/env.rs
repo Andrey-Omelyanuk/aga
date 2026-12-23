@@ -160,7 +160,7 @@ async fn admin_sets_project_secret() {
         StatusCode::OK
     );
     assert_eq!(
-        state.trace_store.project_env(project).await.unwrap(),
+        state.platform.project_env(project).await.unwrap(),
         vec![("DB_PASSWORD".to_string(), "pa55".to_string())]
     );
     cleanup(&file).await;
@@ -181,7 +181,7 @@ async fn participant_does_not_set_project_secret_even_team_member() {
         StatusCode::CONFLICT
     );
     assert_eq!(
-        state.trace_store.project_env(project).await.unwrap(),
+        state.platform.project_env(project).await.unwrap(),
         vec![("TOKEN".to_string(), "t0ken-value".to_string())]
     );
     cleanup(&file).await;
@@ -233,8 +233,8 @@ async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
         .await
         .unwrap();
     let id = state
-        .trace_store
-        .create_agent(&crate::trace::AgentSpec {
+        .platform
+        .create_agent(&crate::platform::AgentSpec {
             user_id: uid,
             description: "админ станций".into(),
             tools: vec!["git".into()],
@@ -246,9 +246,9 @@ async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
         })
         .await
         .unwrap();
-    state.trace_store.set_agent_admin(id, true).await.unwrap();
+    state.platform.set_agent_admin(id, true).await.unwrap();
     let team = state
-        .trace_store
+        .platform
         .get_project(project)
         .await
         .unwrap()
@@ -423,7 +423,7 @@ async fn agent_of_team_member_sets_project_variable() {
     assert!(ok, "{out}");
     assert!(out.contains("API_URL=https://api"), "{out}");
     assert_eq!(
-        state.trace_store.project_env(project).await.unwrap(),
+        state.platform.project_env(project).await.unwrap(),
         vec![("API_URL".to_string(), "https://api".to_string())]
     );
     server.abort();
@@ -440,7 +440,7 @@ async fn agent_of_user_outside_project_team_does_not_set_project_variable() {
     assert!(!ok, "{out}");
     assert!(out.contains("только член его команды"), "{out}");
     assert!(state
-        .trace_store
+        .platform
         .project_env(project)
         .await
         .unwrap()
@@ -466,7 +466,7 @@ async fn agents_have_no_tool_to_set_secret() {
     let (ok, _) = on_station(&state, &core, alice_id, chat, "aga env secret TOKEN mine").await;
     assert!(!ok);
     assert_eq!(
-        state.trace_store.project_env(project).await.unwrap(),
+        state.platform.project_env(project).await.unwrap(),
         vec![("TOKEN".to_string(), "t0ken-value".to_string())]
     );
     // Задать секрет агент не может: есть только передача существующего секрета
@@ -557,7 +557,7 @@ async fn frozen_project_keeps_its_variables() {
     let (project, _) = project_with_session(&state).await;
     set_var(&state, &alice(), project, "MODE", "dev").await;
     state
-        .trace_store
+        .platform
         .set_project_frozen(project, true)
         .await
         .unwrap();
@@ -631,16 +631,12 @@ async fn author_learns_whether_admin_agent_will_react() {
     assert_eq!(notice(&state, &alice(), project).await, "sent");
     // Выключенный агент сообщение не прочтёт.
     state
-        .trace_store
+        .platform
         .set_agent_enabled(agent, false)
         .await
         .unwrap();
     assert_eq!(notice(&state, &alice(), project).await, "no_agent");
-    state
-        .trace_store
-        .set_agent_enabled(agent, true)
-        .await
-        .unwrap();
+    state.platform.set_agent_enabled(agent, true).await.unwrap();
     // Все чаты закрыты — писать некуда.
     let alice_id = user_id(&state, &alice()).await;
     state
@@ -658,8 +654,8 @@ async fn own_admin_agent_is_not_called_by_its_users_change() {
     let (project, _) = project_with_session(&state).await;
     let alice_id = user_id(&state, &alice()).await;
     let agent = state
-        .trace_store
-        .create_agent(&crate::trace::AgentSpec {
+        .platform
+        .create_agent(&crate::platform::AgentSpec {
             user_id: alice_id,
             description: "админ станций".into(),
             tools: vec![],
@@ -671,11 +667,7 @@ async fn own_admin_agent_is_not_called_by_its_users_change() {
         })
         .await
         .unwrap();
-    state
-        .trace_store
-        .set_agent_admin(agent, true)
-        .await
-        .unwrap();
+    state.platform.set_agent_admin(agent, true).await.unwrap();
     assert_eq!(notice(&state, &alice(), project).await, "no_agent");
     assert_eq!(notice(&state, &admin(), project).await, "sent");
     cleanup(&file).await;

@@ -437,7 +437,7 @@ async fn external_repo_address_with_token_is_refused_and_old_one_is_hidden() {
     // Адрес с токеном из старой БД работает, но токен никому не виден.
     let old = "https://me:tok-123@example.com/app.git";
     state
-        .trace_store
+        .platform
         .set_project_external(project, Some(old), None)
         .await
         .unwrap();
@@ -454,7 +454,7 @@ async fn external_repo_address_with_token_is_refused_and_old_one_is_hidden() {
         serde_json::json!({"url": "https://example.com/app.git"}),
     )
     .await;
-    let stored = state.trace_store.get_project(project).await.unwrap();
+    let stored = state.platform.get_project(project).await.unwrap();
     assert_eq!(stored.unwrap().external_url.as_deref(), Some(old));
     cleanup(&file).await;
 }

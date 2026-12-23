@@ -259,28 +259,28 @@ async fn ordinary_agent_asks_admin_agent_for_more_access() {
 
 #[tokio::test]
 async fn work_request_reaches_admin_agent_as_chat_message_from_non_admin() {
-    let (runtime, _alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, _alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
     let bob = user_id(&chat, "bob").await;
     let ops = chat
         .insert_user("ops", "bot", false, None, None)
         .await
         .unwrap();
-    let agent = trace
+    let agent = platform
         .create_agent(&AgentSpec {
             user_id: ops,
             ..spec(ops)
         })
         .await
         .unwrap();
-    trace.set_agent_admin(agent, true).await.unwrap();
-    let team = trace
+    platform.set_agent_admin(agent, true).await.unwrap();
+    let team = platform
         .get_project(project_of(&chat, chat_id).await)
         .await
         .unwrap()
         .unwrap()
         .team_id
         .unwrap();
-    trace
+    platform
         .add_team_member(team, ops, "member", by(1))
         .await
         .unwrap();
@@ -295,9 +295,9 @@ async fn work_request_reaches_admin_agent_as_chat_message_from_non_admin() {
 
 #[tokio::test]
 async fn admin_agent_applies_project_variable_to_station_on_request() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
     let project = project_of(&chat, chat_id).await;
-    trace
+    platform
         .set_project_var(project, "MODE", "dev-mode", false, alice)
         .await
         .unwrap();
@@ -323,9 +323,9 @@ async fn admin_agent_applies_project_variable_to_station_on_request() {
 
 #[tokio::test]
 async fn admin_agent_applies_project_secret_to_station_by_name() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
     let project = project_of(&chat, chat_id).await;
-    trace
+    platform
         .set_project_var(project, "TOKEN", "s3cr3t-value-99", true, 1)
         .await
         .unwrap();
@@ -355,9 +355,9 @@ async fn admin_agent_applies_project_secret_to_station_by_name() {
 
 #[tokio::test]
 async fn secret_value_is_not_returned_to_model_as_tool_result() {
-    let (runtime, alice, chat_id, trace, chat, _file, _llm) = fixture("Готово").await;
+    let (runtime, alice, chat_id, platform, chat, _file, _llm) = fixture("Готово").await;
     let project = project_of(&chat, chat_id).await;
-    trace
+    platform
         .set_project_var(project, "TOKEN", "s3cr3t-value-99", true, 1)
         .await
         .unwrap();
@@ -399,22 +399,22 @@ async fn admin_agent_restarts_station_on_request() {
 
 #[tokio::test]
 async fn restart_with_new_project_variables_and_secrets_shows_new_values() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
     let project = project_of(&chat, chat_id).await;
-    trace
+    platform
         .set_project_var(project, "MODE", "old-mode", false, alice)
         .await
         .unwrap();
-    trace
+    platform
         .set_project_var(project, "TOKEN", "old-token", true, 1)
         .await
         .unwrap();
     let ws = ready_station(&chat, "build").await;
-    trace
+    platform
         .set_project_var(project, "MODE", "new-mode", false, alice)
         .await
         .unwrap();
-    trace
+    platform
         .set_project_var(project, "TOKEN", "new-token", true, 1)
         .await
         .unwrap();
@@ -440,7 +440,7 @@ async fn restart_with_new_project_variables_and_secrets_shows_new_values() {
 
 #[tokio::test]
 async fn restart_removes_variables_deleted_from_project_and_warns_about_foreign() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
     let project = project_of(&chat, chat_id).await;
     let ws = ready_station(&chat, "build").await;
     for (from, name, value) in [
@@ -452,7 +452,7 @@ async fn restart_removes_variables_deleted_from_project_and_warns_about_foreign(
             .await
             .unwrap();
     }
-    trace
+    platform
         .set_project_var(project, "SHARED", "our-shared", false, alice)
         .await
         .unwrap();
@@ -526,14 +526,14 @@ async fn station_cannot_be_released_or_handed_over() {
 
 #[tokio::test]
 async fn model_of_admin_agent_does_not_see_project_secret_values() {
-    let (trace, chat, file) = temp_stores().await;
+    let (platform, chat, file) = temp_stores().await;
     let (api_url, llm, bodies) = recording_llm_seq(vec![
             r#"{"role":"assistant","content":null,"tool_calls":[{"id":"s1","type":"function","function":{"name":"apply_station_secret","arguments":"{\"station\":\"ws-1\",\"secret\":\"TOKEN\"}"}}]}"#,
             r#"{"role":"assistant","content":"Готово"}"#,
         ])
         .await;
-    let conn = trace
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+    let conn = platform
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "mock".into(),
             api_url,
             api_key: None,
@@ -544,7 +544,7 @@ async fn model_of_admin_agent_does_not_see_project_secret_values() {
         })
         .await
         .unwrap();
-    trace.set_default_llm(conn).await.unwrap();
+    platform.set_default_llm(conn).await.unwrap();
     let alice = chat
         .insert_user("alice", "human", false, None, None)
         .await
@@ -553,15 +553,15 @@ async fn model_of_admin_agent_does_not_see_project_secret_values() {
         .insert_user("bob", "human", false, None, None)
         .await
         .unwrap();
-    let agent = trace.create_agent(&spec(alice)).await.unwrap();
-    trace.set_agent_admin(agent, true).await.unwrap();
-    let team = trace.create_team("rt", by(alice)).await.unwrap();
-    trace
+    let agent = platform.create_agent(&spec(alice)).await.unwrap();
+    platform.set_agent_admin(agent, true).await.unwrap();
+    let team = platform.create_team("rt", by(alice)).await.unwrap();
+    platform
         .add_team_member(team, bob, "member", by(1))
         .await
         .unwrap();
-    let project = trace.create_project("rt", team).await.unwrap();
-    trace
+    let project = platform.create_project("rt", team).await.unwrap();
+    platform
         .set_project_var(project, "TOKEN", "s3cr3t-value-99", true, 1)
         .await
         .unwrap();
@@ -573,7 +573,8 @@ async fn model_of_admin_agent_does_not_see_project_secret_values() {
     assert_eq!(ws, 1);
     let runtime = AgentRuntime::new(
         LlmClient::new(),
-        trace.clone(),
+        platform.clone(),
+        trace_on(&file).await,
         chat.clone(),
         cluster(),
         CentrifugeClient::disabled(),

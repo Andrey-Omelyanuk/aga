@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{current_user, merge_secret, require_active, require_admin, AppError, AppState};
 use crate::git_host::{key_target, public_url, Branch, External, GitError, GitHost};
-use crate::trace::{Actor, ProjectAction, ProjectHistoryEntry};
+use crate::platform::{Actor, ProjectAction, ProjectHistoryEntry};
 
 #[derive(Serialize)]
 pub struct ProjectInfo {
@@ -38,8 +38,8 @@ pub struct ProjectInfo {
     pub frozen: bool,
 }
 
-impl From<crate::trace::Project> for ProjectInfo {
-    fn from(p: crate::trace::Project) -> Self {
+impl From<crate::platform::Project> for ProjectInfo {
+    fn from(p: crate::platform::Project) -> Self {
         Self {
             id: p.id,
             git_path: p
@@ -91,7 +91,7 @@ pub(super) async fn list_projects(
 ) -> Result<Json<Vec<ProjectInfo>>, AppError> {
     // Любой вошедший участник видит все проекты.
     current_user(&state, &headers).await?;
-    let projects = state.trace_store.get_all_projects().await?;
+    let projects = state.platform.get_all_projects().await?;
     Ok(Json(projects.into_iter().map(ProjectInfo::from).collect()))
 }
 
@@ -108,15 +108,15 @@ pub(super) async fn create_project(
     require_active(&state, user_id).await?;
     let name = project_name(&payload.name)?;
     let team_id = payload.team_id.ok_or(StatusCode::BAD_REQUEST)?;
-    if state.trace_store.get_team(team_id).await?.is_none() {
+    if state.platform.get_team(team_id).await?.is_none() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
     let is_super = state.chat_store.is_super_user(user_id).await?;
-    if !is_super && !state.trace_store.is_team_member(team_id, user_id).await? {
+    if !is_super && !state.platform.is_team_member(team_id, user_id).await? {
         return Err(StatusCode::FORBIDDEN.into());
     }
     refuse_taken_name(&state, &name).await?;
-    let project_id = state.trace_store.create_project(&name, team_id).await?;
+    let project_id = state.platform.create_project(&name, team_id).await?;
     log(&state, project_id, user_id, ProjectAction::Created, &name).await?;
     Ok(Json(project(&state, project_id).await?.into()))
 }
@@ -134,7 +134,7 @@ fn project_name(name: &str) -> Result<String, AppError> {
 }
 
 async fn refuse_taken_name(state: &AppState, name: &str) -> Result<(), AppError> {
-    if state.trace_store.project_name_taken(name).await? {
+    if state.platform.project_name_taken(name).await? {
         return Err(AppError::Text(
             StatusCode::CONFLICT,
             format!("имя «{name}» уже занято"),
@@ -162,7 +162,7 @@ pub(super) async fn log(
         name: &name,
     };
     state
-        .trace_store
+        .platform
         .log_project(project_id, action, detail, actor)
         .await?;
     Ok(())
@@ -187,7 +187,7 @@ pub(super) async fn rename_project(
     let name = project_name(&payload.name)?;
     if name != current.name {
         refuse_taken_name(&state, &name).await?;
-        state.trace_store.rename_project(id, &name).await?;
+        state.platform.rename_project(id, &name).await?;
         let detail = format!("{} → {name}", current.name);
         log(&state, id, admin, ProjectAction::Renamed, &detail).await?;
     }
@@ -202,12 +202,12 @@ pub(super) async fn project_history(
 ) -> Result<Json<Vec<ProjectHistoryEntry>>, AppError> {
     current_user(&state, &headers).await?;
     project(&state, id).await?;
-    Ok(Json(state.trace_store.project_history(id).await?))
+    Ok(Json(state.platform.project_history(id).await?))
 }
 
-async fn project(state: &AppState, id: i64) -> Result<crate::trace::Project, AppError> {
+async fn project(state: &AppState, id: i64) -> Result<crate::platform::Project, AppError> {
     Ok(state
-        .trace_store
+        .platform
         .get_project(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?)
@@ -228,7 +228,7 @@ pub struct FrozenRequest {
 }
 
 /// Отказ правки замороженного проекта: его можно только читать.
-pub(super) fn refuse_frozen(project: &crate::trace::Project) -> Result<(), AppError> {
+pub(super) fn refuse_frozen(project: &crate::platform::Project) -> Result<(), AppError> {
     if project.frozen {
         return Err(AppError::Text(
             StatusCode::CONFLICT,
@@ -252,7 +252,7 @@ pub(super) async fn set_project_frozen(
     let admin = require_admin(&state, &headers).await?;
     if project(&state, id).await?.frozen != payload.frozen {
         state
-            .trace_store
+            .platform
             .set_project_frozen(id, payload.frozen)
             .await?;
         let action = if payload.frozen {
@@ -278,11 +278,11 @@ pub(super) async fn set_project_team(
     let admin = require_admin(&state, &headers).await?;
     let current = project(&state, id).await?;
     refuse_frozen(&current)?;
-    let Some(team) = state.trace_store.get_team(payload.team_id).await? else {
+    let Some(team) = state.platform.get_team(payload.team_id).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
     };
     if current.team_id != Some(team.id) {
-        state.trace_store.set_project_team(id, team.id).await?;
+        state.platform.set_project_team(id, team.id).await?;
         log(&state, id, admin, ProjectAction::Team, &team.name).await?;
     }
     Ok(Json(project(&state, id).await?.into()))
@@ -308,7 +308,7 @@ pub(super) async fn create_project_git(
         .create(id)
         .await
         .map_err(|e| AppError::internal(format!("git-репозиторий проекта {id}: {e}")))?;
-    state.trace_store.set_project_git(id).await?;
+    state.platform.set_project_git(id).await?;
     log(&state, id, admin, ProjectAction::GitCreated, "").await?;
     Ok(Json(project(&state, id).await?.into()))
 }
@@ -385,7 +385,7 @@ pub(super) async fn set_project_external(
         return Ok(Json(current.into()));
     }
     state
-        .trace_store
+        .platform
         .set_project_external(id, url.as_deref(), key.as_deref())
         .await?;
     let detail = url.as_deref().map(public_url).unwrap_or_default();
@@ -400,7 +400,7 @@ async fn external_ready(
     headers: &HeaderMap,
     id: i64,
     branch: &str,
-) -> Result<(i64, crate::trace::Project), AppError> {
+) -> Result<(i64, crate::platform::Project), AppError> {
     let admin = require_admin(state, headers).await?;
     let p = project(state, id).await?;
     if !crate::git_host::valid_branch(branch) {
@@ -424,7 +424,7 @@ async fn external_ready(
     Ok((admin, p))
 }
 
-fn external(p: &crate::trace::Project) -> External<'_> {
+fn external(p: &crate::platform::Project) -> External<'_> {
     External {
         url: p.external_url.as_deref().unwrap_or_default(),
         key: p.external_key.as_deref(),

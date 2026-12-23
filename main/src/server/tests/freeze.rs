@@ -112,7 +112,7 @@ async fn participant_does_not_freeze_project() {
     let (project, _) = project_with_session(&state).await;
     let (status, _) = freeze(&state, &alice(), project, true).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!state.trace_store.project_frozen(project).await.unwrap());
+    assert!(!state.platform.project_frozen(project).await.unwrap());
     cleanup(&file).await;
 }
 
@@ -147,12 +147,7 @@ async fn project_is_deleted_by_neither_admin_nor_participant() {
             delete_json(&format!("/projects/{project}"), &headers, state.clone()).await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     }
-    assert!(state
-        .trace_store
-        .get_project(project)
-        .await
-        .unwrap()
-        .is_some());
+    assert!(state.platform.get_project(project).await.unwrap().is_some());
     cleanup(&file).await;
 }
 
@@ -438,12 +433,7 @@ async fn frozen_project_gets_no_git_and_its_external_repo_does_not_change() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let p = state
-        .trace_store
-        .get_project(project)
-        .await
-        .unwrap()
-        .unwrap();
+    let p = state.platform.get_project(project).await.unwrap().unwrap();
     assert!(!p.has_git && p.external_url.is_none());
     cleanup(&file).await;
 }
@@ -535,7 +525,7 @@ async fn variables_of_frozen_project_do_not_change() {
     assert!(!ok, "{out}");
     assert!(out.contains("заморожен"), "{out}");
     assert!(state
-        .trace_store
+        .platform
         .project_env(project)
         .await
         .unwrap()
@@ -559,7 +549,7 @@ async fn secrets_of_frozen_project_do_not_change() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(state
-        .trace_store
+        .platform
         .project_env(project)
         .await
         .unwrap()
@@ -572,7 +562,7 @@ async fn team_of_frozen_project_cannot_be_changed() {
     let (state, file) = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     let before = state
-        .trace_store
+        .platform
         .get_project(project)
         .await
         .unwrap()
@@ -590,7 +580,7 @@ async fn team_of_frozen_project_cannot_be_changed() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         state
-            .trace_store
+            .platform
             .get_project(project)
             .await
             .unwrap()

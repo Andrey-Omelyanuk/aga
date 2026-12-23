@@ -64,10 +64,7 @@ impl Clone for ChatStore {
 
 impl ChatStore {
     pub async fn new(db_path: &str) -> Result<Self, sqlx::Error> {
-        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-        use std::str::FromStr;
-        let options = SqliteConnectOptions::from_str(db_path)?.create_if_missing(true);
-        let pool = SqlitePoolOptions::new().connect_with(options).await?;
+        let pool = crate::db::open(db_path).await?;
 
         sqlx::query(
             r#"

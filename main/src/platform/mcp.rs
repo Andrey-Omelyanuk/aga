@@ -1,7 +1,7 @@
 use super::*;
 use sqlx::Row;
 
-impl TraceStore {
+impl PlatformStore {
     // === Каталог MCP-серверов ===
 
     fn mcp_row(r: &sqlx::sqlite::SqliteRow) -> McpServer {

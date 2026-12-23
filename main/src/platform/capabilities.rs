@@ -1,7 +1,7 @@
 use super::*;
 use sqlx::Row;
 
-impl TraceStore {
+impl PlatformStore {
     // === Каталог способностей (скиллы и сокращения) ===
 
     /// Список записей каталога одного вида: активные и (если `include_deleted`)

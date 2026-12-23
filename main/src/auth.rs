@@ -441,7 +441,7 @@ mod tests {
 
     async fn chat_store() -> (crate::chat::ChatStore, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!("aga_auth_test_{}.db", uuid::Uuid::new_v4()));
-        let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+        let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
             .await
             .unwrap();
         let store = crate::chat::ChatStore::new(path.to_str().unwrap())

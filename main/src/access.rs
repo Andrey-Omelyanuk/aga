@@ -6,7 +6,7 @@
 //! ограничивают только запись и правку.
 
 use crate::chat::ChatStore;
-use crate::trace::TraceStore;
+use crate::platform::PlatformStore;
 
 /// Может ли пользователь писать в чат.
 /// - Деактивированный — никуда (и его агент молчит: наследует права).
@@ -17,13 +17,18 @@ use crate::trace::TraceStore;
 ///   участники чата здесь не важны: команда решает, кто в проекте работает.
 ///   Проект без команды (старая БД) — только суперпользователь.
 /// - Общий чат без проекта — участник чата.
-pub async fn can_write(chat: &ChatStore, trace: &TraceStore, chat_id: i64, user_id: i64) -> bool {
+pub async fn can_write(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    chat_id: i64,
+    user_id: i64,
+) -> bool {
     if !chat.is_active(user_id).await.unwrap_or(false) {
         return false;
     }
     // Чаты замороженного проекта только читают — даже глобальный админ.
     if let Ok(Some(project_id)) = chat.project_id_for_chat(chat_id).await {
-        if trace.project_frozen(project_id).await.unwrap_or(false) {
+        if platform.project_frozen(project_id).await.unwrap_or(false) {
             return false;
         }
     }
@@ -41,7 +46,7 @@ pub async fn can_write(chat: &ChatStore, trace: &TraceStore, chat_id: i64, user_
         return false;
     }
     match chat.project_id_for_chat(chat_id).await {
-        Ok(Some(project_id)) => in_project_team(trace, project_id, user_id).await,
+        Ok(Some(project_id)) => in_project_team(platform, project_id, user_id).await,
         Ok(None) => chat.is_participant(chat_id, user_id).await.unwrap_or(false),
         Err(_) => false,
     }
@@ -52,7 +57,7 @@ pub async fn can_write(chat: &ChatStore, trace: &TraceStore, chat_id: i64, user_
 /// хендлеры отвечают на неё отдельно, с причиной.
 pub async fn can_write_project(
     chat: &ChatStore,
-    trace: &TraceStore,
+    platform: &PlatformStore,
     project_id: i64,
     user_id: i64,
 ) -> bool {
@@ -60,18 +65,18 @@ pub async fn can_write_project(
         return false;
     }
     chat.is_super_user(user_id).await.unwrap_or(false)
-        || in_project_team(trace, project_id, user_id).await
+        || in_project_team(platform, project_id, user_id).await
 }
 
 /// Член ли пользователь команды проекта.
-pub async fn in_project_team(trace: &TraceStore, project_id: i64, user_id: i64) -> bool {
-    let Ok(Some(project)) = trace.get_project(project_id).await else {
+pub async fn in_project_team(platform: &PlatformStore, project_id: i64, user_id: i64) -> bool {
+    let Ok(Some(project)) = platform.get_project(project_id).await else {
         return false;
     };
     let Some(team_id) = project.team_id else {
         return false;
     };
-    trace
+    platform
         .is_team_member(team_id, user_id)
         .await
         .unwrap_or(false)

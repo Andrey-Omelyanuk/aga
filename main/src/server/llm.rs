@@ -24,8 +24,8 @@ pub struct LlmConnectionView {
     pub temperature: Option<f64>,
 }
 
-impl From<crate::trace::LlmConnection> for LlmConnectionView {
-    fn from(c: crate::trace::LlmConnection) -> Self {
+impl From<crate::platform::LlmConnection> for LlmConnectionView {
+    fn from(c: crate::platform::LlmConnection) -> Self {
         Self {
             id: c.id,
             name: c.name,
@@ -47,7 +47,7 @@ pub struct LlmConnectionRequest {
     pub api_key: Option<String>,
     pub model_name: String,
     /// Нативный function calling; не задан — true (текстовый режим — запасной).
-    #[serde(default = "crate::trace::default_native_tools")]
+    #[serde(default = "crate::platform::default_native_tools")]
     pub native_tools: bool,
     /// Предел токенов ответа (1..=1 000 000); не задан — дефолт клиента.
     #[serde(default)]
@@ -85,7 +85,7 @@ pub(super) async fn list_llm_connections(
     headers: HeaderMap,
 ) -> Result<Json<Vec<LlmConnectionView>>, AppError> {
     current_user(&state, &headers).await?;
-    let list = state.trace_store.list_llm_connections().await?;
+    let list = state.platform.list_llm_connections().await?;
     Ok(Json(
         list.into_iter().map(LlmConnectionView::from).collect(),
     ))
@@ -98,7 +98,7 @@ pub(super) async fn create_llm_connection(
 ) -> Result<Json<LlmConnectionView>, AppError> {
     require_admin(&state, &headers).await?;
     payload.check()?;
-    let spec = crate::trace::LlmConnectionSpec {
+    let spec = crate::platform::LlmConnectionSpec {
         name: payload.name,
         api_url: payload.api_url,
         api_key: new_secret(payload.api_key),
@@ -107,9 +107,9 @@ pub(super) async fn create_llm_connection(
         max_tokens: payload.max_tokens,
         temperature: payload.temperature,
     };
-    let id = state.trace_store.create_llm_connection(&spec).await?;
+    let id = state.platform.create_llm_connection(&spec).await?;
     let connection = state
-        .trace_store
+        .platform
         .get_llm_connection(id)
         .await?
         .ok_or_else(|| AppError::internal(format!("created llm connection {id} not found")))?;
@@ -123,7 +123,7 @@ pub(super) async fn get_llm_connection(
 ) -> Result<Json<LlmConnectionView>, AppError> {
     current_user(&state, &headers).await?;
     let connection = state
-        .trace_store
+        .platform
         .get_llm_connection(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -136,7 +136,7 @@ pub(super) async fn delete_llm_connection(
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
     require_admin(&state, &headers).await?;
-    if state.trace_store.delete_llm_connection(id).await? {
+    if state.platform.delete_llm_connection(id).await? {
         Ok(StatusCode::OK)
     } else {
         Err(StatusCode::NOT_FOUND.into())
@@ -154,11 +154,11 @@ pub(super) async fn update_llm_connection(
     require_admin(&state, &headers).await?;
     payload.check()?;
     let old = state
-        .trace_store
+        .platform
         .get_llm_connection(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let spec = crate::trace::LlmConnectionSpec {
+    let spec = crate::platform::LlmConnectionSpec {
         name: payload.name,
         api_url: payload.api_url,
         api_key: merge_secret(payload.api_key, old.api_key),
@@ -167,11 +167,11 @@ pub(super) async fn update_llm_connection(
         max_tokens: payload.max_tokens,
         temperature: payload.temperature,
     };
-    if !state.trace_store.update_llm_connection(id, &spec).await? {
+    if !state.platform.update_llm_connection(id, &spec).await? {
         return Err(StatusCode::NOT_FOUND.into());
     }
     let connection = state
-        .trace_store
+        .platform
         .get_llm_connection(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -189,18 +189,18 @@ pub(super) async fn set_llm_default(
     require_admin(&state, &headers).await?;
     match payload.llm_id {
         Some(id) => {
-            if !state.trace_store.set_default_llm(id).await? {
+            if !state.platform.set_default_llm(id).await? {
                 return Err(StatusCode::NOT_FOUND.into());
             }
             let connection = state
-                .trace_store
+                .platform
                 .get_llm_connection(id)
                 .await?
                 .ok_or(StatusCode::NOT_FOUND)?;
             Ok(Json(Some(connection.into())))
         }
         None => {
-            state.trace_store.clear_default_llm().await?;
+            state.platform.clear_default_llm().await?;
             Ok(Json(None))
         }
     }

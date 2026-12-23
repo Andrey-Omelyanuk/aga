@@ -16,7 +16,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{current_user, require_active, AppError, AppState};
-use crate::trace::{AgentDef, AgentError, AgentSpec};
+use crate::platform::{AgentDef, AgentError, AgentSpec};
 
 /// Агент в API: настройки плюс имя пользователя, за которого он отвечает.
 #[derive(Serialize)]
@@ -63,7 +63,7 @@ pub(super) async fn list_agents(
 ) -> Result<Json<Vec<AgentView>>, AppError> {
     current_user(&state, &headers).await?;
     let mut result = Vec::new();
-    for agent in state.trace_store.list_agents().await? {
+    for agent in state.platform.list_agents().await? {
         result.push(view(&state, agent).await);
     }
     Ok(Json(result))
@@ -76,7 +76,7 @@ pub(super) async fn get_agent(
 ) -> Result<Json<AgentView>, AppError> {
     current_user(&state, &headers).await?;
     let agent = state
-        .trace_store
+        .platform
         .get_agent(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -96,12 +96,12 @@ pub(super) async fn create_agent(
         return Err(StatusCode::FORBIDDEN.into());
     }
     let id = state
-        .trace_store
+        .platform
         .create_agent(&spec)
         .await
         .map_err(agent_error)?;
     let agent = state
-        .trace_store
+        .platform
         .get_agent(id)
         .await?
         .ok_or_else(|| AppError::internal(format!("created agent {id} not found")))?;
@@ -120,7 +120,7 @@ pub(super) async fn update_agent(
     let me = current_user(&state, &headers).await?;
     require_active(&state, me).await?;
     let agent = state
-        .trace_store
+        .platform
         .get_agent(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -131,7 +131,7 @@ pub(super) async fn update_agent(
         return Err(StatusCode::BAD_REQUEST.into());
     }
     if !state
-        .trace_store
+        .platform
         .update_agent(id, &spec)
         .await
         .map_err(agent_error)?
@@ -139,7 +139,7 @@ pub(super) async fn update_agent(
         return Err(StatusCode::NOT_FOUND.into());
     }
     let agent = state
-        .trace_store
+        .platform
         .get_agent(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -163,7 +163,7 @@ pub(super) async fn set_agent_enabled(
     let me = current_user(&state, &headers).await?;
     require_active(&state, me).await?;
     let agent = state
-        .trace_store
+        .platform
         .get_agent(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -174,11 +174,11 @@ pub(super) async fn set_agent_enabled(
         return Err(StatusCode::FORBIDDEN.into());
     }
     state
-        .trace_store
+        .platform
         .set_agent_enabled(id, payload.enabled)
         .await?;
     let agent = state
-        .trace_store
+        .platform
         .get_agent(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -199,11 +199,11 @@ pub(super) async fn set_agent_admin(
     Json(payload): Json<SetAgentAdminRequest>,
 ) -> Result<Json<AgentView>, AppError> {
     super::require_admin(&state, &headers).await?;
-    if !state.trace_store.set_agent_admin(id, payload.admin).await? {
+    if !state.platform.set_agent_admin(id, payload.admin).await? {
         return Err(StatusCode::NOT_FOUND.into());
     }
     let agent = state
-        .trace_store
+        .platform
         .get_agent(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;

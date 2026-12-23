@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
-use crate::trace::McpServer;
+use crate::platform::McpServer;
 
 /// Версия протокола, которую предлагает клиент (сервер может ответить своей).
 pub const PROTOCOL_VERSION: &str = "2025-06-18";

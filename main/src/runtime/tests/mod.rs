@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::job::truncate_output;
 use super::*;
-use crate::trace::{Actor, AgentSpec, CapabilityKind};
+use crate::platform::{Actor, AgentSpec, CapabilityKind};
 
 mod stations;
 
@@ -11,12 +11,17 @@ fn by(id: i64) -> Actor<'static> {
     Actor { id, name: "test" }
 }
 
-async fn temp_stores() -> (TraceStore, ChatStore, std::path::PathBuf) {
+async fn temp_stores() -> (PlatformStore, ChatStore, std::path::PathBuf) {
     let file = std::env::temp_dir().join(format!("aga_runtime_test_{}.db", uuid::Uuid::new_v4()));
     let path = file.to_string_lossy().into_owned();
-    let trace = TraceStore::new(&path).await.unwrap();
+    let platform = PlatformStore::new(&path).await.unwrap();
     let chat = ChatStore::new(&path).await.unwrap();
-    (trace, chat, file)
+    (platform, chat, file)
+}
+
+/// Трассировка той же БД (своя у каждого рантайма, как в `agent_main`).
+async fn trace_on(file: &std::path::Path) -> TraceStore {
+    TraceStore::new(&file.to_string_lossy()).await.unwrap()
 }
 
 async fn cleanup(file: &std::path::PathBuf) {
@@ -104,7 +109,7 @@ async fn fixture(
     AgentRuntime,
     i64,
     i64,
-    TraceStore,
+    PlatformStore,
     ChatStore,
     std::path::PathBuf,
     tokio::task::JoinHandle<()>,
@@ -119,15 +124,15 @@ async fn fixture_seq(
     AgentRuntime,
     i64,
     i64,
-    TraceStore,
+    PlatformStore,
     ChatStore,
     std::path::PathBuf,
     tokio::task::JoinHandle<()>,
 ) {
-    let (trace, chat, file) = temp_stores().await;
+    let (platform, chat, file) = temp_stores().await;
     let (api_url, llm_server) = mock_llm_seq(answers).await;
-    let conn = trace
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+    let conn = platform
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "mock".into(),
             api_url,
             api_key: None,
@@ -138,7 +143,7 @@ async fn fixture_seq(
         })
         .await
         .unwrap();
-    trace.set_default_llm(conn).await.unwrap();
+    platform.set_default_llm(conn).await.unwrap();
     let listener_user = chat
         .insert_user("alice", "human", false, None, None)
         .await
@@ -147,20 +152,21 @@ async fn fixture_seq(
         .insert_user("bob", "human", false, None, None)
         .await
         .unwrap();
-    trace.create_agent(&spec(listener_user)).await.unwrap();
-    let team = trace.create_team("rt", by(listener_user)).await.unwrap();
-    trace
+    platform.create_agent(&spec(listener_user)).await.unwrap();
+    let team = platform.create_team("rt", by(listener_user)).await.unwrap();
+    platform
         .add_team_member(team, other, "member", by(1))
         .await
         .unwrap();
-    let project = trace.create_project("rt", team).await.unwrap();
+    let project = platform.create_project("rt", team).await.unwrap();
     let session = chat
         .open_session(project, Some("сессия"), listener_user)
         .await
         .unwrap();
     let runtime = AgentRuntime::new(
         LlmClient::new(),
-        trace.clone(),
+        platform.clone(),
+        trace_on(&file).await,
         chat.clone(),
         cluster(),
         CentrifugeClient::disabled(),
@@ -169,7 +175,7 @@ async fn fixture_seq(
         runtime,
         listener_user,
         session.id,
-        trace,
+        platform,
         chat,
         file,
         llm_server,
@@ -190,7 +196,7 @@ async fn say(chat: &ChatStore, chat_id: i64, author: i64, body: &str) -> crate::
 
 #[tokio::test]
 async fn mention_of_bound_user_triggers_agent_answering_as_that_user() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, alice, chat_id, _platform, chat, file, llm) = fixture("Готово").await;
     let bob = user_id(&chat, "bob").await;
     let msg = chat
         .send_message(chat_id, bob, "@alice что за проект?", "", None, None)
@@ -208,7 +214,6 @@ async fn mention_of_bound_user_triggers_agent_answering_as_that_user() {
     // К ответу приложен артефакт, трасса задачи — в общей БД ядра.
     let artifacts = chat.list_artifacts(reply.id).await.unwrap();
     assert_eq!(artifacts.len(), 1);
-    let _ = trace;
     llm.abort();
     cleanup(&file).await;
 }
@@ -271,7 +276,7 @@ async fn mention_of_unknown_or_unserved_user_does_not_trigger() {
 
 #[tokio::test]
 async fn ask_human_posts_question_text_to_chat_and_waits() {
-    let (runtime, _alice, chat_id, trace, chat, file, llm) = fixture_seq(vec![ASK_PORT]).await;
+    let (runtime, _alice, chat_id, _platform, chat, file, llm) = fixture_seq(vec![ASK_PORT]).await;
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice подними API").await;
     assert!(runtime.handle_message(msg.id).await);
@@ -282,30 +287,42 @@ async fn ask_human_posts_question_text_to_chat_and_waits() {
     assert_eq!(q.origin, "agent");
     assert!(!q.body.contains("Request ID"));
     // Запрос привязан к сообщению вопроса; задача ждёт ответа, а не «running».
-    let req = trace
+    let req = runtime
+        .trace_store
         .pending_for_question_message(q.id)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(req.agent_name, "alice");
     assert_eq!(req.chat_id, chat_id);
-    let t = trace.get_trace(&req.task_id).await.unwrap().unwrap();
+    let t = runtime
+        .trace_store
+        .get_trace(&req.task_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(t.status, "waiting_human");
     // Прогон закончился — агент больше не «работает».
-    assert!(trace.active_agent_runs().await.unwrap().is_empty());
+    assert!(runtime
+        .trace_store
+        .active_agent_runs()
+        .await
+        .unwrap()
+        .is_empty());
     llm.abort();
     cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn answer_to_question_resumes_agent_from_any_participant() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) =
+    let (runtime, alice, chat_id, _platform, chat, file, llm) =
         fixture_seq(vec![ASK_PORT, "Порт 8080"]).await;
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice подними API").await;
     assert!(runtime.handle_message(msg.id).await);
     let q = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
-    let req = trace
+    let req = runtime
+        .trace_store
         .pending_for_question_message(q.id)
         .await
         .unwrap()
@@ -322,12 +339,18 @@ async fn answer_to_question_resumes_agent_from_any_participant() {
         .unwrap();
     assert!(runtime.handle_message(answer.id).await);
     // Вопрос закрыт, ответ сохранён.
-    assert!(trace
+    assert!(runtime
+        .trace_store
         .pending_for_question_message(q.id)
         .await
         .unwrap()
         .is_none());
-    let t = trace.get_trace(&req.task_id).await.unwrap().unwrap();
+    let t = runtime
+        .trace_store
+        .get_trace(&req.task_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(t.status, "answered");
     // Продолжение: финальный ответ агента — от имени связанного пользователя.
     let messages = chat.list_messages(chat_id).await.unwrap();
@@ -341,7 +364,8 @@ async fn answer_to_question_resumes_agent_from_any_participant() {
 
 #[tokio::test]
 async fn thread_started_from_question_is_not_an_answer() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture_seq(vec![ASK_PORT_SHORT]).await;
+    let (runtime, alice, chat_id, _platform, chat, file, llm) =
+        fixture_seq(vec![ASK_PORT_SHORT]).await;
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice задача").await;
     let _ = alice;
@@ -366,7 +390,8 @@ async fn thread_started_from_question_is_not_an_answer() {
         .unwrap()
         .unwrap();
     assert!(!runtime.handle_message(first.id).await);
-    assert!(trace
+    assert!(runtime
+        .trace_store
         .pending_for_question_message(q.id)
         .await
         .unwrap()
@@ -387,7 +412,7 @@ fn long_command_output_is_truncated_short_is_kept() {
 
 #[tokio::test]
 async fn listen_channels_cover_each_bound_user_once() {
-    let (trace, chat, file) = temp_stores().await;
+    let (platform, chat, file) = temp_stores().await;
     let u1 = chat
         .insert_user("a", "human", false, None, None)
         .await
@@ -396,8 +421,8 @@ async fn listen_channels_cover_each_bound_user_once() {
         .insert_user("b", "human", false, None, None)
         .await
         .unwrap();
-    trace.create_agent(&spec(u1)).await.unwrap();
-    trace
+    platform.create_agent(&spec(u1)).await.unwrap();
+    platform
         .create_agent(&AgentSpec {
             enabled: false, // выключенный тоже держит подписку
             ..spec(u2)
@@ -406,7 +431,8 @@ async fn listen_channels_cover_each_bound_user_once() {
         .unwrap();
     let runtime = AgentRuntime::new(
         LlmClient::new(),
-        trace,
+        platform,
+        trace_on(&file).await,
         chat,
         cluster(),
         CentrifugeClient::disabled(),
@@ -420,10 +446,11 @@ async fn listen_channels_cover_each_bound_user_once() {
 
 #[tokio::test]
 async fn without_served_users_there_is_nothing_to_listen() {
-    let (trace, chat, file) = temp_stores().await;
+    let (platform, chat, file) = temp_stores().await;
     let runtime = AgentRuntime::new(
         LlmClient::new(),
-        trace,
+        platform,
+        trace_on(&file).await,
         chat,
         cluster(),
         CentrifugeClient::disabled(),
@@ -576,7 +603,7 @@ fn sse_frames_split_on_blank_lines() {
 async fn bound_agent_resolves_own_rules_and_llm() {
     let (store, _chat, file) = temp_stores().await;
     let conn_a = store
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "conn-a".into(),
             api_url: "http://a/v1".into(),
             api_key: Some("key-a".into()),
@@ -588,7 +615,7 @@ async fn bound_agent_resolves_own_rules_and_llm() {
         .await
         .unwrap();
     let conn_b = store
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "conn-b".into(),
             api_url: "http://b/v1".into(),
             api_key: None,
@@ -658,7 +685,7 @@ async fn agent_without_connection_and_default_has_no_llm() {
 async fn agent_without_connection_uses_default_llm() {
     let (store, _chat, file) = temp_stores().await;
     let default = store
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "default".into(),
             api_url: "http://default/v1".into(),
             api_key: Some("default-key".into()),
@@ -714,14 +741,14 @@ async fn bound_agent_applies_skills_and_tools() {
 
 #[tokio::test]
 async fn agent_does_not_answer_where_its_user_cannot_write() {
-    let (runtime, _alice, _chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, _alice, _chat_id, platform, chat, file, llm) = fixture("Готово").await;
     let carol = chat
         .insert_user("carol", "human", false, None, None)
         .await
         .unwrap();
     // Проект чужой команды (alice в ней нет): сессия carol.
-    let other = trace.create_team("other", by(carol)).await.unwrap();
-    let project = trace.create_project("other", other).await.unwrap();
+    let other = platform.create_team("other", by(carol)).await.unwrap();
+    let project = platform.create_project("other", other).await.unwrap();
     let session = chat
         .open_session(project, Some("чужая"), carol)
         .await
@@ -755,9 +782,9 @@ async fn agent_answers_in_general_chat_where_its_user_can_write() {
 
 #[tokio::test]
 async fn disabled_agent_does_not_answer_for_its_user() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
-    let agent = trace.agent_for_user(alice).await.unwrap().unwrap();
-    trace.set_agent_enabled(agent.id, false).await.unwrap();
+    let (runtime, alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
+    let agent = platform.agent_for_user(alice).await.unwrap().unwrap();
+    platform.set_agent_enabled(agent.id, false).await.unwrap();
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
     assert!(!runtime.handle_message(msg.id).await);
@@ -768,9 +795,16 @@ async fn disabled_agent_does_not_answer_for_its_user() {
 
 #[tokio::test]
 async fn agent_of_deactivated_user_does_not_answer_messages_for_them() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture(ASK_PORT).await;
+    let (runtime, alice, chat_id, platform, chat, file, llm) = fixture(ASK_PORT).await;
     // Агент включён — молчит потому, что его пользователь деактивирован.
-    assert!(trace.agent_for_user(alice).await.unwrap().unwrap().enabled);
+    assert!(
+        platform
+            .agent_for_user(alice)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
     chat.set_user_active(alice, false).await.unwrap();
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
@@ -782,12 +816,12 @@ async fn agent_of_deactivated_user_does_not_answer_messages_for_them() {
 
 #[tokio::test]
 async fn agent_does_not_answer_in_chats_of_frozen_project() {
-    let (runtime, _alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, _alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
     let project = chat.project_id_for_chat(chat_id).await.unwrap().unwrap();
     // Сообщение написано до заморозки — после неё агент на него молчит.
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
-    trace.set_project_frozen(project, true).await.unwrap();
+    platform.set_project_frozen(project, true).await.unwrap();
     assert!(!runtime.handle_message(msg.id).await);
     assert_eq!(chat.list_messages(chat_id).await.unwrap().len(), 1);
     llm.abort();
@@ -813,7 +847,7 @@ async fn agent_answers_again_after_user_is_reactivated() {
 
 #[tokio::test]
 async fn agent_of_deactivated_user_finishes_current_step_and_starts_no_new_one() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+    let (runtime, alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
     // LLM: на первом же запросе пользователя агента деактивируют (агент
     // уже в шаге), ответ — вызов инструмента `stations`; второй ответ
     // был бы финальным текстом.
@@ -844,8 +878,8 @@ async fn agent_of_deactivated_user_finishes_current_step_and_starts_no_new_one()
         )
     };
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let conn = trace
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+    let conn = platform
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "stop".into(),
             api_url: format!("http://{addr}/v1"),
             api_key: None,
@@ -856,7 +890,7 @@ async fn agent_of_deactivated_user_finishes_current_step_and_starts_no_new_one()
         })
         .await
         .unwrap();
-    trace.set_default_llm(conn).await.unwrap();
+    platform.set_default_llm(conn).await.unwrap();
 
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice глянь станции").await;
@@ -869,7 +903,8 @@ async fn agent_of_deactivated_user_finishes_current_step_and_starts_no_new_one()
     assert_eq!(after[0].author_id, alice);
     // Нового шага нет: модель больше не спрашивали, финального ответа нет.
     assert_eq!(requests.load(Ordering::SeqCst), 1);
-    assert!(trace
+    assert!(runtime
+        .trace_store
         .task_statuses()
         .await
         .unwrap()
@@ -881,10 +916,10 @@ async fn agent_of_deactivated_user_finishes_current_step_and_starts_no_new_one()
 
 #[tokio::test]
 async fn re_enabled_agent_answers_for_its_user() {
-    let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
-    let agent = trace.agent_for_user(alice).await.unwrap().unwrap();
-    trace.set_agent_enabled(agent.id, false).await.unwrap();
-    trace.set_agent_enabled(agent.id, true).await.unwrap();
+    let (runtime, alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
+    let agent = platform.agent_for_user(alice).await.unwrap().unwrap();
+    platform.set_agent_enabled(agent.id, false).await.unwrap();
+    platform.set_agent_enabled(agent.id, true).await.unwrap();
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice ты тут?").await;
     assert!(runtime.handle_message(msg.id).await);
@@ -922,10 +957,10 @@ async fn recording_llm() -> (
 
 #[tokio::test]
 async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
-    let (trace, chat, file) = temp_stores().await;
+    let (platform, chat, file) = temp_stores().await;
     let (api_url, seen, llm) = recording_llm().await;
-    let conn = trace
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+    let conn = platform
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "own".into(),
             api_url,
             api_key: None,
@@ -937,8 +972,8 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
         .await
         .unwrap();
     let (mcp_url, mcp, _mcp_seen) = crate::mcp::tests::http_server().await;
-    trace
-        .create_mcp_server(&crate::trace::McpServerSpec {
+    platform
+        .create_mcp_server(&crate::platform::McpServerSpec {
             name: "gh".into(),
             transport: "http".into(),
             url: mcp_url,
@@ -947,7 +982,7 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
         })
         .await
         .unwrap();
-    trace
+    platform
         .create_capability(CapabilityKind::Skill, "review", "Чеклист ревью", 1, "x")
         .await
         .unwrap();
@@ -955,7 +990,7 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
         .insert_user("coder", "human", false, None, None)
         .await
         .unwrap();
-    trace
+    platform
         .create_agent(&AgentSpec {
             tools: vec!["git".into(), "make".into()],
             skills: vec!["review".into()],
@@ -972,12 +1007,12 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
             .insert_user(owner_name, "human", false, None, None)
             .await
             .unwrap();
-        let team = trace.create_team(team_name, by(owner)).await.unwrap();
-        trace
+        let team = platform.create_team(team_name, by(owner)).await.unwrap();
+        platform
             .add_team_member(team, coder, "member", by(1))
             .await
             .unwrap();
-        let project = trace.create_project(team_name, team).await.unwrap();
+        let project = platform.create_project(team_name, team).await.unwrap();
         let session = chat
             .open_session(project, Some("сессия"), owner)
             .await
@@ -986,7 +1021,8 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
     }
     let runtime = AgentRuntime::new(
         LlmClient::new(),
-        trace.clone(),
+        platform.clone(),
+        trace_on(&file).await,
         chat.clone(),
         cluster(),
         CentrifugeClient::disabled(),
@@ -1091,10 +1127,10 @@ async fn parallel_fixture_with_delay(
     tokio::task::JoinHandle<()>,
     Arc<AtomicUsize>,
 ) {
-    let (trace, chat, file) = temp_stores().await;
+    let (platform, chat, file) = temp_stores().await;
     let (api_url, max, llm_server) = mock_llm_slow("Готово", delay_ms).await;
-    let conn = trace
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+    let conn = platform
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "mock".into(),
             api_url,
             api_key: None,
@@ -1105,7 +1141,7 @@ async fn parallel_fixture_with_delay(
         })
         .await
         .unwrap();
-    trace.set_default_llm(conn).await.unwrap();
+    platform.set_default_llm(conn).await.unwrap();
     // Агент у пользователя один: имя агента — только метка в тестах.
     let mut users: HashMap<String, i64> = HashMap::new();
     let mut order = Vec::new();
@@ -1116,7 +1152,7 @@ async fn parallel_fixture_with_delay(
             .unwrap();
         users.insert((*user_name).to_string(), uid);
         order.push(uid);
-        trace
+        platform
             .create_agent(&AgentSpec {
                 description: format!("Правила {agent_name}"),
                 max_iterations: 1,
@@ -1126,21 +1162,22 @@ async fn parallel_fixture_with_delay(
             .unwrap();
     }
     let owner = order[0];
-    let team = trace.create_team("par", by(owner)).await.unwrap();
+    let team = platform.create_team("par", by(owner)).await.unwrap();
     for uid in &order[1..] {
-        trace
+        platform
             .add_team_member(team, *uid, "member", by(1))
             .await
             .unwrap();
     }
-    let project = trace.create_project("par", team).await.unwrap();
+    let project = platform.create_project("par", team).await.unwrap();
     let session = chat
         .open_session(project, Some("сессия"), owner)
         .await
         .unwrap();
     let runtime = AgentRuntime::new(
         LlmClient::new(),
-        trace,
+        platform,
+        trace_on(&file).await,
         chat.clone(),
         cluster(),
         CentrifugeClient::disabled(),
@@ -1266,12 +1303,15 @@ async fn long_agent_chain_without_human_stops_triggering() {
 /// задачу статусом `failed`, а не оставляет её `running` навсегда.
 #[tokio::test]
 async fn failed_run_marks_task_failed() {
-    let (runtime, _alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
-    trace.clear_default_llm().await.unwrap();
+    let (runtime, _alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
+    platform.clear_default_llm().await.unwrap();
     let bob = user_id(&chat, "bob").await;
     let msg = say(&chat, chat_id, bob, "@alice сделай").await;
     assert!(runtime.handle_message(msg.id).await);
-    assert_eq!(trace.task_statuses().await.unwrap(), vec!["failed"]);
+    assert_eq!(
+        runtime.trace_store.task_statuses().await.unwrap(),
+        vec!["failed"]
+    );
     let last = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
     assert!(last.body.starts_with("Ошибка"), "{}", last.body);
     llm.abort();

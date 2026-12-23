@@ -471,14 +471,14 @@ pub(super) async fn open_session(
     let user_id = current_user(&state, &headers).await?;
     require_active(&state, user_id).await?;
     let project = state
-        .trace_store
+        .platform
         .get_project(payload.project_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
     // В замороженном проекте сессий не открывают.
     super::projects::refuse_frozen(&project)?;
     if !state.chat_store.is_super_user(user_id).await?
-        && !crate::access::in_project_team(&state.trace_store, payload.project_id, user_id).await
+        && !crate::access::in_project_team(&state.platform, payload.project_id, user_id).await
     {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -812,8 +812,8 @@ async fn hidden_from_shortcuts(state: &AppState, body: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     for name in crate::chat::shortcut_names(body) {
         if let Ok(Some(content)) = state
-            .trace_store
-            .resolve_capability(crate::trace::CapabilityKind::Shortcut, &name)
+            .platform
+            .resolve_capability(crate::platform::CapabilityKind::Shortcut, &name)
             .await
         {
             if !content.is_empty() {

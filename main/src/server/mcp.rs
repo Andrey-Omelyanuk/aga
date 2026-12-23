@@ -21,8 +21,8 @@ pub struct McpServerView {
     pub has_api_key: bool,
 }
 
-impl From<crate::trace::McpServer> for McpServerView {
-    fn from(s: crate::trace::McpServer) -> Self {
+impl From<crate::platform::McpServer> for McpServerView {
+    fn from(s: crate::platform::McpServer) -> Self {
         Self {
             id: s.id,
             name: s.name,
@@ -41,7 +41,7 @@ pub(super) async fn list_mcp_servers(
     headers: HeaderMap,
 ) -> Result<Json<Vec<McpServerView>>, AppError> {
     current_user(&state, &headers).await?;
-    let list = state.trace_store.list_mcp_servers().await?;
+    let list = state.platform.list_mcp_servers().await?;
     Ok(Json(list.into_iter().map(McpServerView::from).collect()))
 }
 
@@ -52,7 +52,7 @@ pub(super) async fn get_mcp_server(
 ) -> Result<Json<McpServerView>, AppError> {
     current_user(&state, &headers).await?;
     let server = state
-        .trace_store
+        .platform
         .get_mcp_server(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -62,12 +62,12 @@ pub(super) async fn get_mcp_server(
 /// Проверка спека: заполнение (400) и уникальность имени (409).
 async fn check_mcp_spec(
     state: &AppState,
-    spec: &crate::trace::McpServerSpec,
+    spec: &crate::platform::McpServerSpec,
     exclude_id: i64,
 ) -> Result<(), AppError> {
     spec.validate().map_err(|_| StatusCode::BAD_REQUEST)?;
     if state
-        .trace_store
+        .platform
         .mcp_server_name_taken(spec.name.trim(), exclude_id)
         .await?
     {
@@ -79,14 +79,14 @@ async fn check_mcp_spec(
 pub(super) async fn create_mcp_server(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(mut spec): Json<crate::trace::McpServerSpec>,
+    Json(mut spec): Json<crate::platform::McpServerSpec>,
 ) -> Result<Json<McpServerView>, AppError> {
     require_admin(&state, &headers).await?;
     check_mcp_spec(&state, &spec, 0).await?;
     spec.api_key = new_secret(spec.api_key.take());
-    let id = state.trace_store.create_mcp_server(&spec).await?;
+    let id = state.platform.create_mcp_server(&spec).await?;
     let server = state
-        .trace_store
+        .platform
         .get_mcp_server(id)
         .await?
         .ok_or_else(|| AppError::internal(format!("created mcp server {id} not found")))?;
@@ -97,21 +97,21 @@ pub(super) async fn update_mcp_server(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(mut spec): Json<crate::trace::McpServerSpec>,
+    Json(mut spec): Json<crate::platform::McpServerSpec>,
 ) -> Result<Json<McpServerView>, AppError> {
     require_admin(&state, &headers).await?;
     check_mcp_spec(&state, &spec, id).await?;
     let old = state
-        .trace_store
+        .platform
         .get_mcp_server(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
     spec.api_key = merge_secret(spec.api_key.take(), old.api_key);
-    if !state.trace_store.update_mcp_server(id, &spec).await? {
+    if !state.platform.update_mcp_server(id, &spec).await? {
         return Err(StatusCode::NOT_FOUND.into());
     }
     let server = state
-        .trace_store
+        .platform
         .get_mcp_server(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -124,7 +124,7 @@ pub(super) async fn delete_mcp_server(
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
     require_admin(&state, &headers).await?;
-    if state.trace_store.delete_mcp_server(id).await? {
+    if state.platform.delete_mcp_server(id).await? {
         Ok(StatusCode::OK)
     } else {
         Err(StatusCode::NOT_FOUND.into())
@@ -145,7 +145,7 @@ pub(super) async fn mcp_server_tools(
         .await
         .map_err(|code| (code, String::new()))?;
     let server = state
-        .trace_store
+        .platform
         .get_mcp_server(id)
         .await
         .map_err(|e| AppError::from(e).into_text())?

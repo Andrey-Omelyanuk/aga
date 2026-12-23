@@ -1,7 +1,7 @@
 use super::*;
 use sqlx::Row;
 
-impl TraceStore {
+impl PlatformStore {
     // === Методы для управления подключениями к LLM ===
 
     fn llm_row(&self, r: &sqlx::sqlite::SqliteRow) -> LlmConnection {

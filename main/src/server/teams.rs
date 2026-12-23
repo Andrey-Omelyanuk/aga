@@ -12,7 +12,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{current_user, require_admin, AppError, AppState};
-use crate::trace::{Actor, Team, TeamError, TeamHistoryEntry};
+use crate::platform::{Actor, Team, TeamError, TeamHistoryEntry};
 
 #[derive(Serialize)]
 pub struct MemberView {
@@ -51,7 +51,7 @@ async fn view(state: &AppState, team: Team) -> Result<TeamView, AppError> {
         });
     }
     let projects = state
-        .trace_store
+        .platform
         .team_projects(team.id)
         .await?
         .into_iter()
@@ -70,7 +70,7 @@ async fn view(state: &AppState, team: Team) -> Result<TeamView, AppError> {
 
 async fn team_view(state: &AppState, team_id: i64) -> Result<TeamView, AppError> {
     let team = state
-        .trace_store
+        .platform
         .get_team(team_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -101,7 +101,7 @@ pub(super) async fn list_teams(
 ) -> Result<Json<Vec<TeamView>>, AppError> {
     current_user(&state, &headers).await?;
     let mut result = Vec::new();
-    for team in state.trace_store.list_teams().await? {
+    for team in state.platform.list_teams().await? {
         result.push(view(&state, team).await?);
     }
     Ok(Json(result))
@@ -133,12 +133,12 @@ pub(super) async fn create_team(
     if name.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
-    if state.trace_store.team_name_taken(name).await? {
+    if state.platform.team_name_taken(name).await? {
         return Err(StatusCode::CONFLICT.into());
     }
     let admin_name = user_name(&state, admin).await?;
     let id = state
-        .trace_store
+        .platform
         .create_team(
             name,
             Actor {
@@ -164,17 +164,17 @@ pub(super) async fn rename_team(
     Json(payload): Json<RenameTeamRequest>,
 ) -> Result<Json<TeamView>, AppError> {
     require_admin(&state, &headers).await?;
-    let Some(team) = state.trace_store.get_team(id).await? else {
+    let Some(team) = state.platform.get_team(id).await? else {
         return Err(StatusCode::NOT_FOUND.into());
     };
     let name = payload.name.trim();
     if name.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
-    if name != team.name && state.trace_store.team_name_taken(name).await? {
+    if name != team.name && state.platform.team_name_taken(name).await? {
         return Err(StatusCode::CONFLICT.into());
     }
-    if !state.trace_store.rename_team(id, name).await? {
+    if !state.platform.rename_team(id, name).await? {
         return Err(StatusCode::NOT_FOUND.into());
     }
     Ok(Json(team_view(&state, id).await?))
@@ -199,7 +199,7 @@ pub(super) async fn add_team_member(
     };
     let admin_name = user_name(&state, admin).await?;
     state
-        .trace_store
+        .platform
         .add_team_member(
             id,
             user.id,
@@ -225,7 +225,7 @@ pub(super) async fn remove_team_member(
     let admin_name = user_name(&state, admin).await?;
     let removed_name = user_name(&state, user_id).await?;
     state
-        .trace_store
+        .platform
         .remove_team_member(
             id,
             user_id,
@@ -248,8 +248,8 @@ pub(super) async fn team_history(
     headers: HeaderMap,
 ) -> Result<Json<Vec<TeamHistoryEntry>>, AppError> {
     current_user(&state, &headers).await?;
-    if state.trace_store.get_team(id).await?.is_none() {
+    if state.platform.get_team(id).await?.is_none() {
         return Err(StatusCode::NOT_FOUND.into());
     }
-    Ok(Json(state.trace_store.team_history(id).await?))
+    Ok(Json(state.platform.team_history(id).await?))
 }

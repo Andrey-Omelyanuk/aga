@@ -27,6 +27,9 @@ mod workstations;
 
 async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
     let path = std::env::temp_dir().join(format!("aga_srv_test_{}.db", uuid::Uuid::new_v4()));
+    let platform = crate::platform::PlatformStore::new(path.to_str().unwrap())
+        .await
+        .unwrap();
     let trace_store = crate::trace::TraceStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -60,6 +63,7 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
     }));
     let state = AppState {
         config,
+        platform,
         trace_store,
         chat_store,
         cluster,

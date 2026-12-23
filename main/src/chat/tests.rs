@@ -33,7 +33,7 @@ fn finds_shortcut_names_once_in_order() {
 #[tokio::test]
 async fn chatstore_opens_db() {
     let path = std::env::temp_dir().join(format!("aga_chat_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -47,7 +47,7 @@ async fn chatstore_opens_db() {
 #[tokio::test]
 async fn deleted_workstation_disappears_from_list() {
     let path = std::env::temp_dir().join(format!("aga_chat_ws_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -73,7 +73,7 @@ async fn deleted_workstation_disappears_from_list() {
 #[tokio::test]
 async fn participant_sees_all_sessions() {
     let path = std::env::temp_dir().join(format!("aga_chat_see_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -103,7 +103,7 @@ async fn participant_sees_all_sessions() {
 async fn session_closed_only_by_owner() {
     let path =
         std::env::temp_dir().join(format!("aga_chat_owner_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -126,7 +126,7 @@ async fn session_closed_only_by_owner() {
 async fn participant_cannot_close_foreign_session() {
     let path =
         std::env::temp_dir().join(format!("aga_chat_foreign_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -150,7 +150,7 @@ async fn participant_cannot_close_foreign_session() {
 async fn workstation_keeps_named_secret() {
     let path =
         std::env::temp_dir().join(format!("aga_chat_secret_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -176,7 +176,7 @@ async fn session_project_is_direct() {
         "aga_chat_sessproj_test_{}.db",
         uuid::Uuid::new_v4()
     ));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -197,7 +197,7 @@ async fn session_project_is_direct() {
 #[tokio::test]
 async fn crashed_workstation_marked_down() {
     let path = std::env::temp_dir().join(format!("aga_chat_down_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -215,7 +215,7 @@ async fn crashed_workstation_marked_down() {
 async fn chat_fixture() -> (ChatStore, std::path::PathBuf, i64) {
     let path =
         std::env::temp_dir().join(format!("aga_chat_thread_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -426,7 +426,7 @@ async fn thread_depth_limited_to_max_level() {
 async fn thread_accepts_at_most_max_messages_root_chat_unlimited() {
     let path =
         std::env::temp_dir().join(format!("aga_chat_limit_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -500,7 +500,7 @@ fn mentions_are_words_starting_with_at() {
 async fn station_fixture() -> (ChatStore, std::path::PathBuf, i64, i64, i64) {
     let path =
         std::env::temp_dir().join(format!("aga_chat_station_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
@@ -698,7 +698,7 @@ async fn old_db_sessions_lose_station_link_and_keep_rows() {
         }
         pool.close().await;
     }
-    let _ = crate::trace::TraceStore::new(path.to_str().unwrap())
+    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
     let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();

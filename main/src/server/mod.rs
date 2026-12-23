@@ -37,6 +37,7 @@ use crate::centrifuge::CentrifugeClient;
 use crate::chat::ChatStore;
 use crate::cluster::Cluster;
 use crate::config::Config;
+use crate::platform::PlatformStore;
 use crate::trace::TraceStore;
 
 mod agents;
@@ -95,6 +96,7 @@ use workstations::{
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
+    pub platform: PlatformStore,
     pub trace_store: TraceStore,
     pub chat_store: ChatStore,
     pub cluster: Cluster,
@@ -429,13 +431,12 @@ async fn can_read(_state: &AppState, _chat_id: i64, _user_id: i64) -> bool {
 /// проекта; в общий чат — участник; закрытый — никто (см. `access`). Тем же
 /// правилом рантайм решает, отвечать ли агенту за пользователя.
 async fn can_write(state: &AppState, chat_id: i64, user_id: i64) -> bool {
-    crate::access::can_write(&state.chat_store, &state.trace_store, chat_id, user_id).await
+    crate::access::can_write(&state.chat_store, &state.platform, chat_id, user_id).await
 }
 
 /// Писать в сам проект (файлы, git, переменные) — см. `access`.
 async fn can_write_project(state: &AppState, project_id: i64, user_id: i64) -> bool {
-    crate::access::can_write_project(&state.chat_store, &state.trace_store, project_id, user_id)
-        .await
+    crate::access::can_write_project(&state.chat_store, &state.platform, project_id, user_id).await
 }
 
 /// Событие жизненного цикла чата (создание чата, открытие/закрытие сессии) —

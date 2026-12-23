@@ -1,5 +1,6 @@
 use crate::chat::{ChatStore, USER_HUMAN};
-use crate::trace::{Actor, AgentSpec, CapabilityKind, TraceStore};
+use crate::platform::{Actor, AgentSpec, CapabilityKind, PlatformStore};
+use crate::trace::TraceStore;
 
 /// OpenCode Go (подписка opencode.ai/go): OpenAI-совместимый адрес и модель.
 /// DeepSeek доступен, только если в консоли OpenCode включён регион Global
@@ -11,12 +12,13 @@ const OPENCODE_GO_MODEL: &str = "deepseek-v4.1-flash";
 /// (фиксированные ID) для демо и отладки. Запуск — `aga seed` (см. main.rs),
 /// из make — `make dev-seed` / `make k8s-seed`.
 pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let platform = PlatformStore::new(db_path).await?;
     let trace = TraceStore::new(db_path).await?;
     let chat = ChatStore::new(db_path).await?;
 
     // Ключ OpenCode Go админ вводит на странице «LLM» один раз: сид стирает
     // БД, но ключ подключения с тем же адресом переносит в новый набор.
-    let opencode_key = trace
+    let opencode_key = platform
         .list_llm_connections()
         .await?
         .into_iter()
@@ -24,6 +26,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .find_map(|c| c.api_key);
 
     trace.clear_all().await?;
+    platform.clear_all().await?;
     chat.clear_all().await?;
 
     // --- Юзеры: anonymous создаёт ChatStore, участники — фикстура.
@@ -66,7 +69,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     // --- Каталог способностей: скиллы и сокращения с одним текущим содержимым.
     // Создание пишет запись истории (актор — alice, участник из фикстуры).
-    let review = trace
+    let review = platform
         .create_capability(
             CapabilityKind::Skill,
             "code-review",
@@ -76,7 +79,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let _ = review;
-    trace
+    platform
         .create_capability(
             CapabilityKind::Skill,
             "git-workflow",
@@ -86,7 +89,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     // Скилл UI-ревью (UI-библиотека mobx-model-ui).
-    trace
+    platform
         .create_capability(
             CapabilityKind::Skill,
             "ui-review",
@@ -97,7 +100,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     // Сокращения (kind='shortcut'): слово `/имя` в сообщении добавляет этот
     // текст в скрытую часть. Агентам не даются — это заметка к сообщению.
-    trace
+    platform
         .create_capability(
             CapabilityKind::Shortcut,
             "review",
@@ -106,7 +109,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             "alice",
         )
         .await?;
-    trace
+    platform
         .create_capability(
             CapabilityKind::Shortcut,
             "deploy-check",
@@ -123,8 +126,8 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // (ядро LLM из env не читает — всё живёт в БД). Локально `cargo run --
     // seed` адрес не поменяет: для host-ollama подключение правится на
     // странице «LLM».
-    trace
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+    platform
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "ollama-local".into(),
             api_url: "http://ollama:11434/v1".into(),
             api_key: None,
@@ -136,8 +139,8 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             temperature: Some(0.2),
         })
         .await?;
-    let opencode = trace
-        .create_llm_connection(&crate::trace::LlmConnectionSpec {
+    let opencode = platform
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
             name: "opencode-go".into(),
             api_url: OPENCODE_GO_URL.into(),
             api_key: opencode_key,
@@ -148,7 +151,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             temperature: None,
         })
         .await?;
-    trace.set_default_llm(opencode).await?;
+    platform.set_default_llm(opencode).await?;
 
     // --- Команды: ролей внутри нет, состав ведёт глобальный админ (bob),
     // создатель — член команды. core ведёт backend и mobile (bob, alice,
@@ -158,16 +161,16 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         id: bob,
         name: "bob",
     };
-    let core = trace.create_team("core", by_bob()).await?;
+    let core = platform.create_team("core", by_bob()).await?;
     for (user, name) in [(alice, "alice"), (coder, "coder"), (reviewer, "reviewer")] {
-        trace
+        platform
             .add_team_member(core, user, name, by_bob())
             .await
             .map_err(|e| format!("team core: {e:?}"))?;
     }
-    let ui = trace.create_team("ui", by_bob()).await?;
+    let ui = platform.create_team("ui", by_bob()).await?;
     for (user, name) in [(alice, "alice"), (coder, "coder")] {
-        trace
+        platform
             .add_team_member(ui, user, name, by_bob())
             .await
             .map_err(|e| format!("team ui: {e:?}"))?;
@@ -175,13 +178,13 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     // Команда opencode: все её боты — на подключении opencode-go, какой бы ни
     // была дефолтная LLM.
-    let oc = trace.create_team("opencode", by_bob()).await?;
+    let oc = platform.create_team("opencode", by_bob()).await?;
     for (user, name) in [
         (alice, "alice"),
         (developer, "developer"),
         (critic, "critic"),
     ] {
-        trace
+        platform
             .add_team_member(oc, user, name, by_bob())
             .await
             .map_err(|e| format!("team opencode: {e:?}"))?;
@@ -199,7 +202,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         mcp: vec![],
         enabled: true,
     };
-    trace
+    platform
         .create_agent(&agent(
             coder,
             "Разработчик: API, БД, интеграции, UI-компоненты.",
@@ -208,7 +211,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         ))
         .await
         .map_err(|e| format!("agent coder: {e:?}"))?;
-    trace
+    platform
         .create_agent(&agent(
             reviewer,
             "Ревьюер: читает дифф и код, замечания — списком.",
@@ -217,7 +220,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         ))
         .await
         .map_err(|e| format!("agent reviewer: {e:?}"))?;
-    trace
+    platform
         .create_agent(&AgentSpec {
             enabled: false,
             ..agent(
@@ -229,7 +232,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         })
         .await
         .map_err(|e| format!("agent alice: {e:?}"))?;
-    trace
+    platform
         .create_agent(&AgentSpec {
             llm_id: Some(opencode),
             max_iterations: 40,
@@ -247,7 +250,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         })
         .await
         .map_err(|e| format!("agent developer: {e:?}"))?;
-    trace
+    platform
         .create_agent(&AgentSpec {
             llm_id: Some(opencode),
             max_iterations: 20,
@@ -268,10 +271,10 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // mobx-model-ui (README в первом коммите: с него станция ставит проект в
     // e2e); mobile — без git, только файлы и чаты. У mobx-model-ui —
     // внешний репозиторий без ключа.
-    let p1 = trace.create_project("backend", core).await?;
-    let p2 = trace.create_project("mobile", core).await?;
-    let p3 = trace.create_project("mobx-model-ui", ui).await?;
-    trace
+    let p1 = platform.create_project("backend", core).await?;
+    let p2 = platform.create_project("mobile", core).await?;
+    let p3 = platform.create_project("mobx-model-ui", ui).await?;
+    platform
         .set_project_external(
             p3,
             Some("git@github.com:Andrey-Omelyanuk/mobx-model-ui.git"),
@@ -282,7 +285,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // Сид — полный сброс: репозитории прежнего сида уходят вместе с БД.
     let _ = std::fs::remove_dir_all(git.root());
     git.create(p1).await?;
-    trace.set_project_git(p1).await?;
+    platform.set_project_git(p1).await?;
     git.create(p3).await?;
     git.seed_files(
         p3,
@@ -292,8 +295,8 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         )],
     )
     .await?;
-    trace.set_project_git(p3).await?;
-    let p4 = trace.create_project("playground", oc).await?;
+    platform.set_project_git(p3).await?;
+    let p4 = platform.create_project("playground", oc).await?;
     git.create(p4).await?;
     git.seed_files(
         p4,
@@ -303,7 +306,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         )],
     )
     .await?;
-    trace.set_project_git(p4).await?;
+    platform.set_project_git(p4).await?;
 
     // --- Станции: готовые (контейнеры ws-1/ws-2 dev-стенда). Держателя
     // и гостей нет: alice выдана папка проекта на ws-1, ботам команды
@@ -335,7 +338,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // Демонстрация скрытой части: в тексте есть `/review`, в реальной отправке
     // ядро само собрало бы `hidden` из сокращения — сид ставит его напрямую
     // (сообщения сида идут мимо HTTP-обработчика).
-    let review_note = trace
+    let review_note = platform
         .resolve_capability(CapabilityKind::Shortcut, "review")
         .await?
         .unwrap_or_default();
@@ -482,7 +485,7 @@ mod tests {
 
         // Первый сид: подключение дефолтное, ключа ещё нет.
         seed(&path).await.unwrap();
-        let store = TraceStore::new(&path).await.unwrap();
+        let store = PlatformStore::new(&path).await.unwrap();
         let conn = store.default_llm_connection().await.unwrap().unwrap();
         assert_eq!(conn.api_url, OPENCODE_GO_URL);
         assert_eq!(conn.api_key, None);
@@ -498,7 +501,7 @@ mod tests {
         store
             .update_llm_connection(
                 conn.id,
-                &crate::trace::LlmConnectionSpec {
+                &crate::platform::LlmConnectionSpec {
                     name: conn.name,
                     api_url: conn.api_url,
                     api_key: Some("go-key".into()),

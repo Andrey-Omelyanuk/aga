@@ -30,15 +30,15 @@ pub struct DeletedFilter {
 
 /// Общий список записей каталога вида: активные или «Удалённые» (`?deleted=1`).
 async fn list_capabilities(
-    kind: crate::trace::CapabilityKind,
+    kind: crate::platform::CapabilityKind,
     state: &AppState,
     headers: &HeaderMap,
     deleted: Option<i64>,
-) -> Result<Json<Vec<crate::trace::CapabilityItem>>, AppError> {
+) -> Result<Json<Vec<crate::platform::CapabilityItem>>, AppError> {
     current_user(state, headers).await?;
     let items = match deleted {
-        Some(1) => state.trace_store.list_deleted_capabilities(kind).await?,
-        _ => state.trace_store.list_capabilities(kind, false).await?,
+        Some(1) => state.platform.list_deleted_capabilities(kind).await?,
+        _ => state.platform.list_capabilities(kind, false).await?,
     };
     Ok(Json(items))
 }
@@ -47,9 +47,9 @@ pub(super) async fn list_skills(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(filter): Query<DeletedFilter>,
-) -> Result<Json<Vec<crate::trace::CapabilityItem>>, AppError> {
+) -> Result<Json<Vec<crate::platform::CapabilityItem>>, AppError> {
     list_capabilities(
-        crate::trace::CapabilityKind::Skill,
+        crate::platform::CapabilityKind::Skill,
         &state,
         &headers,
         filter.deleted,
@@ -61,9 +61,9 @@ pub(super) async fn create_skill(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<CreateCapabilityRequest>,
-) -> Result<Json<crate::trace::CapabilityItem>, AppError> {
+) -> Result<Json<crate::platform::CapabilityItem>, AppError> {
     create_capability(
-        crate::trace::CapabilityKind::Skill,
+        crate::platform::CapabilityKind::Skill,
         &state,
         &headers,
         payload,
@@ -72,30 +72,26 @@ pub(super) async fn create_skill(
 }
 
 async fn create_capability(
-    kind: crate::trace::CapabilityKind,
+    kind: crate::platform::CapabilityKind,
     state: &AppState,
     headers: &HeaderMap,
     payload: CreateCapabilityRequest,
-) -> Result<Json<crate::trace::CapabilityItem>, AppError> {
+) -> Result<Json<crate::platform::CapabilityItem>, AppError> {
     let (actor, actor_name) = current_actor(state, headers).await?;
     let name = payload.name.trim().to_string();
     if name.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
     // Имя в пределах вида уникально (в т.ч. среди удалённых) — дубль это 409.
-    if state
-        .trace_store
-        .capability_name_taken(kind, &name, 0)
-        .await?
-    {
+    if state.platform.capability_name_taken(kind, &name, 0).await? {
         return Err(StatusCode::CONFLICT.into());
     }
     let id = state
-        .trace_store
+        .platform
         .create_capability(kind, &name, &payload.content, actor, &actor_name)
         .await?;
     let item = state
-        .trace_store
+        .platform
         .get_capability(id)
         .await?
         .ok_or_else(|| AppError::internal(format!("created capability {id} not found")))?;
@@ -106,13 +102,13 @@ pub(super) async fn get_skill(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<crate::trace::CapabilityItem>, AppError> {
+) -> Result<Json<crate::platform::CapabilityItem>, AppError> {
     current_user(&state, &headers).await?;
     let item = state
-        .trace_store
+        .platform
         .get_capability(id)
         .await?
-        .filter(|c| c.kind == crate::trace::CapabilityKind::Skill)
+        .filter(|c| c.kind == crate::platform::CapabilityKind::Skill)
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(item))
 }
@@ -123,9 +119,9 @@ pub(super) async fn update_skill(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<UpdateCapabilityRequest>,
-) -> Result<Json<crate::trace::CapabilityItem>, AppError> {
+) -> Result<Json<crate::platform::CapabilityItem>, AppError> {
     update_capability(
-        crate::trace::CapabilityKind::Skill,
+        crate::platform::CapabilityKind::Skill,
         id,
         &state,
         &headers,
@@ -135,15 +131,15 @@ pub(super) async fn update_skill(
 }
 
 async fn update_capability(
-    kind: crate::trace::CapabilityKind,
+    kind: crate::platform::CapabilityKind,
     id: i64,
     state: &AppState,
     headers: &HeaderMap,
     payload: UpdateCapabilityRequest,
-) -> Result<Json<crate::trace::CapabilityItem>, AppError> {
+) -> Result<Json<crate::platform::CapabilityItem>, AppError> {
     let (actor, actor_name) = current_actor(state, headers).await?;
     let current = state
-        .trace_store
+        .platform
         .get_capability(id)
         .await?
         .filter(|c| c.kind == kind)
@@ -158,14 +154,14 @@ async fn update_capability(
     {
         if name != current.name {
             if state
-                .trace_store
+                .platform
                 .capability_name_taken(kind, &name, id)
                 .await?
             {
                 return Err(StatusCode::CONFLICT.into());
             }
             if !state
-                .trace_store
+                .platform
                 .rename_capability(id, &name, actor, &actor_name)
                 .await?
             {
@@ -177,7 +173,7 @@ async fn update_capability(
     // каждом сохранении, и переименование писало бы пустое «изменил содержимое».
     if let Some(content) = payload.content.filter(|c| *c != current.content) {
         if !state
-            .trace_store
+            .platform
             .update_capability_content(id, &content, actor, &actor_name)
             .await?
         {
@@ -185,7 +181,7 @@ async fn update_capability(
         }
     }
     let item = state
-        .trace_store
+        .platform
         .get_capability(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -197,18 +193,18 @@ pub(super) async fn delete_skill(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
-    delete_capability(crate::trace::CapabilityKind::Skill, id, &state, &headers).await
+    delete_capability(crate::platform::CapabilityKind::Skill, id, &state, &headers).await
 }
 
 async fn delete_capability(
-    kind: crate::trace::CapabilityKind,
+    kind: crate::platform::CapabilityKind,
     id: i64,
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<StatusCode, AppError> {
     let (actor, actor_name) = current_actor(state, headers).await?;
     let exists = state
-        .trace_store
+        .platform
         .get_capability(id)
         .await?
         .filter(|c| c.kind == kind)
@@ -217,7 +213,7 @@ async fn delete_capability(
         return Err(StatusCode::NOT_FOUND.into());
     }
     if state
-        .trace_store
+        .platform
         .delete_capability(id, actor, &actor_name)
         .await?
     {
@@ -232,12 +228,12 @@ pub(super) async fn capability_history(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<crate::trace::CapabilityHistoryEntry>>, AppError> {
+) -> Result<Json<Vec<crate::platform::CapabilityHistoryEntry>>, AppError> {
     current_user(&state, &headers).await?;
-    if state.trace_store.get_capability(id).await?.is_none() {
+    if state.platform.get_capability(id).await?.is_none() {
         return Err(StatusCode::NOT_FOUND.into());
     }
-    Ok(Json(state.trace_store.capability_history(id).await?))
+    Ok(Json(state.platform.capability_history(id).await?))
 }
 
 // === Сокращения (shortcuts) ===
@@ -254,9 +250,9 @@ pub(super) async fn list_shortcuts(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(filter): Query<DeletedFilter>,
-) -> Result<Json<Vec<crate::trace::CapabilityItem>>, AppError> {
+) -> Result<Json<Vec<crate::platform::CapabilityItem>>, AppError> {
     list_capabilities(
-        crate::trace::CapabilityKind::Shortcut,
+        crate::platform::CapabilityKind::Shortcut,
         &state,
         &headers,
         filter.deleted,
@@ -268,13 +264,13 @@ pub(super) async fn create_shortcut(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<CreateCapabilityRequest>,
-) -> Result<Json<crate::trace::CapabilityItem>, AppError> {
+) -> Result<Json<crate::platform::CapabilityItem>, AppError> {
     let name = payload.name.trim().to_string();
     if !shortcut_name_valid(&name) {
         return Err(StatusCode::BAD_REQUEST.into());
     }
     create_capability(
-        crate::trace::CapabilityKind::Shortcut,
+        crate::platform::CapabilityKind::Shortcut,
         &state,
         &headers,
         CreateCapabilityRequest {
@@ -289,13 +285,13 @@ pub(super) async fn get_shortcut(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<crate::trace::CapabilityItem>, AppError> {
+) -> Result<Json<crate::platform::CapabilityItem>, AppError> {
     current_user(&state, &headers).await?;
     let item = state
-        .trace_store
+        .platform
         .get_capability(id)
         .await?
-        .filter(|c| c.kind == crate::trace::CapabilityKind::Shortcut)
+        .filter(|c| c.kind == crate::platform::CapabilityKind::Shortcut)
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(item))
 }
@@ -305,14 +301,14 @@ pub(super) async fn update_shortcut(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<UpdateCapabilityRequest>,
-) -> Result<Json<crate::trace::CapabilityItem>, AppError> {
+) -> Result<Json<crate::platform::CapabilityItem>, AppError> {
     if let Some(name) = payload.name.as_deref() {
         if !name.trim().is_empty() && !shortcut_name_valid(name.trim()) {
             return Err(StatusCode::BAD_REQUEST.into());
         }
     }
     update_capability(
-        crate::trace::CapabilityKind::Shortcut,
+        crate::platform::CapabilityKind::Shortcut,
         id,
         &state,
         &headers,
@@ -326,5 +322,11 @@ pub(super) async fn delete_shortcut(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
-    delete_capability(crate::trace::CapabilityKind::Shortcut, id, &state, &headers).await
+    delete_capability(
+        crate::platform::CapabilityKind::Shortcut,
+        id,
+        &state,
+        &headers,
+    )
+    .await
 }

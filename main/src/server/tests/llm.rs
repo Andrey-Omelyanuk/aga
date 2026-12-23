@@ -70,7 +70,7 @@ async fn created_llm_connection_listed_via_api() {
     assert!(!body.contains("secret-key"), "{body}");
     assert!(!body.contains("\"api_key\""), "{body}");
     // Сам ключ сохранён — агенты ходят с ним.
-    let stored = state.trace_store.list_llm_connections().await.unwrap();
+    let stored = state.platform.list_llm_connections().await.unwrap();
     assert_eq!(stored[0].api_key.as_deref(), Some("secret-key"));
     cleanup(&file).await;
 }
@@ -114,7 +114,7 @@ async fn updated_llm_connection_changes_url_and_key_via_api() {
     assert!(!body.contains("http://old/v1"));
     let key = |state: AppState| async move {
         state
-            .trace_store
+            .platform
             .get_llm_connection(id)
             .await
             .unwrap()

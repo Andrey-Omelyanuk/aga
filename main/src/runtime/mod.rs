@@ -49,7 +49,8 @@ use crate::chat::{mentioned_names, ChatStore, KIND_STEP};
 use crate::cluster::Cluster;
 use crate::config::{Config, RoleConfig};
 use crate::llm::LlmClient;
-use crate::trace::{AgentDef, TraceStore};
+use crate::platform::{AgentDef, PlatformStore};
+use crate::trace::TraceStore;
 
 mod job;
 mod stations;
@@ -80,7 +81,7 @@ const HEARTBEAT_SECS: u64 = 10;
 /// подключение (url и ключ), без подключения — дефолтная LLM. От проекта и
 /// чата конфиг не зависит: агент одинаков всюду, где отвечает.
 pub async fn resolve_agent(
-    store: &TraceStore,
+    store: &PlatformStore,
     agent: &AgentDef,
 ) -> Result<RoleConfig, sqlx::Error> {
     Ok(RoleConfig {
@@ -154,6 +155,7 @@ struct Job {
 #[derive(Clone)]
 pub struct AgentRuntime {
     llm_client: LlmClient,
+    platform: PlatformStore,
     trace_store: TraceStore,
     chat_store: ChatStore,
     cluster: Cluster,
@@ -168,6 +170,7 @@ pub struct AgentRuntime {
 impl AgentRuntime {
     pub fn new(
         llm_client: LlmClient,
+        platform: PlatformStore,
         trace_store: TraceStore,
         chat_store: ChatStore,
         cluster: Cluster,
@@ -175,6 +178,7 @@ impl AgentRuntime {
     ) -> Self {
         Self {
             llm_client,
+            platform,
             trace_store,
             chat_store,
             cluster,
@@ -197,7 +201,7 @@ impl AgentRuntime {
     /// одного агента — слушать нечего. Выключенные агенты считаются: иначе
     /// после включения догрузка подняла бы всё, что накопилось с простоя.
     pub async fn listen_channels(&self) -> Result<Vec<String>, sqlx::Error> {
-        if !self.trace_store.has_agents().await? {
+        if !self.platform.has_agents().await? {
             return Ok(Vec::new());
         }
         Ok(vec![self.centrifuge.channel()])
@@ -425,11 +429,11 @@ impl AgentRuntime {
     /// проекта чужой команды или в общий чат, где пользователь не участник,
     /// агент не пишет).
     async fn answering_agent(&self, user_id: i64, chat_id: i64) -> Option<AgentDef> {
-        let agent = self.trace_store.agent_for_user(user_id).await.ok()??;
+        let agent = self.platform.agent_for_user(user_id).await.ok()??;
         if !agent.enabled {
             return None;
         }
-        crate::access::can_write(&self.chat_store, &self.trace_store, chat_id, user_id)
+        crate::access::can_write(&self.chat_store, &self.platform, chat_id, user_id)
             .await
             .then_some(agent)
     }
@@ -528,6 +532,7 @@ pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>>
         );
     };
     let centrifuge = CentrifugeClient::from_config(centrifuge_cfg);
+    let platform = PlatformStore::new(db_path).await?;
     let trace_store = TraceStore::new(db_path).await?;
     let chat_store = ChatStore::new(db_path).await?;
     let cluster = Cluster::from_env();
@@ -546,6 +551,7 @@ pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>>
     tokio::spawn(heartbeat_loop(heartbeat_path()));
     let runtime = AgentRuntime::new(
         LlmClient::new(),
+        platform,
         trace_store,
         chat_store,
         cluster,

@@ -8,7 +8,7 @@ use crate::agent::{Agent, AgentOutcome, Step, StepSender, ThreadStarter};
 impl AgentRuntime {
     /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
     pub(super) async fn perform_job(&self, job: &Job) -> bool {
-        let role_config = match resolve_agent(&self.trace_store, &job.agent).await {
+        let role_config = match resolve_agent(&self.platform, &job.agent).await {
             Ok(config) => config,
             Err(e) => {
                 tracing::error!("runtime: агент {} не собран: {e}", job.agent.id);
@@ -168,7 +168,7 @@ impl AgentRuntime {
     async fn project_note(&self, chat_id: i64) -> Option<String> {
         self.station_core_url.as_ref()?;
         let project_id = self.chat_store.project_id_for_chat(chat_id).await.ok()??;
-        let project = self.trace_store.get_project(project_id).await.ok()??;
+        let project = self.platform.get_project(project_id).await.ok()??;
         if !project.has_git {
             return None;
         }
