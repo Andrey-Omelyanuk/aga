@@ -146,16 +146,20 @@ test('users: alice turns on her stand-in agent in her details; she has no switch
 
 test('projects: mobx-model-ui keeps its git in core, mobile has none; only the admin manages git', async ({ browser }) => {
   const bob = await as(browser, 'bob');
+  // Слева список, справа — настройки выбранного по вкладкам.
   await bob.goto('/config/projects');
+  await bob.getByTestId('project-row-3').click();
   const ui = bob.getByTestId('project-3');
   await expect(ui).toContainText('mobx-model-ui');
+  await ui.getByRole('button', { name: 'Git', exact: true }).click();
   await expect(ui).toContainText('/git/3.git');
   await expect(ui).toContainText('git@github.com:Andrey-Omelyanuk/mobx-model-ui.git');
+  await bob.getByTestId('project-row-2').click();
   await expect(bob.getByTestId('project-2')).toContainText('нет — проект без git');
   await expect(bob.getByTestId('project-2').getByRole('button', { name: 'Завести git' })).toBeVisible();
 
   const alice = await as(browser, 'alice');
-  await alice.goto('/config/projects');
+  await alice.goto('/config/projects/3/git');
   await expect(alice.getByTestId('project-3')).toContainText('/git/3.git');
   await expect(alice.getByRole('button', { name: 'Завести git' })).toHaveCount(0);
   await expect(alice.getByRole('button', { name: 'Отправить во внешний' })).toHaveCount(0);
@@ -163,10 +167,13 @@ test('projects: mobx-model-ui keeps its git in core, mobile has none; only the a
 
 test('freeze: bob freezes mobile — it is marked, no session opens, nothing to delete; then unfreezes', async ({ browser }) => {
   const bob = await as(browser, 'bob');
-  await bob.goto('/config/projects');
+  await bob.goto('/config/projects/2');
   const mobile = bob.getByTestId('project-2');
+  await expect(mobile).toBeVisible();
   await expect(bob.getByRole('button', { name: /Удалить/ })).toHaveCount(0);
+  // Заморозка — с подтверждением.
   await mobile.getByRole('button', { name: 'Заморозить' }).click();
+  await bob.getByRole('dialog').getByRole('button', { name: 'Заморозить' }).click();
   await expect(mobile).toContainText('заморожен');
 
   const alice = await as(browser, 'alice');
@@ -177,6 +184,10 @@ test('freeze: bob freezes mobile — it is marked, no session opens, nothing to 
 
   await mobile.getByRole('button', { name: 'Разморозить' }).click();
   await expect(mobile).not.toContainText('заморожен');
+  // Обе правки — в истории проекта, с автором.
+  await mobile.getByRole('button', { name: 'История' }).click();
+  await expect(mobile.getByTestId('project-history')).toContainText('@bob: заморозил проект');
+  await expect(mobile.getByTestId('project-history')).toContainText('@bob: разморозил проект');
 });
 
 test('session: alice opens a session by the project — no station to choose', async ({ browser }) => {
@@ -356,7 +367,7 @@ test('files: alice’s agent puts a file into project files with aga — bob see
   });
 
   // «Проекты»: файлы mobx-model-ui → docs → e2e.md, ссылка — адрес с секретом.
-  await bob.goto('/config/projects');
+  await bob.goto('/config/projects/3');
   const project = bob.getByTestId('project-3');
   await project.getByRole('button', { name: /Файлы проекта/ }).click();
   await project.getByRole('button', { name: /docs\// }).click();
@@ -397,7 +408,7 @@ test('files: alice attaches a file to a message — bob sees it at the message',
 
 test('env: bob sets a variable and a secret — the admin agent hears of it, passes the secret by name and restarts the station', async ({ browser }) => {
   const bob = await as(browser, 'bob');
-  await bob.goto('/config/projects');
+  await bob.goto('/config/projects/3');
   const project = bob.getByTestId('project-3');
   await project.getByRole('button', { name: /Переменные и секреты/ }).click();
   await project.getByLabel('Задать переменную: ИМЯ').fill('E2E_MODE');
@@ -406,10 +417,13 @@ test('env: bob sets a variable and a secret — the admin agent hears of it, pas
   await project.getByLabel('Задать секрет: ИМЯ').fill('E2E_TOKEN');
   await project.getByLabel('Задать секрет: значение').fill('tok-e2e-123');
   await project.getByRole('button', { name: 'Задать секрет' }).click();
-  // Переменная видна со значением; секрет видит только админ (bob).
-  await expect(project.getByTestId('project-env-3')).toContainText('E2E_MODE= on');
-  await expect(project.getByTestId('project-env-3')).toContainText('E2E_TOKEN');
-  await expect(project.getByTestId('project-env-3')).toContainText('= tok-e2e-123');
+  // Переменная видна со значением; секрет — только админу (bob) и по кнопке.
+  await expect(project.getByTestId('project-var-E2E_MODE')).toContainText('on');
+  const secret = project.getByTestId('project-var-E2E_TOKEN');
+  await expect(secret).toBeVisible();
+  await expect(secret).not.toContainText('tok-e2e-123');
+  await secret.getByRole('button', { name: 'Показать' }).click();
+  await expect(secret).toContainText('tok-e2e-123');
 
   // Агенту-админу alice — сообщения с упоминанием в чате проекта.
   await inSession(bob);
