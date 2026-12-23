@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { api, PROJECT, MOCK_LLM_URL } from './lib/stand';
-import { agentReply, as, card, messages, replyTo, send } from './lib/ui';
+import { agentReply, as, messages, openProjectChats, openSpace, replyTo, send, sidebar } from './lib/ui';
 
 // Рабочий цикл агентов через веб-клиент: alice и bob — два браузера на одном
 // стенде. Шаги идут по очереди и продолжают друг друга: сессия — чат для
@@ -13,7 +13,6 @@ import { agentReply, as, card, messages, replyTo, send } from './lib/ui';
 test.describe.configure({ mode: 'serial' });
 
 const WS = 'ws-1';
-const SESSION_TITLE = 'e2e: mobx-model-ui';
 
 let chatPath = '';
 
@@ -53,10 +52,19 @@ function teamDetails(page: Page) {
   return page.locator('[data-testid^="team-details-"]');
 }
 
-/** Карточка станции на странице станций. */
-async function station(page: Page, ws = WS) {
-  await page.goto('/workstations');
-  return card(page, new RegExp(`^${ws}\\b`));
+/** «Файлы» со станции ws-1: дерево — вся станция от корня, раскрываем до
+ *  папки проекта /work/project. */
+async function openProjectFolder(page: Page) {
+  const ws1 = await openSpace(page, WS);
+  await ws1.getByRole('link', { name: 'Файлы' }).click();
+  await page.getByRole('button', { name: /📁 work$/ }).click();
+  await page.getByRole('button', { name: /📁 project$/ }).click();
+}
+
+/** «Изменения» станции ws-1 (в сиде — id 1). Ссылки на страницу в
+ *  интерфейсе сейчас нет — открываем по адресу. */
+async function openChanges(page: Page) {
+  await page.goto('/spaces/1/changes');
 }
 
 test('team: bob, the admin, adds reviewer to team ui — the history shows it; alice only looks', async ({ browser }) => {
@@ -157,10 +165,10 @@ test('freeze: bob freezes mobile — it is marked, no session opens, nothing to 
   await expect(mobile).toContainText('заморожен');
 
   const alice = await as(browser, 'alice');
-  await alice.goto('/sessions');
-  await alice.locator('header select').selectOption({ label: 'mobile' });
-  await expect(alice.getByRole('button', { name: 'Открыть сессию' })).toBeDisabled();
-  await expect(alice.getByText('Проект заморожен — его можно только читать')).toBeVisible();
+  await openProjectChats(alice, 'mobile');
+  const newChat = sidebar(alice).getByRole('button', { name: '+ Новый чат' });
+  await expect(newChat).toBeDisabled();
+  await expect(newChat).toHaveAttribute('title', 'Проект заморожен — его можно только читать');
 
   await mobile.getByRole('button', { name: 'Разморозить' }).click();
   await expect(mobile).not.toContainText('заморожен');
@@ -168,28 +176,28 @@ test('freeze: bob freezes mobile — it is marked, no session opens, nothing to 
 
 test('session: alice opens a session by the project — no station to choose', async ({ browser }) => {
   const alice = await as(browser, 'alice');
-  await alice.goto('/sessions');
-  await alice.locator('header select').selectOption({ label: PROJECT });
-  // Станцию сессия не выбирает: на странице только название сессии.
-  await expect(alice.locator('select').filter({ hasText: 'ws-' })).toHaveCount(0);
-  await alice.getByPlaceholder('Название сессии').fill(SESSION_TITLE);
-  await alice.getByRole('button', { name: 'Открыть сессию' }).click();
+  await openProjectChats(alice, PROJECT);
+  // Станцию сессия не выбирает: есть только выбор проекта.
+  await expect(alice.locator('select').filter({ hasText: /ws-|space-/ })).toHaveCount(0);
+  await sidebar(alice).getByRole('button', { name: '+ Новый чат' }).click();
   await expect(alice).toHaveURL(/\/chat\/\d+/);
   chatPath = new URL(alice.url()).pathname;
 });
 
 test('stations: one read-only list with descriptions; files open from the station', async ({ browser }) => {
   const alice = await as(browser, 'alice');
-  const ws1 = await station(alice);
-  await expect(alice.getByRole('heading', { level: 3 })).toHaveCount(1);
+  const ws1 = await openSpace(alice, WS);
   await expect(ws1).toContainText('backend');
   await expect(ws1).not.toContainText('Держатель');
   await expect(ws1).not.toContainText('Гость');
   await expect(ws1.getByRole('button')).toHaveCount(0);
 
   await ws1.getByRole('link', { name: 'Файлы' }).click();
-  await expect(alice).toHaveURL(/\/files\?ws=\d+/);
-  await expect(alice.locator('select').first()).toHaveValue(/\d+/);
+  await expect(alice).toHaveURL(/\/files\?space=\d+/);
+  // Страница файлов грузится лениво: сначала уходит список станций, где имя
+  // станции тоже есть.
+  await expect(ws1).toHaveCount(0);
+  await expect(alice.getByRole('main').getByText('space-1', { exact: true }).first()).toBeVisible();
 });
 
 test('agent (ollama): bob asks @alice, the agent answers as alice live in the chat', async ({ browser }) => {
@@ -299,12 +307,12 @@ test('station: alice’s admin agent sets up the project on ws-1 and describes i
   await send(bob, `@alice опиши станцию ${WS}`);
   await expect(agentReply(bob, `Описание станции ${WS} записано`)).toBeVisible({ timeout: 2 * 60_000 });
 
-  const ws1 = await station(bob);
+  const ws1 = await openSpace(bob, WS);
   await expect(ws1).toContainText('mobx-model-ui в /work/project (e2e)');
   await expect(ws1).not.toContainText('Держатель');
 
   // «Файлы» со станции: склонированный проект, README.md открывается.
-  await ws1.getByRole('link', { name: 'Файлы' }).click();
+  await openProjectFolder(bob);
   await bob.getByRole('button', { name: 'README.md' }).click();
   await expect(bob.getByText(/mobx-model-ui/i).last()).toBeVisible();
 });
@@ -321,14 +329,12 @@ test('work: the agent runs a command on its station — the file shows in Files 
   await expect(agentReply(bob, /Готово \(e2e mock\)/).last()).toBeVisible({ timeout: 2 * 60_000 });
 
   // «Изменения» станции: новый файл против основной ветки.
-  let ws1 = await station(bob);
-  await ws1.getByRole('link', { name: 'Изменения' }).click();
+  await openChanges(bob);
   await expect(bob.getByText('e2e-created.txt').first()).toBeVisible();
   await expect(bob.getByText('e2e-content').first()).toBeVisible();
 
   // «Файлы»: файл в дереве станции, содержимое открывается.
-  ws1 = await station(bob);
-  await ws1.getByRole('link', { name: 'Файлы' }).click();
+  await openProjectFolder(bob);
   await bob.getByRole('button', { name: 'e2e-created.txt' }).click();
   await expect(bob.getByText('e2e-content').last()).toBeVisible();
 });
@@ -433,7 +439,8 @@ test('folders: the admin agent grants bob’s ordinary agent a folder; revoked, 
   const bob = await as(browser, 'bob');
   await inSession(bob);
   await send(bob, `@alice выдай доступ bob к /work/project на ${WS}`);
-  await expect(agentReply(bob, `Агенту @bob выдан доступ к папке /work/project станции ${WS}`)).toBeVisible({
+  // Ждём финальный ответ: вывод инструмента свёрнут, а «@» mock-LLM убирает.
+  await expect(agentReply(bob, `Агенту bob выдан доступ к папке /work/project станции ${WS}`)).toBeVisible({
     timeout: 2 * 60_000,
   });
 
@@ -445,18 +452,17 @@ test('folders: the admin agent grants bob’s ordinary agent a folder; revoked, 
   await expect(agentReply(bob, /Готово \(e2e mock\):\s*bob-wrote/, 'bob').last()).toBeVisible({
     timeout: 2 * 60_000,
   });
-  const ws1 = await station(bob);
-  await ws1.getByRole('link', { name: 'Изменения' }).click();
+  await openChanges(bob);
   await expect(bob.getByText('bob.txt').first()).toBeVisible();
 
   // Отзываем доступ — агент bob больше не работает на станции.
   await inSession(bob);
   await send(bob, `@alice отзови доступ bob к /work/project на ${WS}`);
-  await expect(agentReply(bob, `Доступ @bob к папке /work/project станции ${WS} отозван`)).toBeVisible({
+  await expect(agentReply(bob, `Доступ bob к папке /work/project станции ${WS} отозван`)).toBeVisible({
     timeout: 2 * 60_000,
   });
   await inSession(alice);
-  await send(alice, '@bob запиши файл');
+  await send(alice, '@bob запиши файл ещё раз');
   await expect(agentReply(bob, /попроси агента-админа/, 'bob').last()).toBeVisible({ timeout: 2 * 60_000 });
 });
 

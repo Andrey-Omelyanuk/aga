@@ -1,6 +1,6 @@
 import { expect, test as setup } from '@playwright/test';
 import { USERS, authFile, type UserName } from './lib/stand';
-import { loginViaLocal, profileLink } from './lib/ui';
+import { loginViaLocal, profileLink, sidebar } from './lib/ui';
 
 // Вход через свою страницу входа: аноним видит только экран входа, логин и
 // пароль локальной учётки входят в SPA. Сессии alice и bob сохраняются —
@@ -17,6 +17,9 @@ setup('anonymous sees only the login screen', async ({ page }) => {
 for (const user of Object.keys(USERS) as UserName[]) {
   setup(`${user} logs in through the local login form`, async ({ page }) => {
     await loginViaLocal(page, user);
+    // После входа — чаты с выбранным проектом, а не страница проектов.
+    await expect(page).toHaveURL(/\/chat\?project=\d+/);
+    await expect(sidebar(page).locator('select')).toHaveValue(/\d+/);
     // Роль из БД: admin — только у bob.
     if (user === 'bob') await expect(profileLink(page)).toContainText('admin');
     else await expect(profileLink(page)).not.toContainText('admin');

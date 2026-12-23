@@ -57,15 +57,21 @@ fi
 
 echo "==> playwright"
 rm -rf e2e/.auth
-docker run --rm --network host --ipc host \
+# Сеть — та же, что у контейнера прокси, а не хоста: перезапуск любого
+# контейнера на машине меняет интерфейсы хоста, и Chromium обрывает загрузку
+# страниц (ERR_NETWORK_CHANGED). Прокси внутри слушает 80; если порт инстанса
+# другой, пробрасываем его на 80, чтобы адреса были те же, что в браузере.
+docker run --rm --network "container:${NAME_PREFIX}-proxy" --ipc host \
   --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" \
   -e HOME=/tmp -e CI=1 -e PATH="/e2e/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
   -e E2E_LLM_MODEL="${E2E_LLM_MODEL:-}" \
-  -e E2E_CORE="$CORE" \
+  -e E2E_CORE="http://core:8080" -e PROXY_PORT="$PROXY_PORT" \
   -e E2E_BASE_URL="$E2E_BASE_URL" \
   -e E2E_CONTAINER_PREFIX="$NAME_PREFIX" \
   -e E2E_MOCK_LLM_URL="http://${MOCK_NAME}:8000/v1" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD/e2e":/e2e -w /e2e "$PLAYWRIGHT_IMAGE" \
-  sh -c '[ -d node_modules/@playwright/test ] || npm ci --no-audit --no-fund --loglevel=error; exec npx playwright test "$@"' \
+  sh -c '[ -d node_modules/@playwright/test ] || npm ci --no-audit --no-fund --loglevel=error
+    [ "$PROXY_PORT" = 80 ] || node -e "const net = require(\"net\"); net.createServer((c) => { const s = net.connect(80, \"127.0.0.1\"); c.pipe(s).pipe(c); c.on(\"error\", () => s.destroy()); s.on(\"error\", () => c.destroy()); }).listen(+process.env.PROXY_PORT, \"127.0.0.1\")" &
+    exec npx playwright test "$@"' \
   playwright "$@"

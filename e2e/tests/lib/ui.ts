@@ -1,5 +1,5 @@
 import { expect, type Browser, type Locator, type Page } from '@playwright/test';
-import { USERS, authFile, type UserName } from './stand';
+import { PROJECT, USERS, api, authFile, type UserName } from './stand';
 
 /** Браузер пользователя с сохранённым входом (login.setup.ts). */
 export async function as(browser: Browser, user: UserName): Promise<Page> {
@@ -19,11 +19,6 @@ export async function loginViaLocal(page: Page, user: UserName) {
 
 export function profileLink(page: Page): Locator {
   return page.locator('a[title="Профиль"]');
-}
-
-/** Карточка списка (Card): заголовок h4 и его родитель. */
-export function card(page: Page, title: RegExp): Locator {
-  return page.getByRole('heading', { name: title }).locator('..');
 }
 
 /** Ближайший предок, содержащий кнопку с этим текстом, — форма/строка. */
@@ -52,18 +47,39 @@ export async function replyTo(page: Page, message: Locator, body: string) {
   await form.getByRole('button', { name: 'Отправить' }).click();
 }
 
-/** Открыть сессию «e2e: mobx-model-ui» (её открывает 40-agent-cycle). */
+/** Боковая панель: в чатах — выбор проекта, его чаты и «+ Новый чат». */
+export function sidebar(page: Page): Locator {
+  return page.getByTestId('sidebar');
+}
+
+/** Чаты проекта: режим чатов, проект выбран в боковой панели. */
+export async function openProjectChats(page: Page, project: string) {
+  await page.goto('/chat');
+  await sidebar(page).locator('select').selectOption({ label: project });
+  await expect(page).toHaveURL(/[?&]project=\d+/);
+}
+
+/** Открыть сессию проекта mobx-model-ui (её открывает 40-agent-cycle). */
 export async function openSessionChat(page: Page) {
-  await page.goto('/sessions');
-  await card(page, /^e2e: mobx-model-ui/).getByRole('button', { name: 'Открыть в чате' }).click();
+  await openProjectChats(page, PROJECT);
+  await sidebar(page).getByRole('button', { name: /^Сессия #\d+/ }).click();
   await expect(page).toHaveURL(/\/chat\/\d+/);
 }
 
-/** Открыть чат из списка слева на вкладке «Чат». */
+/** Открыть чат без проекта по адресу: в боковой панели чаты всегда
+ *  отобраны по проекту, и «Общего чата» там нет. */
 export async function openChat(page: Page, title: string) {
-  await page.goto('/chat');
-  await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
-  await expect(page).toHaveURL(/\/chat\/\d+/);
+  const chat = (await api<any[]>('bob', 'GET', '/chats')).find((c) => c.title === title);
+  await page.goto(`/chat/${chat.id}`);
+  await expect(page.getByPlaceholder('Введите сообщение...')).toBeVisible();
+}
+
+/** Станция на странице Spaces: выбрать в списке, вернуть её детали. Станция
+ *  `ws-1` в интерфейсе называется `space-1`. */
+export async function openSpace(page: Page, ws = 'ws-1'): Promise<Locator> {
+  await page.goto('/spaces');
+  await page.locator('[data-testid^="station-"]').filter({ hasText: ws.replace('ws-', 'space-') }).click();
+  return page.locator('[data-testid^="station-details-"]');
 }
 
 /** Сообщение в основной чат (поле ввода внизу страницы). */

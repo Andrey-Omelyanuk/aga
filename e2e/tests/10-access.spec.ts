@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { as, card, loginViaLocal, profileLink } from './lib/ui';
+import { as, loginViaLocal, openSpace, profileLink } from './lib/ui';
 
 // Доступ и сессия входа в браузере: роль из БД ограничивает действия,
 // просроченный токен обновляется молча, выход возвращает на экран входа.
@@ -8,14 +8,14 @@ test('stations are read-only: neither participant nor admin gets station control
   // Сид: ws-1 с описанием. Станциями управляют только агенты-админы
   // инструментами; человек-админ тоже не управляет станциями из интерфейса.
   const alice = await as(browser, 'alice');
-  await alice.goto('/workstations');
-  const ws1 = card(alice, /^ws-1\b/);
+  const ws1 = await openSpace(alice);
   await expect(ws1).toContainText('backend');
   await expect(ws1.getByRole('button')).toHaveCount(0);
 
   const bob = await as(browser, 'bob');
-  await bob.goto('/workstations');
-  await expect(card(bob, /^ws-1\b/).getByRole('button')).toHaveCount(0);
+  const bobWs1 = await openSpace(bob);
+  await expect(bobWs1).toContainText('backend');
+  await expect(bobWs1.getByRole('button')).toHaveCount(0);
 });
 
 test('expired access token is refreshed silently — no login screen', async ({ browser }) => {
