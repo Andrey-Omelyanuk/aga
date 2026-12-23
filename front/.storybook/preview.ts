@@ -1,5 +1,6 @@
 import type { Preview } from '@storybook/react';
 import '../src/index.css';
+import '../src/i18n/config';
 
 const preview: Preview = {
   parameters: {

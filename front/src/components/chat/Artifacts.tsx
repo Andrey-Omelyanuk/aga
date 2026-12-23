@@ -1,19 +1,25 @@
-import { ChatArtifact } from '@/models/chat';
+import type { ChatArtifact } from '@/models/chat';
 
-/** Артефакты сообщения из детали чата (`message.artifacts`): раньше каждый
- *  ряд сам запрашивал `/messages/:id/artifacts` (N+1) и не обновлялся. */
-export const Artifacts = ({ items }: { items?: ChatArtifact[] }) => {
-  if (!items || items.length === 0) return null;
+/** Артефакты сообщения из детали чата (`message.artifacts`), свёрнутые по
+ *  названию. Итог агента рантайм прикладывает к ответу тем же текстом — такой
+ *  артефакт повторил бы сообщение, и его не показываем. */
+export const Artifacts = ({ items, body }: { items?: ChatArtifact[]; body: string }) => {
+  const shown = (items ?? []).filter((a) => a.content && a.content.trim() !== body.trim());
   return (
     <>
-      {items.map((art, i) => (
-        <div
+      {shown.map((art, i) => (
+        <details
           key={i}
           data-testid="artifact"
-          className="mt-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs whitespace-pre-wrap text-foreground"
+          className="mt-2 overflow-hidden rounded-lg border border-border text-sm"
         >
-          📎 {art.title || art.kind}: {art.content}
-        </div>
+          <summary className="cursor-pointer px-3 py-1.5 hover:bg-muted/50">
+            {art.title || art.kind}
+          </summary>
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words border-t border-border bg-muted/50 px-3 py-2 text-xs">
+            {art.content}
+          </pre>
+        </details>
       ))}
     </>
   );

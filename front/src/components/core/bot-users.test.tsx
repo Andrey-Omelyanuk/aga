@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { createRoot, type Root } from 'react-dom/client';
-import { MessageList } from '@/components/chat/MessageList';
+import { MessageFeed } from '@/components/chat/MessageFeed';
 import { TeamEditor } from '@/components/project/TeamEditor';
 
 import { BotLoginWarning } from './BotLoginWarning';
@@ -60,10 +60,23 @@ function chat(): Chat {
   } as unknown as Chat;
 }
 
+const Feed = () => {
+  const { id, messages, participants, threads } = chat();
+  return (
+    <MessageFeed
+      feedId={id}
+      messages={messages}
+      participants={participants}
+      threads={threads}
+      onOpenThread={() => {}}
+    />
+  );
+};
+
 describe('bot users in the interface', () => {
   it('имя бота в интерфейсе помечено значком бота', async () => {
     // Автор сообщения в чате.
-    const messages = render(<MessageList chat={chat()} />);
+    const messages = render(<Feed />);
     const reply = messages.container.querySelector('[data-message-id="2"]')!;
     expect(botIconsNear(reply, 'coder')).toBe(1);
     expect(reply.querySelector('[data-testid="bot-icon"]')?.getAttribute('aria-label')).toBe('users.bot');
@@ -101,7 +114,7 @@ describe('bot users in the interface', () => {
   });
 
   it('у человека, включившего своего агента, значка бота нет', () => {
-    const { container, root } = render(<MessageList chat={chat()} />);
+    const { container, root } = render(<Feed />);
     const standIn = container.querySelector('[data-message-id="3"]')!;
     expect(standIn.getAttribute('data-origin')).toBe('agent');
     expect(standIn.querySelector('[data-testid="bot-icon"]')).toBeNull();

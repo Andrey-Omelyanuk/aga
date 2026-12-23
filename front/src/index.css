@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 /*
- * Тема shadcn/ui (zinc): цвета — HSL-тройки в CSS-переменных, Tailwind
+ * Тема shadcn/ui (zinc с бирюзовым primary; `warning` — «ждут человека»): цвета — HSL-тройки в CSS-переменных, Tailwind
  * собирает из них классы `bg-background`, `text-muted-foreground`,
  * `border-input`, `bg-primary` и т.д. (tailwind.config.ts). Сменить тему —
  * заменить значения ниже: ui.shadcn.com/themes или tweakcn.com
@@ -18,8 +18,9 @@
     --card-foreground: 240 10% 3.9%;
     --popover: 0 0% 100%;
     --popover-foreground: 240 10% 3.9%;
-    --primary: 240 5.9% 10%;
-    --primary-foreground: 0 0% 98%;
+    --primary: 175 77% 26%;
+    --primary-foreground: 0 0% 100%;
+    --primary-soft: 173 40% 92%;
     --secondary: 240 4.8% 95.9%;
     --secondary-foreground: 240 5.9% 10%;
     --muted: 240 4.8% 95.9%;
@@ -30,7 +31,10 @@
     --destructive-foreground: 0 0% 98%;
     --border: 240 5.9% 90%;
     --input: 240 5.9% 90%;
-    --ring: 240 5.9% 10%;
+    --ring: 175 77% 26%;
+    --warning: 35 89% 30%;
+    --warning-soft: 40 100% 96%;
+    --warning-border: 40 75% 75%;
     --radius: 0.5rem;
     color-scheme: light;
   }
@@ -42,8 +46,9 @@
     --card-foreground: 0 0% 98%;
     --popover: 240 10% 3.9%;
     --popover-foreground: 0 0% 98%;
-    --primary: 0 0% 98%;
-    --primary-foreground: 240 5.9% 10%;
+    --primary: 173 50% 54%;
+    --primary-foreground: 180 25% 8%;
+    --primary-soft: 175 40% 15%;
     --secondary: 240 3.7% 15.9%;
     --secondary-foreground: 0 0% 98%;
     --muted: 240 3.7% 15.9%;
@@ -54,7 +59,10 @@
     --destructive-foreground: 0 0% 98%;
     --border: 240 3.7% 15.9%;
     --input: 240 3.7% 15.9%;
-    --ring: 240 4.9% 83.9%;
+    --ring: 173 50% 54%;
+    --warning: 37 82% 65%;
+    --warning-soft: 39 40% 10%;
+    --warning-border: 39 44% 25%;
     color-scheme: dark;
   }
 
@@ -92,6 +100,81 @@
 }
 
 @layer components {
+  /* Разметка сообщения чата: плотнее, чем prose, — сообщение, а не статья. */
+  .chat-md {
+    @apply min-w-0 break-words text-sm leading-relaxed;
+  }
+  .chat-md > * + * {
+    @apply mt-2;
+  }
+  .chat-md :is(h1, h2, h3, h4, h5, h6) {
+    @apply text-[15px] font-semibold;
+  }
+  .chat-md > :is(h1, h2, h3) {
+    @apply mt-3 first:mt-0;
+  }
+  .chat-md ul {
+    @apply list-disc pl-5;
+  }
+  .chat-md ol {
+    @apply list-decimal pl-5;
+  }
+  .chat-md li + li,
+  .chat-md li > :is(ul, ol) {
+    @apply mt-1;
+  }
+  .chat-md li:has(> input[type='checkbox']) {
+    @apply -ml-5 list-none;
+  }
+  .chat-md a {
+    @apply break-all text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary;
+  }
+  .chat-md blockquote {
+    @apply border-l-2 border-border pl-3 text-muted-foreground;
+  }
+  .chat-md hr {
+    @apply border-border;
+  }
+  .chat-md table {
+    @apply block w-max max-w-full overflow-x-auto text-[13px];
+  }
+  .chat-md :is(th, td) {
+    @apply border-b border-border py-1 pr-4 text-left align-top;
+  }
+  .chat-md th {
+    @apply font-medium text-muted-foreground;
+  }
+  .chat-md :not(pre) > code {
+    @apply rounded bg-muted px-1 py-0.5 text-[0.9em];
+  }
+  .chat-md pre {
+    @apply overflow-x-auto rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-[12.5px] leading-normal;
+  }
+  .chat-md .mention {
+    @apply rounded bg-primary-soft px-1 font-medium text-primary;
+  }
+
+  /* Подсветка кода в сообщениях — из токенов темы, чтобы читалась и в
+     светлой, и в тёмной (github-dark общего Markdown — только тёмная). */
+  .chat-md .hljs {
+    @apply bg-transparent p-0 text-foreground;
+  }
+  .chat-md :is(.hljs-comment, .hljs-quote, .hljs-meta) {
+    @apply text-muted-foreground;
+  }
+  .chat-md :is(.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-type, .hljs-section) {
+    @apply text-primary;
+  }
+  .chat-md :is(.hljs-string, .hljs-number, .hljs-literal, .hljs-attr, .hljs-regexp) {
+    @apply text-warning;
+  }
+  .chat-md .hljs-addition {
+    @apply bg-emerald-500/15 text-emerald-700 dark:text-emerald-400;
+  }
+  .chat-md .hljs-deletion {
+    @apply bg-red-500/15 text-red-700 dark:text-red-400;
+  }
+
   /* Текстовая ссылка-действие («Файлы», «История», «→ к чату»). */
   .link {
     @apply font-medium text-foreground underline decoration-muted-foreground/40 underline-offset-4 transition-colors hover:decoration-foreground;

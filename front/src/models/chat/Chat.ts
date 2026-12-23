@@ -17,6 +17,15 @@ export interface ChatMessage {
   /** Скрытая часть — заметка, по умолчанию свёрнутая. Заполняется
    *  сокращениями (`/имя`), вводом не задаётся. */
   hidden?: string | null;
+  /** Кто переслал сообщение (у копии-шара). */
+  shared_by_id?: number | null;
+  /** Сообщение, на которое отвечают. */
+  parent_id?: number | null;
+  /** Вид: 'text' — реплика, 'step' — шаг работы агента (команда в теле, вывод
+   *  в `hidden`). */
+  kind?: string;
+  /** Вопрос агента, который ещё ждёт ответа (ответ — `parent_id` на него). */
+  pending_question?: boolean;
   /** Источник: 'user' — набрано человеком, 'agent' — ответ агента от имени автора. */
   origin?: string;
   /** Артефакты сообщения (итог агента и т.п.) — приходят в детали чата
@@ -51,6 +60,16 @@ export interface ChatThread {
   participants: ChatParticipant[];
   messages: ChatMessage[];
   threads: ChatThread[];
+  /** Чьи агенты сейчас работают в этой нити. */
+  workers?: ChatParticipant[];
+}
+
+/** Последняя реплика чата — для списка. */
+export interface ChatLastMessage {
+  id: number;
+  author: string;
+  body: string;
+  created_at: string;
 }
 
 /** id всех нитей на любой глубине: событие из нити любого уровня
@@ -65,6 +84,7 @@ function flattenThread(raw: any): ChatThread {
     messages: raw.messages ?? [],
     participants: raw.participants ?? [],
     threads: (raw.threads ?? []).map(flattenThread),
+    workers: raw.working ?? [],
   };
 }
 
@@ -81,6 +101,18 @@ export class Chat extends Model {
   @field() participants: ChatParticipant[] = [];
   @field() messages: ChatMessage[] = [];
   @field() threads: ChatThread[] = [];
+  // Из списка чатов (`GET /chats`), нити учтены в корне:
+  @field() last_message: ChatLastMessage | null = null;
+  @field(NUMBER()) unread: number = 0;
+  /** Есть вопрос агента без ответа. */
+  @field() pending_question: boolean = false;
+  /** Имена тех, чьи агенты сейчас работают. */
+  @field() working: string[] = [];
+  // Из детали (`GET /chats/:id`):
+  /** Чьи агенты работают в самом чате (без нитей). */
+  @field() workers: ChatParticipant[] = [];
+  /** Может ли текущий пользователь сюда писать. */
+  @field() can_write: boolean = true;
 
   get isOpen(): boolean {
     return this.state === 'OPEN';
@@ -101,12 +133,16 @@ export async function loadChatDetail(id: number): Promise<Chat> {
     messages: ChatMessage[];
     participants: ChatParticipant[];
     threads?: Array<Record<string, any>>;
+    working?: ChatParticipant[];
+    can_write?: boolean;
   };
   const flat = {
     ...data.chat,
     messages: data.messages,
     participants: data.participants,
     threads: (data.threads ?? []).map(flattenThread),
+    workers: data.working ?? [],
+    can_write: data.can_write ?? true,
   };
   return Chat.getModelDescriptor().updateCachedObject(flat) as Chat;
 }
@@ -128,4 +164,13 @@ export const messageApi = {
     http.post(`/messages/${messageId}/thread`, { title, body }),
   /** Копия сообщения нити в родительский чат (со ссылкой на источник). */
   toParent: (messageId: number) => http.post(`/messages/${messageId}/to-parent`, {}),
+};
+
+/** Операции с чатом целиком. */
+export const chatApi = {
+  /** Закрыть чат: только владелец или админ, обратно не открывается. */
+  close: (chatId: number) => http.post(`/chats/${chatId}/close`, {}),
+  /** Прочитано до сообщения включительно (вместе с нитями). */
+  markRead: (chatId: number, messageId: number) =>
+    http.post(`/chats/${chatId}/read`, { message_id: messageId }),
 };

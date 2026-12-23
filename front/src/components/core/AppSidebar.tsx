@@ -14,6 +14,7 @@ import { useApp } from '@/store-hooks';
 import { Chat, openSession } from '@/models/chat';
 import { useQuery } from '@/utils/mobx';
 import { throttle } from '@/utils/throttle';
+import { useIsMobile } from '@/utils/useMediaQuery';
 import { toaster } from '@/utils/toaster';
 
 const COLLAPSE_KEY = 'aga_sidebar_collapsed';
@@ -188,9 +189,10 @@ export const AppSidebar = observer(() => {
   const navigate = useNavigate();
   const [chats] = useQuery(Chat, { autoupdate: true });
   const [creating, setCreating] = useState(false);
-  const [collapsed, setCollapsed] = useState(
+  const [collapsedChoice, setCollapsed] = useState(
     () => localStorage.getItem(COLLAPSE_KEY) === '1',
   );
+  const isMobile = useIsMobile();
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -212,6 +214,9 @@ export const AppSidebar = observer(() => {
   }, [chats]);
 
   const chatMode = /^\/chat(\/|$)/.test(location.pathname);
+  // Телефон: список чатов — на весь экран (открытый чат его закрывает), а меню
+  // настроек — узкой полосой значков рядом со страницей.
+  const collapsed = isMobile ? !chatMode : collapsedChoice;
   const projects = activeProject.options.items;
   const hasProjects = projects.length > 0;
 
@@ -233,7 +238,24 @@ export const AppSidebar = observer(() => {
   const visibleChats =
     selectedProjectId === null
       ? chats.items
-      : chats.items.filter((c) => c.project_id === selectedProjectId);
+      : // Общие чаты (без проекта) видны при любом выбранном проекте.
+        chats.items.filter((c) => c.project_id === selectedProjectId || !c.project_id);
+
+  // Ушли из чата — его отметка «прочитано» уже в ядре: перечитать список.
+  useEffect(() => {
+    if (currentChatId !== null) return () => void chats.load();
+  }, [chats, currentChatId]);
+
+  // Открыт чат другого проекта (ссылка, закладка) — показать список его
+  // проекта. Дальше выбор за человеком: сменил проект — чат остаётся открытым.
+  const openChatProject = chats.items.find((c) => c.id === currentChatId)?.project_id || null;
+  useEffect(() => {
+    if (openChatProject === null || !hasProjects) return;
+    if (Number(activeProject.value) !== openChatProject) activeProject.set(openChatProject);
+  }, [currentChatId, openChatProject, hasProjects, activeProject]);
+
+  // Проект живёт в адресе (`?project=`): переходы его сохраняют.
+  const go = (pathname: string) => navigate({ pathname, search: location.search });
 
   const createChat = async () => {
     if (!selectedProject || selectedProject.frozen || creating) return;
@@ -241,7 +263,7 @@ export const AppSidebar = observer(() => {
     try {
       const chat = await openSession(selectedProject.id);
       void chats.load();
-      navigate(`/chat/${chat.id}`);
+      go(`/chat/${chat.id}`);
     } catch {
       toaster.show({ message: t('sessions.failedToOpen'), intent: 'danger' });
     } finally {
@@ -253,9 +275,9 @@ export const AppSidebar = observer(() => {
 
   const toggleMode = () => {
     if (chatMode) {
-      navigate('/spaces');
+      go('/spaces');
     } else if (hasProjects) {
-      navigate('/chat');
+      go('/chat');
     }
   };
 
@@ -287,7 +309,8 @@ export const AppSidebar = observer(() => {
       data-testid="sidebar"
       className={cn(
         'flex shrink-0 flex-col border-r border-border bg-background transition-[width] duration-150',
-        collapsed ? 'w-14' : 'w-52 sm:w-60',
+        collapsed ? 'w-14' : 'w-full md:w-64',
+        chatMode && currentChatId !== null && 'hidden md:flex',
       )}
     >
       {/* Сверху: в чатах — выбор проекта слева и кнопка сворачивания справа,
@@ -314,7 +337,7 @@ export const AppSidebar = observer(() => {
         <Button
           variant="ghost"
           size="icon"
-          className="shrink-0"
+          className="hidden shrink-0 md:inline-flex"
           data-testid="sidebar-toggle"
           aria-label={collapsed ? t('navigation.expandSidebar') : t('navigation.collapseSidebar')}
           title={collapsed ? t('navigation.expandSidebar') : t('navigation.collapseSidebar')}
@@ -324,11 +347,26 @@ export const AppSidebar = observer(() => {
         </Button>
       </div>
 
+      {chatMode && (
+        <div className={cn('p-2 pb-0', collapsed && 'flex justify-center')}>
+          <Button
+            variant="outline"
+            className={collapsed ? undefined : 'w-full'}
+            size={collapsed ? 'icon' : 'default'}
+            aria-label={t('chat.newChat')}
+            title={selectedProject?.frozen ? t('sessions.projectFrozen') : t('chat.newChat')}
+            onClick={() => void createChat()}
+            disabled={!selectedProject || selectedProject.frozen || creating}
+          >
+            {collapsed ? <PlusIcon /> : t('chat.newChat')}
+          </Button>
+        </div>
+      )}
       {chatMode ? (
         <ChatList
           chats={visibleChats}
           currentId={currentChatId}
-          onSelect={(cid) => navigate(`/chat/${cid}`)}
+          onSelect={(cid) => go(`/chat/${cid}`)}
           compact={collapsed}
         />
       ) : (
@@ -347,25 +385,9 @@ export const AppSidebar = observer(() => {
         </nav>
       )}
 
-      {/* Низ сайдбара: в чатах — кнопка нового чата, затем аватар и имя —
-          переход в профиль; шестерёнка — режим настроек / обратно к чатам
+      {/* Низ сайдбара: аватар и имя — переход в профиль; шестерёнка — режим настроек / обратно к чатам
           (если проекта ещё нет, режим чатов недоступен). */}
       <div className="mt-auto border-t border-border p-2.5">
-        {chatMode && (
-          <div className={cn('mb-2', collapsed && 'flex justify-center')}>
-            <Button
-              variant="outline"
-              className={collapsed ? undefined : 'w-full'}
-              size={collapsed ? 'icon' : 'default'}
-              aria-label={t('chat.newChat')}
-              title={selectedProject?.frozen ? t('sessions.projectFrozen') : t('chat.newChat')}
-              onClick={() => void createChat()}
-              disabled={!selectedProject || selectedProject.frozen || creating}
-            >
-              {collapsed ? <PlusIcon /> : t('chat.newChat')}
-            </Button>
-          </div>
-        )}
         <div
           className={cn(
             'flex',

@@ -35,7 +35,7 @@ vi.mock('@/services/http', () => ({
   API_BASE: 'http://api.test',
 }));
 
-// Текущий пользователь — alice (id 1): её сообщения справа.
+// Текущий пользователь — alice (id 1).
 vi.mock('@/services/me', () => ({
   default: { user: { id: 1, name: 'alice', kind: 'human', is_super_user: false } },
 }));
@@ -96,6 +96,23 @@ function setInput(el: Element, value: string) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+
+/** Отправленные сообщения (кроме них POST-ом уходит отметка «прочитано»). */
+const sentMessages = () =>
+  vi.mocked(http.post).mock.calls.filter(([url]) => String(url).endsWith('/messages'));
+
+/** Кнопка, чей текст или подпись содержит ключ. */
+function button(container: Element, label: string): HTMLButtonElement {
+  return [...container.querySelectorAll('button')].find(
+    (b) => b.textContent?.includes(label) || b.getAttribute('aria-label') === label,
+  )!;
+}
+
+async function click(el: Element) {
+  await act(async () => (el as HTMLElement).click());
+}
+
+const panel = (container: Element) => container.querySelector('[data-testid="thread-panel"]');
 
 function keyDown(el: Element, key: string) {
   act(() => {
@@ -269,9 +286,8 @@ describe('ChatPage', () => {
   });
 
   it('при ошибке отправки текст остаётся в поле ввода', async () => {
-    const chat = makeChat(openChat());
-    chat.action = vi.fn().mockRejectedValue(new Error('500'));
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat(openChat()));
+    vi.mocked(http.post).mockRejectedValue(new Error('500'));
     const { container, root } = await renderChat('42');
     await act(async () => {});
     setInput(chatInput(container), 'важный текст');
@@ -281,35 +297,177 @@ describe('ChatPage', () => {
     await act(async () => {
       send.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    expect(chat.action).toHaveBeenCalledWith('messages', { body: 'важный текст' });
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'важный текст' });
     expect(chatInput(container).value).toBe('важный текст');
     act(() => root.unmount());
   });
 
-  it('своё сообщение справа, чужое слева — по текущему пользователю, а не по id чата', async () => {
+  it('подряд идущие реплики одного автора — под одним именем', async () => {
     const chat = makeChat({
       ...openChat(),
-      id: 2,
       participants: [
         { id: 1, name: 'alice' },
         { id: 2, name: 'bob' },
       ],
       messages: [
-        { id: 7, body: 'моё', author_id: 1, created_at: '2026-09-06T10:00:00Z', share_of_id: null },
-        { id: 8, body: 'чужое', author_id: 2, created_at: '2026-09-06T10:00:01Z', share_of_id: null },
+        { id: 7, body: 'раз', author_id: 1, created_at: '2026-09-06T10:00:00Z' },
+        { id: 8, body: 'два', author_id: 1, created_at: '2026-09-06T10:00:05Z' },
+        { id: 9, body: 'три', author_id: 2, created_at: '2026-09-06T10:00:10Z' },
       ],
     });
     vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container, root } = await renderChat('2');
-    await act(async () => {});
-    const row = (text: string) =>
-      Array.from(container.querySelectorAll('div.flex')).find(
-        (d) => d.className.includes('justify-') && d.textContent?.includes(text),
-      )!;
-    expect(row('моё').className).toContain('justify-end');
-    // Автор bob (id 2) совпадает с id чата — раньше это сообщение уезжало вправо.
-    expect(row('чужое').className).toContain('justify-start');
+    const { container, root } = await renderChat('42');
+    const row = (id: number) => container.querySelector(`[data-message-id="${id}"]`)!;
+    expect(row(7).textContent).toContain('alice');
+    expect(row(8).textContent).not.toContain('alice');
+    expect(row(8).getAttribute('data-author')).toBe('alice');
+    expect(row(9).textContent).toContain('bob');
     act(() => root.unmount());
+  });
+
+  it('текст сообщения — markdown: разметка, код, упоминание; картинка — ссылкой', async () => {
+    const chat = makeChat({
+      ...openChat(),
+      participants: [{ id: 1, name: 'alice' }],
+      messages: [
+        {
+          id: 7,
+          body: '## Готово\n\n**важно** `cargo test`\nвторая строка для @alice и @nobody\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![схема](http://evil.test/x.png?d=1)',
+          author_id: 1,
+          created_at: '2026-09-06T10:00:00Z',
+        },
+      ],
+    });
+    vi.mocked(loadChatDetail).mockResolvedValue(chat);
+    const { container, root } = await renderChat('42');
+    const md = container.querySelector('.chat-md')!;
+    expect(md.querySelector('h2')?.textContent).toBe('Готово');
+    expect(md.querySelector('strong')?.textContent).toBe('важно');
+    expect(md.querySelector('code')?.textContent).toBe('cargo test');
+    expect(md.querySelector('br')).not.toBeNull();
+    expect(md.querySelector('table')).not.toBeNull();
+    // Выделен только существующий пользователь.
+    expect([...md.querySelectorAll('.mention')].map((m) => m.textContent)).toEqual(['@alice']);
+    // Чужая картинка сама не загружается.
+    expect(md.querySelector('img')).toBeNull();
+    expect(md.querySelector('a')?.textContent).toBe('схема');
+    act(() => root.unmount());
+  });
+
+  it('шаги агента свёрнуты в блок: внутри команда и её вывод, репликами они не выглядят', async () => {
+    const step = (id: number, body: string, hidden: string) => ({
+      id,
+      body,
+      hidden,
+      kind: 'step',
+      author_id: 2,
+      origin: 'agent',
+      created_at: '2026-09-06T10:00:00Z',
+    });
+    vi.mocked(loadChatDetail).mockResolvedValue(
+      makeChat({
+        ...openChat(),
+        participants: [{ id: 2, name: 'coder', kind: 'bot' }],
+        messages: [step(1, 'cargo test', '214 passed'), step(2, 'git push', '')],
+      }),
+    );
+    const { container, root } = await renderChat('42');
+    const blocks = container.querySelectorAll('[data-testid="steps"]');
+    expect(blocks).toHaveLength(1);
+    expect((blocks[0] as HTMLDetailsElement).open).toBe(false);
+    const steps = blocks[0].querySelectorAll('[data-testid="step"]');
+    expect(steps).toHaveLength(2);
+    expect(steps[0].textContent).toContain('cargo test');
+    expect(steps[0].textContent).toContain('214 passed');
+    expect(steps[1].textContent).toContain('chat.stepNoOutput');
+    expect(container.querySelectorAll('[data-testid="message"]')).toHaveLength(0);
+    act(() => root.unmount());
+  });
+
+  it('открытый вопрос агента выделен, ответ из него уходит с parent_id', async () => {
+    vi.mocked(loadChatDetail).mockResolvedValue(
+      makeChat({
+        ...openChat(),
+        participants: [{ id: 2, name: 'coder', kind: 'bot' }],
+        messages: [
+          { id: 4, body: 'обычное', author_id: 2, created_at: '2026-09-06T10:00:00Z' },
+          { id: 5, body: 'Сливать?', author_id: 2, created_at: '2026-09-06T10:00:01Z', pending_question: true },
+        ],
+      }),
+    );
+    const { container, root } = await renderChat('42');
+    const questions = container.querySelectorAll('[data-testid="question"]');
+    expect(questions).toHaveLength(1);
+    expect(questions[0].textContent).toContain('Сливать?');
+    await click(button(questions[0], 'chat.reply'));
+    expect(container.querySelector('[data-testid="reply-to"]')?.textContent).toContain('coder: Сливать?');
+    setInput(chatInput(container), 'да');
+    await click(button(container, 'chat.send'));
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'да', parent_id: 5 });
+    // Ответили — следующее сообщение уже обычное.
+    expect(container.querySelector('[data-testid="reply-to"]')).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it('пока агент работает, под лентой видно, чей он', async () => {
+    vi.mocked(loadChatDetail).mockResolvedValue(
+      makeChat({ ...openChat(), workers: [{ id: 2, name: 'coder', kind: 'bot' }] }),
+    );
+    const { container, root } = await renderChat('42');
+    expect(container.querySelector('[data-testid="working"]')).not.toBeNull();
+    act(() => root.unmount());
+  });
+
+  it('в закрытом чате нет ни поля ввода, ни действий у сообщений', async () => {
+    vi.mocked(loadChatDetail).mockResolvedValue(
+      makeChat({
+        ...openChat(),
+        state: 'CLOSED',
+        messages: [{ id: 4, body: 'текст', author_id: 1, created_at: '2026-09-06T10:00:00Z' }],
+      }),
+    );
+    const { container, root } = await renderChat('42');
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelector('[data-testid="read-only"]')?.textContent).toBe('chat.closedReadOnly');
+    expect(button(container, 'chat.reply')).toBeUndefined();
+    act(() => root.unmount());
+  });
+
+  it('показанные сообщения отмечаются прочитанными — до последнего, включая нити', async () => {
+    vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
+    const { root } = await renderChat('42');
+    expect(http.post).toHaveBeenCalledWith('/chats/42/read', { message_id: 20 });
+    act(() => root.unmount());
+  });
+
+  it('закрыть чат может владелец — с подтверждением; остальным кнопки нет', async () => {
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), created_by_id: 1 }));
+    const own = await renderChat('42');
+    await click(button(own.container, 'chat.closeChat'));
+    expect(http.post).not.toHaveBeenCalledWith('/chats/42/close', {});
+    await click(button(document.querySelector('[role="dialog"]')!, 'chat.closeChat'));
+    expect(http.post).toHaveBeenCalledWith('/chats/42/close', {});
+    act(() => own.root.unmount());
+
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), created_by_id: 2 }));
+    const other = await renderChat('42');
+    expect(button(other.container, 'chat.closeChat')).toBeUndefined();
+    act(() => other.root.unmount());
+  });
+
+  it('неотправленный текст остаётся у своего чата', async () => {
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), id: 77 }));
+    const first = await renderChat('77');
+    setInput(chatInput(first.container), 'черновик');
+    act(() => first.root.unmount());
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), id: 78 }));
+    const other = await renderChat('78');
+    expect(chatInput(other.container).value).toBe('');
+    act(() => other.root.unmount());
+    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), id: 77 }));
+    const again = await renderChat('77');
+    expect(chatInput(again.container).value).toBe('черновик');
+    act(() => again.root.unmount());
   });
 
   it('артефакты сообщения приходят в детали чата — без запроса на каждое сообщение', async () => {
@@ -323,7 +481,11 @@ describe('ChatPage', () => {
           author_id: 1,
           created_at: '2026-09-06T10:00:00Z',
           share_of_id: null,
-          artifacts: [{ kind: 'result', title: 'Ответ агента', content: 'итог' }],
+          artifacts: [
+            { kind: 'review', title: 'review.md', content: 'итог' },
+            // Рантайм повторяет ответ артефактом — второй раз его не показываем.
+            { kind: 'result', title: 'Ответ агента', content: 'готово' },
+          ],
         },
         { id: 8, body: 'без артефактов', author_id: 1, created_at: '2026-09-06T10:00:01Z', share_of_id: null },
       ],
@@ -333,7 +495,8 @@ describe('ChatPage', () => {
     await act(async () => {});
     const arts = container.querySelectorAll('[data-testid="artifact"]');
     expect(arts).toHaveLength(1);
-    expect(arts[0].textContent).toContain('Ответ агента: итог');
+    expect(arts[0].textContent).toContain('review.md');
+    expect(arts[0].textContent).toContain('итог');
     const artifactCalls = vi
       .mocked(http.get)
       .mock.calls.filter(([url]) => String(url).includes('/artifacts'));
@@ -375,7 +538,7 @@ describe('ChatPage', () => {
     act(() => root.unmount());
   });
 
-  it('раскрытая нить показывает свои сообщения, и в неё можно писать', async () => {
+  it('открытая справа нить показывает свои сообщения, и в неё можно писать', async () => {
     vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
     const { container, root } = await renderChat('42');
     await act(async () => {});
@@ -385,7 +548,7 @@ describe('ChatPage', () => {
     act(() => toggle!.click());
     await act(async () => {});
     expect(container.textContent).toContain('Что падает?');
-    expect(container.querySelector('input[placeholder*="chat.threadMessagePlaceholder"]')).not.toBeNull();
+    expect(panel(container)?.querySelector('textarea[placeholder="chat.threadMessagePlaceholder"]')).not.toBeNull();
     expect(container.textContent).toContain('chat.toParent');
     act(() => root.unmount());
   });
@@ -412,11 +575,7 @@ describe('ChatPage', () => {
     const body = container.querySelector<HTMLTextAreaElement>('textarea[placeholder="chat.firstMessagePlaceholder"]');
     setInput(title!, 'Обсуждение');
     setInput(body!, 'Что падает?');
-    act(() => {
-      [...container.querySelectorAll('button')]
-        .find((b) => b.textContent?.trim() === 'chat.start')!
-        .click();
-    });
+    await click(container.querySelector('form button[type="submit"]')!);
     await act(async () => {});
     expect(http.post).toHaveBeenCalledWith('/messages/5/thread', {
       title: 'Обсуждение',
@@ -453,13 +612,8 @@ describe('ChatPage', () => {
     expect(reply).toBeTruthy();
     act(() => reply!.click());
     await act(async () => {});
-    const body = container.querySelector<HTMLTextAreaElement>('textarea[placeholder="chat.replyPlaceholder"]');
-    setInput(body!, 'Порт 8080');
-    act(() => {
-      [...container.querySelectorAll('button')]
-        .find((b) => b.textContent?.trim() === 'chat.send')!
-        .click();
-    });
+    setInput(chatInput(container), 'Порт 8080');
+    await click(button(container, 'chat.send'));
     await act(async () => {});
     expect(http.post).toHaveBeenCalledWith('/chats/42/messages', {
       body: 'Порт 8080',
@@ -468,7 +622,7 @@ describe('ChatPage', () => {
     act(() => root.unmount());
   });
 
-  it('внутри раскрытой нити от сообщения можно начать вложенную нить', async () => {
+  it('внутри открытой нити от сообщения можно начать вложенную нить', async () => {
     vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
     const { container, root } = await renderChat('42');
     await act(async () => {});
@@ -488,11 +642,7 @@ describe('ChatPage', () => {
     const body = container.querySelector<HTMLTextAreaElement>('textarea[placeholder="chat.firstMessagePlaceholder"]');
     setInput(title!, 'Вложенная');
     setInput(body!, 'глубже');
-    act(() => {
-      [...container.querySelectorAll('button')]
-        .find((b) => b.textContent?.trim() === 'chat.start')!
-        .click();
-    });
+    await click(container.querySelector('form button[type="submit"]')!);
     await act(async () => {});
     expect(http.post).toHaveBeenCalledWith('/messages/20/thread', {
       title: 'Вложенная',
@@ -501,7 +651,7 @@ describe('ChatPage', () => {
     act(() => root.unmount());
   });
 
-  it('клик по ссылке в сообщении родителя раскрывает нить у сообщения-источника', async () => {
+  it('клик по ссылке в сообщении родителя открывает нить сообщения-источника', async () => {
     vi.mocked(loadChatDetail).mockResolvedValue(
       makeChat({
         id: 42,
@@ -718,11 +868,11 @@ describe('ChatPage', () => {
     setInput(input, '/rev');
     keyDown(input, 'Enter');
     expect(input.value).toBe('/review ');
-    expect(chat.action).not.toHaveBeenCalled();
+    expect(sentMessages()).toHaveLength(0);
 
     setInput(input, 'привет');
     keyDown(input, 'Enter');
-    expect(chat.action).toHaveBeenCalledWith('messages', { body: 'привет' });
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'привет' });
     act(() => root.unmount());
   });
 
@@ -738,7 +888,7 @@ describe('ChatPage', () => {
     keyDown(input, 'Escape');
     expect(container.querySelector('ul[role="listbox"]')).toBeNull();
     expect(input.value).toBe('/rev');
-    expect(chat.action).not.toHaveBeenCalled();
+    expect(sentMessages()).toHaveLength(0);
     act(() => root.unmount());
   });
 
@@ -772,7 +922,7 @@ describe('ChatPage', () => {
     keyDown(input, 'Enter');
     // В отправленном теле «/имя» сохраняется (пробел после него send срезает) —
     // ядро по нему заполнит скрытую часть, как и для введённого вручную.
-    expect(chat.action).toHaveBeenCalledWith('messages', { body: '/review' });
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: '/review' });
     act(() => root.unmount());
   });
 
@@ -932,11 +1082,11 @@ describe('ChatPage', () => {
     setInput(input, '@al');
     keyDown(input, 'Enter');
     expect(input.value).toBe('@alice ');
-    expect(chat.action).not.toHaveBeenCalled();
+    expect(sentMessages()).toHaveLength(0);
 
     setInput(input, 'привет');
     keyDown(input, 'Enter');
-    expect(chat.action).toHaveBeenCalledWith('messages', { body: 'привет' });
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'привет' });
     act(() => root.unmount());
   });
 
@@ -951,7 +1101,7 @@ describe('ChatPage', () => {
     keyDown(input, 'Escape');
     expect(container.querySelector('ul[role="listbox"]')).toBeNull();
     expect(input.value).toBe('@al');
-    expect(chat.action).not.toHaveBeenCalled();
+    expect(sentMessages()).toHaveLength(0);
     act(() => root.unmount());
   });
 
@@ -965,7 +1115,7 @@ describe('ChatPage', () => {
     keyDown(input, 'Tab');
     expect(input.value).toBe('@alice ');
     keyDown(input, 'Enter');
-    expect(chat.action).toHaveBeenCalledWith('messages', { body: '@alice' });
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: '@alice' });
     act(() => root.unmount());
   });
 
@@ -985,9 +1135,7 @@ describe('ChatPage', () => {
       );
     });
     await act(async () => {});
-    const back = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('common.back'),
-    );
+    const back = button(container, 'common.back');
     expect(back).toBeTruthy();
     await act(async () => back!.click());
     expect(container.querySelector('[data-testid="chat-list-route"]')).toBeTruthy();

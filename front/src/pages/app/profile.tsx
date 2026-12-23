@@ -6,6 +6,31 @@ import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
 import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
 import me from '@/services/me';
+import { theme, type ThemeChoice } from '@/utils/theme';
+
+const ThemeSwitcher = observer(() => {
+  const { t } = useTranslation();
+  const options: Array<{ value: ThemeChoice; label: string }> = [
+    { value: 'light', label: t('profile.themeLight') },
+    { value: 'dark', label: t('profile.themeDark') },
+    { value: 'system', label: t('profile.themeSystem') },
+  ];
+  return (
+    <div className="flex flex-wrap gap-1" data-testid="theme-switcher">
+      {options.map(({ value, label }) => (
+        <Button
+          key={value}
+          size="sm"
+          variant={theme.choice === value ? 'primary' : 'ghost'}
+          aria-pressed={theme.choice === value}
+          onClick={() => theme.set(value)}
+        >
+          {label}
+        </Button>
+      ))}
+    </div>
+  );
+});
 
 const ProfilePage = observer(() => {
   const { t } = useTranslation();
@@ -29,6 +54,12 @@ const ProfilePage = observer(() => {
         <CardTitle>{t('profile.language')}</CardTitle>
         <div className="mt-2">
           <LanguageSwitcher />
+        </div>
+      </Card>
+      <Card>
+        <CardTitle>{t('profile.theme')}</CardTitle>
+        <div className="mt-2">
+          <ThemeSwitcher />
         </div>
       </Card>
       {user && (

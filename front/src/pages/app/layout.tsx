@@ -61,7 +61,13 @@ const AuthorizedLayout = observer(() => {
     <AppContext.Provider value={{ activeProject }}>
       <div className="flex h-dvh overflow-hidden">
         <AppSidebar />
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Телефон: на /chat весь экран занимает список чатов в сайдбаре. */}
+        <div
+          className={cn(
+            'min-w-0 flex-1 flex-col overflow-hidden md:flex',
+            /^\/chat\/?$/.test(location.pathname) ? 'hidden' : 'flex',
+          )}
+        >
           <BotLoginWarning />
           <main
             className={cn(

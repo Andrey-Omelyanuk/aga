@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import NotFoundPage from './pages/404';
 import './index.css';
 import './i18n/config';
+import { theme } from './utils/theme';
 
 const AppLayout = lazy(() => import('./pages/app/layout'));
 const ProjectsPage = lazy(() => import('./pages/app/projects'));
@@ -19,6 +20,8 @@ const FilesPage = lazy(() => import('./pages/app/files'));
 const ChangesPage = lazy(() => import('./pages/app/changes'));
 const ChatPage = lazy(() => import('./pages/app/chat'));
 const ProfilePage = lazy(() => import('./pages/app/profile'));
+
+theme.init();
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <BrowserRouter>

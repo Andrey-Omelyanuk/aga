@@ -1,55 +1,46 @@
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/tabs';
-import { MessageList } from '@/components/chat/MessageList';
-import { UserName } from '@/components/core/UserName';
-import { Chat, collectThreadIds, loadChatDetail, messageApi } from '@/models/chat';
-import { coreFilesApi } from '@/models/files';
+import { ChatHeader } from '@/components/chat/ChatHeader';
+import { Composer } from '@/components/chat/Composer';
+import { MessageFeed } from '@/components/chat/MessageFeed';
+import { ThreadPanel, type ThreadOrigin } from '@/components/chat/ThreadPanel';
+import {
+  Chat,
+  chatApi,
+  collectThreadIds,
+  lastMessageId,
+  loadChatDetail,
+  threadAt,
+  type ChatMessage,
+} from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
+import { AppContext } from '@/store-hooks';
 import { useQuery } from '@/utils/mobx';
 import pub_sub from '@/services/pub-sub';
-import { cn } from '@/lib/utils';
-import { toaster } from '@/utils/toaster';
 import { throttle } from '@/utils/throttle';
 
-// Начало последнего слова в тексте: всё после последнего пробельного символа
-// (пробела или перевода строки). Сокращение подсказывается, когда текущее
-// слово начинается с «/».
-function lastWordStart(text: string): number {
-  for (let i = text.length - 1; i >= 0; i--) {
-    if (/\s/.test(text[i])) return i + 1;
-  }
-  return 0;
-}
-
-// Пункт подсказки: имя для дополнения и необязательная подсказка (у сокращений
-// — их текст, у участников её нет).
-interface MentionItem {
-  id: number;
-  name: string;
-  hint?: string;
-  /** Вид пользователя у `@`-подсказки: у бота — значок. */
-  kind?: string;
+/** Открытая справа нить: путь id от корня чата; `draftFrom` — сообщение, от
+ *  которого человек начинает новую нить (на уровне `path`). */
+interface OpenThread {
+  path: number[];
+  draftFrom: ChatMessage | null;
 }
 
 const ChatPage = observer(() => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const { t } = useTranslation();
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const [draft, setDraft] = useState('');
+  const projects = useContext(AppContext)?.activeProject.options?.items ?? [];
   const [currentChat, setCurrentChat] = useState<Chat | null>(null);
   const currentChatRef = useRef<Chat | null>(null);
   currentChatRef.current = currentChat;
-  const [sending, setSending] = useState(false);
-  // Файл к следующему сообщению: прикрепляется после отправки (автор —
-  // тот же человек, файл ложится в файлы чата).
-  const [attachment, setAttachment] = useState<File | null>(null);
-  const attachInput = useRef<HTMLInputElement>(null);
+  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [openThread, setOpenThread] = useState<OpenThread | null>(null);
 
   const chatId = id !== undefined && /^\d+$/.test(id) ? Number(id) : null;
   // Открытый сейчас чат: ответы запросов, начатых в другом чате, не должны
@@ -60,270 +51,176 @@ const ChatPage = observer(() => {
   const [shortcuts] = useQuery(Shortcut, { autoupdate: true });
   const [users] = useQuery(User, { autoupdate: true });
 
-  const loadDetail = useCallback(
-    (id: number, onDone?: (c: Chat) => void) => {
-      void loadChatDetail(id).then(onDone).catch(() => {});
-    },
-    [],
-  );
+  const reload = useCallback(async () => {
+    if (chatId === null) return;
+    try {
+      const chat = await loadChatDetail(chatId);
+      if (chatIdRef.current === chatId) setCurrentChat(chat);
+    } catch {
+      // Чат остаётся прежним: перечитает следующее событие.
+    }
+  }, [chatId]);
 
   // Текущий чат: GET /chats/:id. Обновления — по websocket (centrifuge,
   // общий канал common): на событие нового сообщения перезагружаем деталь
   // открытого чата и список чатов. Опроса по таймеру больше нет.
   useEffect(() => {
-    if (chatId === null) {
-      setCurrentChat(null);
-      return;
-    }
-    let cancelled = false;
-    const load = () =>
-      loadChatDetail(chatId)
-        .then((c) => {
-          if (!cancelled) setCurrentChat(c);
-        })
-        .catch(() => {});
-    void load();
+    setReplyTo(null);
+    setOpenThread(null);
+    setCurrentChat(null);
+    if (chatId === null) return;
+    void reload();
     // Всплеск событий (агент публикует шаги один за другим) — не по запросу на
     // событие: первое перезагружает сразу, остальные в окне — одним повтором.
-    const reloadDetail = throttle(() => void load(), 500);
+    const reloadDetail = throttle(() => void reload(), 500);
     const unsubscribe = pub_sub.on_message((data: any) => {
       // Событие приходит и для самих нитей (их id — тоже чаты): перезагружаем
       // открытый чат, если сообщение появилось в нём или в одной из его нитей.
-      const open = currentChatRef.current;
-      const threadIds = collectThreadIds(open?.threads ?? []);
+      const threadIds = collectThreadIds(currentChatRef.current?.threads ?? []);
       if (data?.chat_id === chatId || threadIds.includes(data?.chat_id)) reloadDetail();
     });
     return () => {
-      cancelled = true;
       reloadDetail.cancel();
       unsubscribe();
     };
-  }, [chatId]);
+  }, [chatId, reload]);
 
+  // Показанное прочитано — но только пока вкладка видна: пришедшее в фоне
+  // отметится, когда человек вернётся.
+  const lastId = currentChat ? lastMessageId(currentChat.messages, currentChat.threads) : 0;
   useEffect(() => {
-    if (inputRef.current) inputRef.current.focus();
-  }, [chatId]);
+    if (!currentChat || !lastId) return;
+    let done = false;
+    const mark = () => {
+      if (done || document.visibilityState === 'hidden') return;
+      done = true;
+      chatApi
+        .markRead(currentChat.id, lastId)
+        .then(() => {
+          currentChat.unread = 0;
+        })
+        .catch(() => {});
+    };
+    mark();
+    document.addEventListener('visibilitychange', mark);
+    return () => document.removeEventListener('visibilitychange', mark);
+  }, [currentChat, lastId]);
 
-  // Черновик очищается только после успешной отправки: при ошибке текст
-  // остаётся в поле (раньше пропадал). Повторный клик во время отправки — нет.
-  const send = async () => {
-    const body = draft.trim() || (attachment ? `📎 ${attachment.name}` : '');
-    if (!body || chatId === null || !currentChat || sending) return;
-    setSending(true);
-    try {
-      if (attachment) {
-        const sent = (await messageApi.send(chatId, body)).data as { message: { id: number } };
-        try {
-          await coreFilesApi.attach(sent.message.id, attachment.name, attachment);
-        } catch {
-          toaster.show({ message: t('files.attachError'), intent: 'danger' });
-        }
-        setAttachment(null);
-        if (attachInput.current) attachInput.current.value = '';
-      } else {
-        await currentChat.action('messages', { body });
-      }
-      if (chatIdRef.current === chatId) setDraft('');
-      const c = await loadChatDetail(chatId);
-      if (chatIdRef.current === chatId) setCurrentChat(c);
-    } catch {
-      toaster.show({ message: t('chat.sendFailed'), intent: 'danger' });
-    } finally {
-      setSending(false);
-    }
+  if (!currentChat) {
+    return (
+      <EmptyState>
+        <p>{chatId === null ? t('chat.selectOrNewSession') : t('common.loading')}</p>
+      </EmptyState>
+    );
+  }
+
+  const canWrite = currentChat.can_write !== false && currentChat.state === 'OPEN';
+  const project = projects.find((p) => p.id === currentChat.project_id);
+  const readOnlyReason =
+    currentChat.state !== 'OPEN'
+      ? t('chat.closedReadOnly')
+      : project?.frozen
+        ? t('sessions.projectFrozen')
+        : t('chat.readOnly');
+
+  const nameOf = (userId: number) =>
+    currentChat.participants.find((p) => p.id === userId)?.name ??
+    users.items.find((u) => u.id === userId)?.name ??
+    `#${userId}`;
+
+  // Открытая нить и сообщение, от которого она началась (в родителе).
+  const path = openThread?.path ?? [];
+  const draftFrom = openThread?.draftFrom ?? null;
+  const thread = path.length > 0 && !draftFrom ? threadAt(currentChat.threads, path) : null;
+  const parentMessages =
+    path.length > 1
+      ? (threadAt(currentChat.threads, path.slice(0, -1))?.messages ?? [])
+      : currentChat.messages;
+  const originMessage =
+    draftFrom ?? parentMessages.find((m) => m.id === thread?.start_message_id) ?? null;
+  const origin: ThreadOrigin | null = originMessage && {
+    author: nameOf(originMessage.author_id),
+    message: originMessage,
   };
 
-  const reloadDetail = () => {
-    if (chatId === null) return;
-    const id = chatId;
-    loadDetail(id, (c) => {
-      if (chatIdRef.current === id) setCurrentChat(c);
-    });
-  };
-
-  // Автодополнение при вводе: «/» — сокращения (перечень с Config → Shortcuts),
-  // «@» — люди: сначала участники открытого чата, затем остальные пользователи
-  // (упоминание `@имя` зовёт того, кого спрашивают, — в том числе агента,
-  // который обслуживает пользователя; агентов-участников в список не берём). Список
-  // фильтруется по мере набора, Tab/Enter дополняет до «/имя » / «@имя »
-  // (пробел вставляется сам). Escape прячет список, не трогая текст.
-  const wordStart = lastWordStart(draft);
-  const currentWord = draft.slice(wordStart);
-  const trigger = currentWord.startsWith('/') ? '/' : currentWord.startsWith('@') ? '@' : null;
-  const queryPart = trigger !== null ? currentWord.slice(1) : null;
-
-  const matches = useMemo<MentionItem[]>(() => {
-    if (queryPart === null) return [];
-    const q = queryPart.toLowerCase();
-    if (trigger === '/') {
-      return shortcuts.items
-        .filter((s) => s.name.toLowerCase().startsWith(q))
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((s) => ({ id: s.id, name: s.name, hint: s.content }));
-    }
-    if (trigger === '@') {
-      const people = (list: Array<{ id: number; name: string; kind?: string }>) =>
-        list
-          .filter((p) => p.kind !== 'agent')
-          .filter((p) => p.name.toLowerCase().startsWith(q))
-          .sort((a, b) => a.name.localeCompare(b.name));
-      const participants = people(currentChat?.participants ?? []);
-      const others = people(users.items).filter(
-        (u) => !participants.some((p) => p.id === u.id),
-      );
-      return [...participants, ...others].map((p) => ({ id: p.id, name: p.name, kind: p.kind }));
-    }
-    return [];
-  }, [queryPart, trigger, shortcuts.items, users.items, currentChat?.participants]);
-
-  const [dismissed, setDismissed] = useState(false);
-  const [highlight, setHighlight] = useState(0);
-  useEffect(() => {
-    // Новое слово — сброс: список снова открыт, выбор на первом пункте.
-    setDismissed(false);
-    setHighlight(0);
-  }, [queryPart]);
-
-  const listOpen = !dismissed && queryPart !== null && matches.length > 0;
-  const selected = matches.length > 0 ? matches[Math.min(highlight, matches.length - 1)] : null;
-
-  const complete = (item: MentionItem) => {
-    const value = `${draft.slice(0, wordStart)}${trigger}${item.name} `;
-    setDraft(value);
-    const el = inputRef.current;
-    if (el) {
-      // Каретку — в конец вставленного «/имя »/«@имя », дальше печатается текст.
-      requestAnimationFrame(() => el.setSelectionRange(value.length, value.length));
-      el.focus();
-    }
-  };
-
-  const onInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (listOpen && e.key === 'Tab') {
-      e.preventDefault();
-      if (selected) complete(selected);
-      return;
-    }
-    if (listOpen && e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      if (selected) complete(selected);
-      return;
-    }
-    if (listOpen && e.key === 'ArrowDown') {
-      e.preventDefault();
-      setHighlight((h) => (h + 1) % matches.length);
-      return;
-    }
-    if (listOpen && e.key === 'ArrowUp') {
-      e.preventDefault();
-      setHighlight((h) => (h - 1 + matches.length) % matches.length);
-      return;
-    }
-    if (listOpen && e.key === 'Escape') {
-      e.preventDefault();
-      setDismissed(true);
-      return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      void send();
-    }
-  };
+  const back = draftFrom
+    ? path.length > 0
+      ? () => setOpenThread({ path, draftFrom: null })
+      : undefined
+    : path.length > 1
+      ? () => setOpenThread({ path: path.slice(0, -1), draftFrom: null })
+      : undefined;
 
   return (
-    <div className="flex h-full flex-col bg-background">
-        <div className="flex items-center gap-2 border-b border-border px-3 py-2 md:hidden">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-2 shrink-0"
-            onClick={() => navigate('/chat')}
-          >
-            ← {t('common.back')}
-          </Button>
-        </div>
-        <div className="flex-1 overflow-y-auto p-3 sm:p-5">
-          {!currentChat ? (
-            <EmptyState>
-              <div className="text-4xl">💬</div>
-              <p>{t('chat.selectOrNewSession')}</p>
-            </EmptyState>
+    <div className="relative flex h-full bg-background">
+      <section className="flex min-w-0 flex-1 flex-col">
+        <ChatHeader
+          chat={currentChat}
+          projectName={project?.name}
+          onBack={() => navigate({ pathname: '/chat', search })}
+          onChanged={() => void reload()}
+        />
+        <MessageFeed
+          feedId={currentChat.id}
+          messages={currentChat.messages}
+          participants={currentChat.participants}
+          users={users.items}
+          threads={currentChat.threads}
+          workers={currentChat.workers}
+          onOpenThread={(next) => setOpenThread({ path: next, draftFrom: null })}
+          actions={
+            canWrite
+              ? {
+                  onReply: setReplyTo,
+                  onStartThread: (m) => setOpenThread({ path: [], draftFrom: m }),
+                }
+              : undefined
+          }
+        />
+        <div className="px-4 pb-4">
+          {canWrite ? (
+            <Composer
+              key={currentChat.id}
+              chatId={currentChat.id}
+              placeholder={t('chat.messagePlaceholder')}
+              participants={currentChat.participants}
+              users={users.items}
+              shortcuts={shortcuts.items}
+              replyTo={replyTo && { author: nameOf(replyTo.author_id), message: replyTo }}
+              onCancelReply={() => setReplyTo(null)}
+              onSent={() => void reload()}
+              hint
+            />
           ) : (
-            <MessageList chat={currentChat} onChanged={reloadDetail} users={users.items} />
+            <p
+              data-testid="read-only"
+              className="mx-auto max-w-[720px] rounded-xl bg-muted px-3 py-2.5 text-center text-sm text-muted-foreground"
+            >
+              {readOnlyReason}
+            </p>
           )}
         </div>
-        <div className="border-t border-border p-2.5 sm:p-3.5">
-          <div className="relative">
-            {listOpen ? (
-              <ul
-                role="listbox"
-                className="absolute bottom-full left-0 mb-1 max-h-48 w-full overflow-y-auto rounded-lg border border-border bg-background py-1 shadow-lg"
-              >
-                {matches.map((item, i) => (
-                  <li
-                    key={item.id}
-                    role="option"
-                    aria-selected={i === highlight}
-                    className={cn(
-                      'flex cursor-pointer gap-2 px-3 py-1.5 text-sm',
-                      i === highlight && 'bg-muted',
-                    )}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      complete(item);
-                    }}
-                    onMouseEnter={() => setHighlight(i)}
-                  >
-                    <span className="shrink-0 font-semibold text-foreground">
-                      {trigger}
-                      <UserName name={item.name} kind={item.kind} />
-                    </span>
-                    {item.hint ? (
-                      <span className="truncate text-xs text-muted-foreground">{item.hint}</span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            {attachment && (
-              <div className="mb-1 text-xs text-muted-foreground" data-testid="pending-attachment">
-                📎 {attachment.name}{' '}
-                <button className="link" onClick={() => setAttachment(null)}>
-                  ✕
-                </button>
-              </div>
-            )}
-            <div className="flex gap-2">
-              <input
-                ref={attachInput}
-                type="file"
-                className="hidden"
-                aria-label={t('files.attach')}
-                onChange={(e) => setAttachment(e.target.files?.[0] ?? null)}
-              />
-              <Button
-                variant="ghost"
-                title={t('files.attach')}
-                aria-label={t('files.attach')}
-                onClick={() => attachInput.current?.click()}
-              >
-                📎
-              </Button>
-              <textarea
-                ref={inputRef}
-                className="min-h-[44px] min-w-0 flex-1 resize-none rounded-lg border border-input bg-transparent px-3 py-2.5 text-base md:text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                placeholder={t('chat.messagePlaceholder')}
-                rows={1}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={onInputKeyDown}
-              />
-              <Button onClick={send} disabled={sending}>
-                {t('chat.send')}
-              </Button>
-            </div>
-          </div>
-        </div>
+      </section>
+      {(thread || draftFrom) && (
+        <ThreadPanel
+          key={draftFrom ? `new-${draftFrom.id}` : thread!.id}
+          thread={thread}
+          origin={origin}
+          users={users.items}
+          shortcuts={shortcuts.items}
+          canWrite={canWrite && (!thread || thread.state === 'OPEN')}
+          onClose={() => setOpenThread(null)}
+          onBack={back}
+          onOpenThread={(next) => setOpenThread({ path: [...path, ...next], draftFrom: null })}
+          onStartThread={(m) => setOpenThread({ path, draftFrom: m })}
+          onStarted={(threadId) => {
+            void reload().then(() =>
+              setOpenThread(threadId ? { path: [...path, threadId], draftFrom: null } : null),
+            );
+          }}
+          onChanged={() => void reload()}
+        />
+      )}
     </div>
   );
 });

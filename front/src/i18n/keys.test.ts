@@ -40,8 +40,9 @@ describe('i18n keys', () => {
   it('every t() key exists in en and ru', () => {
     const missing = [...usedKeys()]
       .flatMap(([key, file]) => [
-        ...(has(en, key) ? [] : [`en: ${key} (${file})`]),
-        ...(has(ru, key) ? [] : [`ru: ${key} (${file})`]),
+        // Ключ с числом (`t(key, { count })`) живёт формами: key_one, key_other….
+        ...(has(en, key) || has(en, `${key}_other`) ? [] : [`en: ${key} (${file})`]),
+        ...(has(ru, key) || has(ru, `${key}_other`) ? [] : [`ru: ${key} (${file})`]),
       ]);
     expect(missing).toEqual([]);
   });
