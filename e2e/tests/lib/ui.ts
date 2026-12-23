@@ -21,57 +21,100 @@ export function profileLink(page: Page): Locator {
   return page.locator('a[title="Профиль"]');
 }
 
-/** Ближайший предок, содержащий кнопку с этим текстом, — форма/строка. */
-export function closestWith(anchor: Locator, button: string): Locator {
-  return anchor.locator(`xpath=ancestor::*[.//button[normalize-space()="${button}"]][1]`);
-}
-
 /** Строки сообщений (data-testid="message"); фильтр по тексту. */
 export function messages(page: Page, text?: string | RegExp): Locator {
   const rows = page.getByTestId('message');
   return text ? rows.filter({ hasText: text }) : rows;
 }
 
-/** Сообщения агента от имени пользователя (по умолчанию alice). Сюда же
- *  попадают шаги агента — команды shell с выводом в «▸ скрытое». */
+/** Сообщения агента от имени пользователя (по умолчанию alice). Шаги агента
+ *  сюда не попадают — они свёрнуты в блок (`openSteps`). */
 export function agentReply(page: Page, text?: string | RegExp, author: UserName = 'alice'): Locator {
   const rows = page.locator(`[data-testid="message"][data-origin="agent"][data-author="${author}"]`);
   return text ? rows.filter({ hasText: text }) : rows;
 }
 
-/** Ответить на сообщение: «↩ ответить» → форма ответа → «Отправить». */
-export async function replyTo(page: Page, message: Locator, body: string) {
-  await message.getByRole('button', { name: '↩ ответить' }).click();
-  const form = closestWith(page.getByPlaceholder('Ответ…'), 'Отправить');
-  await form.getByPlaceholder('Ответ…').fill(body);
-  await form.getByRole('button', { name: 'Отправить' }).click();
+/** Раскрыть последний блок шагов агента и вернуть шаг с этим текстом
+ *  (команда — в заголовке шага, вывод — внутри). */
+export async function openStep(page: Page, text: string, author: UserName = 'alice'): Promise<Locator> {
+  const step = page.locator(`[data-testid="step"][data-author="${author}"]`).filter({ hasText: text }).last();
+  await expect(step).toBeAttached({ timeout: 2 * 60_000 });
+  await step.locator('xpath=..').locator('> summary').click();
+  await step.locator('> summary').click();
+  return step;
 }
 
-/** Боковая панель: в чатах — выбор проекта, его чаты и «+ Новый чат». */
+/** Раскрыть папку проекта на странице «Файлы»: дерево начинается с корня
+ *  станции, проект — в `/work/project`. */
+export async function openProjectFolder(page: Page) {
+  await page.getByRole('button', { name: /📁 work$/ }).click();
+  await page.getByRole('button', { name: /📁 project$/ }).click();
+}
+
+/** Поле ввода основного чата (у открытой нити — своё). */
+export function composer(page: Page): Locator {
+  return page.getByTestId('composer').filter({ has: page.getByPlaceholder('Введите сообщение...') });
+}
+
+/** Нить справа от чата. */
+export function threadPanel(page: Page): Locator {
+  return page.getByTestId('thread-panel');
+}
+
+/** Ссылка на нить под сообщением. */
+export function threadLink(page: Page, title: string): Locator {
+  return page.getByTestId('thread-link').filter({ hasText: title });
+}
+
+/** Ответить на сообщение: «Ответить» → то же поле ввода с пометкой, на что
+ *  ответ → «Отправить». */
+export async function replyTo(page: Page, message: Locator, body: string) {
+  await message.getByRole('button', { name: 'Ответить' }).first().click();
+  await expect(page.getByTestId('reply-to')).toBeVisible();
+  await composer(page).getByRole('textbox').fill(body);
+  await composer(page).getByRole('button', { name: 'Отправить' }).click();
+  await expect(page.getByTestId('reply-to')).toHaveCount(0);
+}
+
+/** Боковая панель: в чатах — выбор проекта, чаты и «Новый чат». */
 export function sidebar(page: Page): Locator {
   return page.getByTestId('sidebar');
 }
 
 /** Чаты проекта: режим чатов, проект выбран в боковой панели. */
 export async function openProjectChats(page: Page, project: string) {
-  await page.goto('/chat');
-  await sidebar(page).locator('select').selectOption({ label: project });
+  const select = sidebar(page).locator('select');
+  // Перезапуск контейнера (50-resilience) меняет сетевые интерфейсы хоста, и
+  // браузер обрывает загрузку (ERR_NETWORK_CHANGED) — тогда открываем заново.
+  await expect(async () => {
+    await page.goto('/chat');
+    await expect(select).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 30_000 });
+  await select.selectOption({ label: project });
   await expect(page).toHaveURL(/[?&]project=\d+/);
 }
 
-/** Открыть сессию проекта mobx-model-ui (её открывает 40-agent-cycle). */
-export async function openSessionChat(page: Page) {
-  await openProjectChats(page, PROJECT);
-  await sidebar(page).getByRole('button', { name: /^Сессия #\d+/ }).click();
-  await expect(page).toHaveURL(/\/chat\/\d+/);
+/** Строка чата в боковой панели. */
+export function chatRow(page: Page, title: string | RegExp): Locator {
+  return sidebar(page).getByTestId('chat-row').filter({ hasText: title });
 }
 
-/** Открыть чат без проекта по адресу: в боковой панели чаты всегда
- *  отобраны по проекту, и «Общего чата» там нет. */
+/** Открыть сессию проекта mobx-model-ui (её открывает 40-agent-cycle): это
+ *  последний чат проекта, название у него — из первого сообщения. */
+export async function openSessionChat(page: Page) {
+  const project = (await api<any[]>('bob', 'GET', '/projects')).find((p) => p.name === PROJECT);
+  const ids = (await api<any[]>('bob', 'GET', '/chats'))
+    .filter((c) => c.project_id === project.id && c.state === 'OPEN')
+    .map((c) => c.id);
+  await page.goto(`/chat/${Math.max(...ids)}`);
+  await expect(composer(page)).toBeVisible();
+}
+
+/** Открыть общий чат из боковой панели: он виден при любом проекте. */
 export async function openChat(page: Page, title: string) {
-  const chat = (await api<any[]>('bob', 'GET', '/chats')).find((c) => c.title === title);
-  await page.goto(`/chat/${chat.id}`);
-  await expect(page.getByPlaceholder('Введите сообщение...')).toBeVisible();
+  await page.goto('/chat');
+  await chatRow(page, title).click();
+  await expect(composer(page)).toBeVisible();
 }
 
 /** Станция на странице Spaces: выбрать в списке, вернуть её детали. Станция
@@ -84,7 +127,7 @@ export async function openSpace(page: Page, ws = 'ws-1'): Promise<Locator> {
 
 /** Сообщение в основной чат (поле ввода внизу страницы). */
 export async function send(page: Page, body: string) {
-  await page.getByPlaceholder('Введите сообщение...').fill(body);
-  await page.getByRole('button', { name: 'Отправить', exact: true }).last().click();
+  await composer(page).getByRole('textbox').fill(body);
+  await composer(page).getByRole('button', { name: 'Отправить' }).click();
   await expect(messages(page, body)).toBeVisible();
 }
