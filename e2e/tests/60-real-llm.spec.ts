@@ -39,8 +39,9 @@ test(`real LLM (${MODEL}): the admin agent creates a file in the station`, async
   });
   const previous = settings(agent);
   const wasAdmin = Boolean(agent.is_admin);
+  // Агентом-админом назначает админ, настраивает агента человек только сам.
   await api('bob', 'POST', `/agents/${agent.id}/admin`, { admin: true });
-  await api('bob', 'PATCH', `/agents/${agent.id}`, {
+  await api('alice', 'PATCH', `/agents/${agent.id}`, {
     ...previous,
     description:
       'Ты агент-админ станции ws-1: работаешь от root через инструмент shell. ' +
@@ -60,12 +61,12 @@ test(`real LLM (${MODEL}): the admin agent creates a file in the station`, async
     // Агент выполнил команду (шаг в чате) и ответил; файл появился в станции.
     await expect(agentReply(bob, FILE).first()).toBeVisible({ timeout: 25 * 60_000 });
     await expect
-      .poll(async () => (await api('bob', 'GET', `/workstations/${ws.id}/tree`)).entries.map((e: any) => e.name), {
+      .poll(async () => (await api('bob', 'GET', `/workstations/${ws.id}/tree?path=work/project`)).entries.map((e: any) => e.name), {
         timeout: 5 * 60_000,
       })
       .toContain(FILE);
   } finally {
     await api('bob', 'POST', `/agents/${agent.id}/admin`, { admin: wasAdmin });
-    await api('bob', 'PATCH', `/agents/${agent.id}`, previous);
+    await api('alice', 'PATCH', `/agents/${agent.id}`, previous);
   }
 });

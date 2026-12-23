@@ -66,10 +66,10 @@ function teamDetails(page: Page) {
   return page.locator('[data-testid^="team-details-"]');
 }
 
-/** «Изменения» станции ws-1 (в сиде — id 1). Ссылки на страницу в
- *  интерфейсе сейчас нет — открываем по адресу. */
+/** «Изменения» станции ws-1. */
 async function openChanges(page: Page) {
-  await page.goto('/spaces/1/changes');
+  const ws1 = await openSpace(page, WS);
+  await ws1.getByRole('link', { name: 'Изменения' }).click();
 }
 
 test('team: bob, the admin, adds reviewer to team ui — the history shows it; alice only looks', async ({ browser }) => {
