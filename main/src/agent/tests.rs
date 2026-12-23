@@ -144,6 +144,42 @@ fn every_command_of_pipeline_and_chain_is_checked() {
     );
 }
 
+#[test]
+fn substitution_inside_double_quotes_is_checked() {
+    let tools: Vec<String> = ["git", "cat", "ls", "date"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let rm = || Err("rm".to_string());
+    assert_eq!(command_allowed(&tools, r#"echo "$(rm x)""#), rm());
+    assert_eq!(command_allowed(&tools, r#"echo "a `rm x` b""#), rm());
+    assert_eq!(
+        command_allowed(&tools, r#"echo "$(git log "$(rm x)")""#),
+        rm()
+    );
+    assert_eq!(command_allowed(&tools, r#"echo "${A:-$(rm x)}""#), rm());
+    assert_eq!(command_allowed(&tools, r#"X="$(rm x)" ls"#), rm());
+    assert_eq!(command_allowed(&tools, r#"echo "$( (ls) && rm x)""#), rm());
+    assert_eq!(command_allowed(&tools, r#"ls > "$(rm x)""#), rm());
+    assert_eq!(command_allowed(&tools, r#"echo "$(date)"; rm x"#), rm());
+    // Разрешённые команды в подстановке — можно, текст вокруг — не команды.
+    assert!(command_allowed(&tools, r#"echo "rm: $(date) (rm)" rm"#).is_ok());
+    assert!(command_allowed(&tools, r#"X="$(git rev-parse HEAD)/rm" ls"#).is_ok());
+    // Экранированное, в одинарных кавычках и арифметика — не подстановка.
+    assert!(command_allowed(&tools, r#"echo "\$(rm x) \`rm\`" '$(rm x)'"#).is_ok());
+    assert!(command_allowed(&tools, r#"echo "$((1 + 2))""#).is_ok());
+    // Частый приём моделей: сообщение коммита из heredoc с кавычками и скобками.
+    let commit = "git commit -m \"$(cat <<'EOF'\nfix: don't rm (a) :)\nrm x\nEOF\n)\" && ls";
+    assert!(command_allowed(&tools, commit).is_ok());
+    assert_eq!(command_allowed(&tools, &format!("{commit}; rm x")), rm());
+    // Имя команды из подстановки не проверить — отказ.
+    assert!(command_allowed(&tools, "$(git config x) y").is_err());
+    assert!(command_allowed(&tools, r#""$(git config x)" y"#).is_err());
+    assert!(command_allowed(&tools, &"(".repeat(1_000_000)).is_err());
+    // Незакрытые кавычки и подстановки не зацикливают разбор.
+    assert!(command_allowed(&tools, r#"echo "$(ls"#).is_ok());
+}
+
 #[tokio::test]
 async fn chat_name_tells_the_model_who_it_is() {
     let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
