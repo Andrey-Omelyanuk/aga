@@ -137,6 +137,7 @@ impl ChatStore {
             r#"
             CREATE TABLE IF NOT EXISTS workstation_env (
                 workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
+                project_id INTEGER,
                 name TEXT NOT NULL,
                 value TEXT NOT NULL,
                 is_secret INTEGER NOT NULL DEFAULT 0,
@@ -383,6 +384,9 @@ impl ChatStore {
             .ensure_column("station_tokens", "chat_id", "chat_id INTEGER")
             .await?;
 
+        // Переменная станции помнит проект, от которого передана.
+        store.migrate_station_env_project().await?;
+
         // Деактивированный пользователь входит и читает, но никуда не пишет.
         store
             .ensure_column("chat_users", "active", "active INTEGER NOT NULL DEFAULT 1")
@@ -403,6 +407,39 @@ impl ChatStore {
         }
 
         Ok(store)
+    }
+
+    /// Проект переменных станции в старой БД — первое, что даёт один ответ:
+    /// единственный проект с таким именем и значением; единственный с таким
+    /// именем; проект остальных переменных станции, если у него есть это имя.
+    /// Иначе проект остаётся неизвестным до следующей передачи на станцию.
+    async fn migrate_station_env_project(&self) -> Result<(), sqlx::Error> {
+        if self
+            .table_has_column("workstation_env", "project_id")
+            .await?
+        {
+            return Ok(());
+        }
+        self.ensure_column("workstation_env", "project_id", "project_id INTEGER")
+            .await?;
+        if Self::table_exists(&self.pool, "project_env").await? {
+            for candidate in [
+                "p.value = workstation_env.value",
+                "1 = 1",
+                "p.project_id IN (SELECT o.project_id FROM workstation_env o \
+                 WHERE o.workstation_id = workstation_env.workstation_id)",
+            ] {
+                sqlx::query(&format!(
+                    "UPDATE workstation_env SET project_id = \
+                     (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(p.project_id) END \
+                      FROM project_env p WHERE p.name = workstation_env.name AND {candidate}) \
+                     WHERE project_id IS NULL"
+                ))
+                .execute(&self.pool)
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Уникальность имён пользователей. Старые БД могли накопить тёзок —

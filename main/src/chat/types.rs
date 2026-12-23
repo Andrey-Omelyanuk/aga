@@ -220,3 +220,13 @@ pub enum StationError {
     #[error("база данных: {0}")]
     Db(#[from] sqlx::Error),
 }
+
+/// Переменная в окружении станции. `project_id` — проект, от которого она
+/// передана; нет — передана до того, как ядро стало это запоминать.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationVar {
+    pub workstation_id: i64,
+    pub project_id: Option<i64>,
+    pub name: String,
+    pub value: String,
+}

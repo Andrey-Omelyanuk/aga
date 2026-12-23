@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use base64::Engine;
+use serde::Serialize;
 use tokio::process::Command;
 
 /// Предел времени git-операции ядра с внешним репозиторием: зависший сервер
@@ -39,6 +40,61 @@ pub enum GitError {
     NotFastForward(String),
     #[error("{0}")]
     Failed(String),
+}
+
+/// Ветка репозитория проекта и её последний коммит.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Branch {
+    pub name: String,
+    /// Короткий sha последнего коммита.
+    pub commit: String,
+    pub subject: String,
+    pub author: String,
+    /// Дата коммита (ISO 8601).
+    pub date: String,
+}
+
+/// Части адреса со схемой: схема, данные входа (до `@`), хост с портом и
+/// остальное. Не `схема://…` — None.
+fn url_parts(url: &str) -> Option<(&str, Option<&str>, &str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    Some(match authority.rsplit_once('@') {
+        Some((login, host)) => (scheme, Some(login), host, path),
+        None => (scheme, None, authority, path),
+    })
+}
+
+/// Адрес для показа — без пароля и токена: адрес внешнего репозитория видят
+/// все участники. Имя пользователя остаётся только у ssh (`git@`): в http(s)
+/// на его месте часто стоит токен.
+pub fn public_url(url: &str) -> String {
+    let Some((scheme, Some(login), host, path)) = url_parts(url) else {
+        return url.to_string();
+    };
+    let user = login.split(':').next().unwrap_or_default();
+    if scheme.to_ascii_lowercase().starts_with("http") || user.is_empty() {
+        format!("{scheme}://{host}{path}")
+    } else {
+        format!("{scheme}://{user}@{host}{path}")
+    }
+}
+
+/// Куда уходит ключ при обмене с этим адресом: протокол и хост. Поменялось —
+/// прежний ключ для нового адреса не годится. Путь на диске — без хоста.
+pub fn key_target(url: &str) -> (String, String) {
+    if let Some((scheme, _, host, _)) = url_parts(url) {
+        return (scheme.to_ascii_lowercase(), host.to_ascii_lowercase());
+    }
+    match url.split_once(':') {
+        // scp-форма `user@host:path` — тот же ssh.
+        Some((login, _)) if !url.starts_with('/') => {
+            let host = login.rsplit('@').next().unwrap_or(login);
+            ("ssh".into(), host.to_ascii_lowercase())
+        }
+        _ => ("file".into(), String::new()),
+    }
 }
 
 impl GitHost {
@@ -132,6 +188,38 @@ impl GitHost {
         .await;
         let _ = std::fs::remove_dir_all(&work);
         result.map(|_| ())
+    }
+
+    /// Ветки репозитория проекта, недавние — первыми, и ветка по умолчанию.
+    pub async fn branches(&self, project_id: i64) -> Result<(String, Vec<Branch>), GitError> {
+        let repo = self.repo_path(project_id);
+        let head = git_in(&repo, &["symbolic-ref", "--short", "HEAD"], &[]).await?;
+        let out = git_in(
+            &repo,
+            &[
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(refname:lstrip=2)%1f%(objectname:short)%1f%(authorname)%1f\
+                 %(committerdate:iso-strict)%1f%(contents:subject)",
+                "refs/heads",
+            ],
+            &[],
+        )
+        .await?;
+        let branches = out
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(5, '\u{1f}').map(str::to_string);
+                Some(Branch {
+                    name: parts.next()?,
+                    commit: parts.next()?,
+                    author: parts.next()?,
+                    date: parts.next()?,
+                    subject: parts.next()?,
+                })
+            })
+            .collect();
+        Ok((head.trim().to_string(), branches))
     }
 
     /// Отправить ветку репозитория проекта во внешний репозиторий.
@@ -345,6 +433,42 @@ async fn git_status_in(dir: &Path, args: &[&str]) -> Result<bool, GitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_url_has_no_password_or_token() {
+        for (url, shown) in [
+            ("https://github.com/a/b.git", "https://github.com/a/b.git"),
+            (
+                "https://me:tok@github.com/a/b.git",
+                "https://github.com/a/b.git",
+            ),
+            (
+                "https://tok@github.com/a/b.git",
+                "https://github.com/a/b.git",
+            ),
+            (
+                "HTTPS://tok@github.com/a@b.git",
+                "HTTPS://github.com/a@b.git",
+            ),
+            ("ssh://git@host:22/a/b.git", "ssh://git@host:22/a/b.git"),
+            ("ssh://git:pw@host/a/b.git", "ssh://git@host/a/b.git"),
+            ("git@github.com:a/b.git", "git@github.com:a/b.git"),
+            ("/srv/repo@v1", "/srv/repo@v1"),
+        ] {
+            assert_eq!(public_url(url), shown);
+        }
+    }
+
+    #[test]
+    fn key_target_is_protocol_and_host() {
+        let same = |a: &str, b: &str| key_target(a) == key_target(b);
+        assert!(same("https://h.com/a.git", "https://H.com/b.git"));
+        assert!(same("git@h.com:a/b.git", "ssh://git@h.com/c.git"));
+        assert!(!same("https://h.com/a.git", "https://evil.com/a.git"));
+        // Токен не должен уйти открытым текстом, а SSH-ключ — паролем.
+        assert!(!same("https://h.com/a.git", "http://h.com/a.git"));
+        assert!(!same("git@h.com:a/b.git", "https://h.com/a/b.git"));
+    }
 
     #[test]
     fn branch_names_safe_for_refspec_only() {

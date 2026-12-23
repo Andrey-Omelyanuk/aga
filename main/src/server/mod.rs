@@ -79,8 +79,9 @@ use mcp::{
     update_mcp_server,
 };
 use projects::{
-    create_project, create_project_git, get_project, list_projects, pull_project_external,
-    push_project_external, set_project_external, set_project_frozen, set_project_team,
+    create_project, create_project_git, get_project, list_projects, project_branches,
+    project_history, pull_project_external, push_project_external, rename_project,
+    set_project_external, set_project_frozen, set_project_team,
 };
 use sso::{auth_callback, auth_config, auth_local_login, auth_login, auth_logout, auth_refresh};
 use teams::{
@@ -128,8 +129,10 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<i64, Stat
 
 /// Текущий пользователь с именем для истории изменений каталога: имя
 /// фиксируется в момент правки, чтобы историю не исказили переименования.
+/// Деактивированный каталог не правит — 403.
 async fn current_actor(state: &AppState, headers: &HeaderMap) -> Result<(i64, String), AppError> {
     let id = current_user(state, headers).await?;
+    require_active(state, id).await?;
     let name = state
         .chat_store
         .get_user(id)
@@ -140,14 +143,23 @@ async fn current_actor(state: &AppState, headers: &HeaderMap) -> Result<(i64, St
 }
 
 /// Текущий пользователь-админ: realm-роль `admin` (суперпользователь чата);
-/// без SSO — аноним-суперпользователь. Не админ — 403. Настройки платформы
+/// без SSO — аноним-суперпользователь. Не админ или деактивирован — 403.
+/// Настройки платформы
 /// (подключения к LLM, каталог MCP, удаление проектов) меняет только админ:
 /// подменой url LLM участник мог бы уводить контекст всех агентов.
 async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<i64, AppError> {
     let id = current_user(state, headers).await?;
-    let is_admin = state.chat_store.is_super_user(id).await?;
-    if is_admin {
-        Ok(id)
+    if !state.chat_store.is_super_user(id).await? {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    require_active(state, id).await?;
+    Ok(id)
+}
+
+/// Деактивированный пользователь никуда не пишет — 403.
+async fn require_active(state: &AppState, user_id: i64) -> Result<(), AppError> {
+    if state.chat_store.is_active(user_id).await? {
+        Ok(())
     } else {
         Err(StatusCode::FORBIDDEN.into())
     }
@@ -216,7 +228,10 @@ pub fn create_router(state: AppState) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
         .route("/station/env", get(env::station_list))
-        .route("/station/env/:name", axum::routing::put(env::station_set))
+        .route(
+            "/station/env/:name",
+            axum::routing::put(env::station_set).delete(env::station_delete),
+        )
         .route(
             "/station/attach",
             post(files::station_attach).layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
@@ -231,11 +246,15 @@ pub fn create_router(state: AppState) -> Router {
         .route("/trace/:task_id", get(get_trace))
         .route("/projects", get(list_projects).post(create_project))
         // Удаления проекта нет — админ его замораживает.
-        .route("/projects/:id", get(get_project))
+        .route("/projects/:id", get(get_project).patch(rename_project))
+        .route("/projects/:id/history", get(project_history))
         .route("/projects/:id/frozen", post(set_project_frozen))
         .route("/projects/:id/team", post(set_project_team))
         // Git проекта в ядре (заводит админ) и внешний репозиторий (ведёт админ).
-        .route("/projects/:id/git", post(create_project_git))
+        .route(
+            "/projects/:id/git",
+            get(project_branches).post(create_project_git),
+        )
         .route(
             "/projects/:id/external",
             axum::routing::patch(set_project_external),
@@ -244,13 +263,15 @@ pub fn create_router(state: AppState) -> Router {
         .route("/projects/:id/external/pull", post(pull_project_external))
         // Переменные проекта (член команды) и секреты (админ).
         .route("/projects/:id/env", get(env::list_env))
+        // Какие значения сейчас на станциях (без самих значений).
+        .route("/projects/:id/env-stations", get(env::env_on_stations))
         .route(
             "/projects/:id/env/:name",
-            axum::routing::put(env::set_variable),
+            axum::routing::put(env::set_variable).delete(env::delete_variable),
         )
         .route(
             "/projects/:id/secrets/:name",
-            axum::routing::put(env::set_secret),
+            axum::routing::put(env::set_secret).delete(env::delete_secret),
         )
         // Файлы ядра: проекта, чата и личные (по правам).
         .route(

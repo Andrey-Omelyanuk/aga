@@ -604,11 +604,11 @@ async fn folder_can_be_anywhere_on_station() {
 async fn station_environment_and_secrets_are_stored_per_station() {
     let (store, path, ws, alice, _bob) = station_fixture().await;
     store
-        .set_station_env(ws, "MODE", "dev", false, alice)
+        .set_station_env(ws, 1, "MODE", "dev", false, alice)
         .await
         .unwrap();
     store
-        .set_station_env(ws, "TOKEN", "secret-value", true, alice)
+        .set_station_env(ws, 1, "TOKEN", "secret-value", true, alice)
         .await
         .unwrap();
     assert_eq!(
@@ -622,6 +622,48 @@ async fn station_environment_and_secrets_are_stored_per_station() {
         store.station_secret_values(ws).await.unwrap(),
         vec!["secret-value".to_string()]
     );
+    cleanup_db(&path);
+}
+
+/// Старая БД: переменная станции не помнит проект — его находят по имени и
+/// значению, по имени, по соседним переменным станции; иначе он неизвестен.
+#[tokio::test]
+async fn old_db_station_variables_get_their_project() {
+    let (store, path, ws, _alice, _bob) = station_fixture().await;
+    for ddl in [
+        "DROP TABLE workstation_env",
+        "CREATE TABLE workstation_env (workstation_id INTEGER NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, is_secret INTEGER NOT NULL DEFAULT 0, updated_by INTEGER, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (workstation_id, name))",
+        "CREATE TABLE IF NOT EXISTS project_env (project_id INTEGER NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, is_secret INTEGER NOT NULL DEFAULT 0, updated_by INTEGER, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (project_id, name))",
+        "INSERT INTO project_env (project_id, name, value) VALUES (7, 'BY_NAME', 'new'), \
+         (7, 'BY_VALUE', '1'), (8, 'BY_VALUE', '2'), (7, 'BY_STATION', 'x'), (8, 'BY_STATION', 'y')",
+        // На второй станции есть переменные обоих проектов — соседи не помогают.
+        "INSERT INTO workstation_env (workstation_id, name, value) VALUES \
+         (1001, 'BY_STATION', '1'), (1001, 'BY_NAME', '1'), (1001, 'BY_VALUE', '2')",
+    ] {
+        sqlx::query(ddl).execute(&store.pool).await.unwrap();
+    }
+    for name in ["BY_NAME", "BY_VALUE", "BY_STATION", "NOWHERE"] {
+        sqlx::query("INSERT INTO workstation_env (workstation_id, name, value) VALUES (?, ?, '1')")
+            .bind(ws)
+            .bind(name)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+    let env = store.stations_env().await.unwrap();
+    let project = |station: i64, name: &str| {
+        env.iter()
+            .find(|v| v.workstation_id == station && v.name == name)
+            .unwrap()
+            .project_id
+    };
+    assert_eq!(project(ws, "BY_NAME"), Some(7));
+    assert_eq!(project(ws, "BY_VALUE"), Some(7));
+    assert_eq!(project(ws, "BY_STATION"), Some(7));
+    assert_eq!(project(ws, "NOWHERE"), None);
+    assert_eq!(project(1001, "BY_VALUE"), Some(8));
+    assert_eq!(project(1001, "BY_STATION"), None);
     cleanup_db(&path);
 }
 

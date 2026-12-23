@@ -912,6 +912,62 @@ impl RuntimeStations {
         }
     }
 
+    /// Записать в окружение станции свежие переменные и секреты проекта чата
+    /// (на сам под их кладёт перезапуск). Возвращает переменные, которых в
+    /// проекте больше нет, и пометку о затёртых значениях других проектов.
+    /// Чат без проекта — окружение не меняется.
+    async fn refresh_env(&self, ws_id: i64) -> Result<(Vec<String>, String), String> {
+        let store = &self.chat_store;
+        let Some(project) = store
+            .project_id_for_chat(self.chat_id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok((Vec::new(), String::new()));
+        };
+        let vars = self
+            .trace_store
+            .project_vars_for(project, true)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut replaced = Vec::new();
+        for v in &vars {
+            let value = v.value.as_deref().unwrap_or_default();
+            let other = store
+                .set_station_env(ws_id, project, &v.name, value, v.is_secret, self.user_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            replaced.extend(other.map(|p| (v.name.as_str(), p)));
+        }
+        let deleted = store
+            .stations_env()
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|s| s.workstation_id == ws_id && s.project_id == Some(project))
+            .filter(|s| !vars.iter().any(|v| v.name == s.name))
+            .map(|s| s.name)
+            .collect();
+        Ok((deleted, self.replaced_note(&replaced).await))
+    }
+
+    /// Пометка для агента-админа: под этими именами на станции действовали
+    /// значения других проектов, теперь — проекта чата. Окружение станции одно.
+    async fn replaced_note(&self, replaced: &[(&str, i64)]) -> String {
+        let mut note = String::new();
+        for (var, project) in replaced {
+            let project = match self.trace_store.get_project(*project).await {
+                Ok(Some(p)) => p.name,
+                _ => format!("#{project}"),
+            };
+            note.push_str(&format!(
+                "\nВнимание: {var} на станции была от проекта «{project}» с другим значением — \
+                 теперь действует значение проекта этого чата."
+            ));
+        }
+        note
+    }
+
     /// Проект текущего чата (от него — переменные и секреты для станции).
     async fn chat_project(&self) -> Result<i64, String> {
         match self.chat_store.project_id_for_chat(self.chat_id).await {
@@ -1040,13 +1096,17 @@ impl RuntimeStations {
                         "{var} — секрет; передавай его apply_station_secret"
                     ));
                 }
-                store
-                    .set_station_env(ws.id, var, &value, false, self.user_id)
+                let replaced = store
+                    .set_station_env(ws.id, project, var, &value, false, self.user_id)
                     .await
                     .map_err(|e| format!("{name}: {e}"))?;
                 let env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
                 self.write_env(ws.id, &env).await?;
-                Ok(format!("Переменная {var} передана на станцию {name}."))
+                Ok(format!(
+                    "Переменная {var} передана на станцию {name}.{}",
+                    self.replaced_note(replaced.map(|p| (var, p)).as_slice())
+                        .await
+                ))
             }
             "apply_station_secret" => {
                 self.admin_only()?;
@@ -1065,41 +1125,36 @@ impl RuntimeStations {
                 if !is_secret {
                     return Err(format!("{secret} — переменная, а не секрет"));
                 }
-                store
-                    .set_station_env(ws.id, secret, &value, true, self.user_id)
+                let replaced = store
+                    .set_station_env(ws.id, project, secret, &value, true, self.user_id)
                     .await
                     .map_err(|e| format!("{name}: {e}"))?;
                 let env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
                 self.write_env(ws.id, &env).await?;
                 // Значение секрета не возвращается модели и не пишется в трассу
                 // инструмента — только имя.
-                Ok(format!("Секрет {secret} передан на станцию {name}."))
+                Ok(format!(
+                    "Секрет {secret} передан на станцию {name}.{}",
+                    self.replaced_note(replaced.map(|p| (secret, p)).as_slice())
+                        .await
+                ))
             }
             "restart_station" => {
                 self.admin_only()?;
-                // Свежие переменные и секреты проекта чата — в окружение станции.
-                if let Ok(Some(project)) = store.project_id_for_chat(self.chat_id).await {
-                    if let Ok(vars) = self.trace_store.project_vars_for(project, true).await {
-                        for v in vars {
-                            if let Some(value) = v.value {
-                                store
-                                    .set_station_env(
-                                        ws.id,
-                                        &v.name,
-                                        &value,
-                                        v.is_secret,
-                                        self.user_id,
-                                    )
-                                    .await
-                                    .map_err(|e| format!("{name}: {e}"))?;
-                            }
-                        }
-                    }
-                }
-                let env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
+                let (deleted, note) = self.refresh_env(ws.id).await?;
+                let mut env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
+                env.retain(|(var, _)| !deleted.contains(var));
                 self.restart(ws.id, &env).await?;
+                // Только после перезапуска: до него удалённый секрет ещё на
+                // станции и в выводе команд должен закрываться `***`.
+                for var in &deleted {
+                    store
+                        .remove_station_env(ws.id, var)
+                        .await
+                        .map_err(|e| format!("{name}: {e}"))?;
+                }
                 Ok(format!(
-                    "Станция {name} перезапущена: процессы остановлены, файлы и папки на месте."
+                    "Станция {name} перезапущена: процессы остановлены, файлы и папки на месте.{note}"
                 ))
             }
             other => Err(format!("неизвестный инструмент станций `{other}`")),
@@ -3045,6 +3100,51 @@ mod tests {
             "{restart}"
         );
         assert!(!restart.contains("old-mode"), "{restart}");
+        llm.abort();
+        cleanup(&file).await;
+    }
+
+    #[tokio::test]
+    async fn restart_removes_variables_deleted_from_project_and_warns_about_foreign() {
+        let (runtime, alice, chat_id, trace, chat, file, llm) = fixture("Готово").await;
+        let project = project_of(&chat, chat_id).await;
+        let ws = ready_station(&chat, "build").await;
+        for (from, name, value) in [
+            (project, "TYPO", "typo-value"),
+            (project + 100, "THEIRS", "theirs-value"),
+            (project + 100, "SHARED", "their-shared"),
+        ] {
+            chat.set_station_env(ws, from, name, value, false, alice)
+                .await
+                .unwrap();
+        }
+        trace
+            .set_project_var(project, "SHARED", "our-shared", false, alice)
+            .await
+            .unwrap();
+        let answer = tool(
+            &runtime,
+            alice,
+            chat_id,
+            true,
+            "restart_station",
+            serde_json::json!({"station": st(ws)}),
+        )
+        .await;
+        assert!(!answer.starts_with("Отказ"), "{answer}");
+        assert!(
+            answer.contains("SHARED на станции была от проекта"),
+            "{answer}"
+        );
+        assert!(!last_restart(&runtime).contains("typo-value"));
+        // Переменные другого проекта, которых у этого нет, остаются.
+        assert_eq!(
+            chat.station_env(ws).await.unwrap(),
+            vec![
+                ("SHARED".to_string(), "our-shared".to_string()),
+                ("THEIRS".to_string(), "theirs-value".to_string()),
+            ]
+        );
         llm.abort();
         cleanup(&file).await;
     }

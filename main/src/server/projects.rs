@@ -4,7 +4,8 @@
 //! глобальным админом — с любой), без git-репозитория: проект может состоять
 //! только из файлов и чатов. Git-репозиторий в ядре заводит админ; адрес
 //! внешнего репозитория, ключ к нему, отправку туда и подтягивание оттуда
-//! ведёт только админ. Сменить команду проекта может только глобальный админ.
+//! ведёт только админ. Сменить команду проекта и переименовать его может только
+//! глобальный админ. Каждая правка пишется в историю проекта.
 //! Удаления проектов нет: админ замораживает проект — его только читают
 //! (отправить git замороженного проекта во внешний репозиторий можно).
 
@@ -15,8 +16,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{current_user, merge_secret, require_admin, AppError, AppState};
-use crate::git_host::{External, GitError, GitHost};
+use super::{current_user, merge_secret, require_active, require_admin, AppError, AppState};
+use crate::git_host::{key_target, public_url, Branch, External, GitError, GitHost};
+use crate::trace::{Actor, ProjectAction, ProjectHistoryEntry};
 
 #[derive(Serialize)]
 pub struct ProjectInfo {
@@ -28,7 +30,7 @@ pub struct ProjectInfo {
     pub has_git: bool,
     /// Путь git-репозитория в ядре (`/git/<id>.git`), если он есть.
     pub git_path: Option<String>,
-    /// Адрес внешнего репозитория.
+    /// Адрес внешнего репозитория — без пароля и токена (его видят все).
     pub external_url: Option<String>,
     /// Ключ к внешнему репозиторию задан (сам ключ наружу не отдаётся).
     pub has_external_key: bool,
@@ -46,7 +48,7 @@ impl From<crate::trace::Project> for ProjectInfo {
             name: p.name,
             team_id: p.team_id,
             has_git: p.has_git,
-            external_url: p.external_url,
+            external_url: p.external_url.as_deref().map(public_url),
             has_external_key: p.external_key.is_some(),
             frozen: p.frozen,
         }
@@ -96,17 +98,15 @@ pub(super) async fn list_projects(
 /// Создать проект с именем и командой, без git-репозитория. Автор должен
 /// состоять в команде (глобальному админу — любая команда), иначе 403:
 /// иначе любой участник навешивал бы проекты на чужие команды. Пустое имя —
-/// 400, занятое — 409.
+/// 400, занятое — 409. Деактивированный проектов не создаёт (403).
 pub(super) async fn create_project(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<CreateProjectRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
     let user_id = current_user(&state, &headers).await?;
-    let name = payload.name.trim().to_string();
-    if name.is_empty() || name.len() > 128 {
-        return Err(StatusCode::BAD_REQUEST.into());
-    }
+    require_active(&state, user_id).await?;
+    let name = project_name(&payload.name)?;
     let team_id = payload.team_id.ok_or(StatusCode::BAD_REQUEST)?;
     if state.trace_store.get_team(team_id).await?.is_none() {
         return Err(StatusCode::BAD_REQUEST.into());
@@ -115,11 +115,94 @@ pub(super) async fn create_project(
     if !is_super && !state.trace_store.is_team_member(team_id, user_id).await? {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    if state.trace_store.project_name_taken(&name).await? {
-        return Err(StatusCode::CONFLICT.into());
-    }
+    refuse_taken_name(&state, &name).await?;
     let project_id = state.trace_store.create_project(&name, team_id).await?;
+    log(&state, project_id, user_id, ProjectAction::Created, &name).await?;
     Ok(Json(project(&state, project_id).await?.into()))
+}
+
+/// Имя проекта из запроса: без пробелов по краям, 1–128 байт, иначе 400.
+fn project_name(name: &str) -> Result<String, AppError> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 128 {
+        return Err(AppError::Text(
+            StatusCode::BAD_REQUEST,
+            "имя проекта пустое или слишком длинное".into(),
+        ));
+    }
+    Ok(name.to_string())
+}
+
+async fn refuse_taken_name(state: &AppState, name: &str) -> Result<(), AppError> {
+    if state.trace_store.project_name_taken(name).await? {
+        return Err(AppError::Text(
+            StatusCode::CONFLICT,
+            format!("имя «{name}» уже занято"),
+        ));
+    }
+    Ok(())
+}
+
+/// Запись в историю проекта от имени пользователя (имя — снимок).
+pub(super) async fn log(
+    state: &AppState,
+    project_id: i64,
+    actor: i64,
+    action: ProjectAction,
+    detail: &str,
+) -> Result<(), AppError> {
+    let name = state
+        .chat_store
+        .get_user(actor)
+        .await?
+        .map(|u| u.name)
+        .unwrap_or_else(|| format!("#{actor}"));
+    let actor = Actor {
+        id: actor,
+        name: &name,
+    };
+    state
+        .trace_store
+        .log_project(project_id, action, detail, actor)
+        .await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct RenameProjectRequest {
+    pub name: String,
+}
+
+/// Переименовать проект: только админ (403). Пустое имя — 400, занятое
+/// другим проектом или проект заморожен — 409.
+pub(super) async fn rename_project(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<RenameProjectRequest>,
+) -> Result<Json<ProjectInfo>, AppError> {
+    let admin = require_admin(&state, &headers).await?;
+    let current = project(&state, id).await?;
+    refuse_frozen(&current)?;
+    let name = project_name(&payload.name)?;
+    if name != current.name {
+        refuse_taken_name(&state, &name).await?;
+        state.trace_store.rename_project(id, &name).await?;
+        let detail = format!("{} → {name}", current.name);
+        log(&state, id, admin, ProjectAction::Renamed, &detail).await?;
+    }
+    Ok(Json(project(&state, id).await?.into()))
+}
+
+/// История проекта, последние правки — первыми. Видна любому участнику.
+pub(super) async fn project_history(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ProjectHistoryEntry>>, AppError> {
+    current_user(&state, &headers).await?;
+    project(&state, id).await?;
+    Ok(Json(state.trace_store.project_history(id).await?))
 }
 
 async fn project(state: &AppState, id: i64) -> Result<crate::trace::Project, AppError> {
@@ -166,12 +249,19 @@ pub(super) async fn set_project_frozen(
     headers: HeaderMap,
     Json(payload): Json<FrozenRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    require_admin(&state, &headers).await?;
-    project(&state, id).await?;
-    state
-        .trace_store
-        .set_project_frozen(id, payload.frozen)
-        .await?;
+    let admin = require_admin(&state, &headers).await?;
+    if project(&state, id).await?.frozen != payload.frozen {
+        state
+            .trace_store
+            .set_project_frozen(id, payload.frozen)
+            .await?;
+        let action = if payload.frozen {
+            ProjectAction::Frozen
+        } else {
+            ProjectAction::Unfrozen
+        };
+        log(&state, id, admin, action, "").await?;
+    }
     Ok(Json(project(&state, id).await?.into()))
 }
 
@@ -185,15 +275,16 @@ pub(super) async fn set_project_team(
     headers: HeaderMap,
     Json(payload): Json<SetTeamRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    require_admin(&state, &headers).await?;
-    refuse_frozen(&project(&state, id).await?)?;
-    if state.trace_store.get_team(payload.team_id).await?.is_none() {
+    let admin = require_admin(&state, &headers).await?;
+    let current = project(&state, id).await?;
+    refuse_frozen(&current)?;
+    let Some(team) = state.trace_store.get_team(payload.team_id).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
+    };
+    if current.team_id != Some(team.id) {
+        state.trace_store.set_project_team(id, team.id).await?;
+        log(&state, id, admin, ProjectAction::Team, &team.name).await?;
     }
-    state
-        .trace_store
-        .set_project_team(id, payload.team_id)
-        .await?;
     Ok(Json(project(&state, id).await?.into()))
 }
 
@@ -206,7 +297,7 @@ pub(super) async fn create_project_git(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    require_admin(&state, &headers).await?;
+    let admin = require_admin(&state, &headers).await?;
     let p = project(&state, id).await?;
     refuse_frozen(&p)?;
     if p.has_git {
@@ -218,45 +309,99 @@ pub(super) async fn create_project_git(
         .await
         .map_err(|e| AppError::internal(format!("git-репозиторий проекта {id}: {e}")))?;
     state.trace_store.set_project_git(id).await?;
+    log(&state, id, admin, ProjectAction::GitCreated, "").await?;
     Ok(Json(project(&state, id).await?.into()))
 }
 
+/// Ветки репозитория проекта в ядре.
+#[derive(Serialize)]
+pub struct BranchesInfo {
+    pub default_branch: String,
+    pub branches: Vec<Branch>,
+}
+
+/// Ветки репозитория проекта и их последние коммиты: любому участнику (он и
+/// клонировать может). У проекта нет git — 404.
+pub(super) async fn project_branches(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<BranchesInfo>, AppError> {
+    current_user(&state, &headers).await?;
+    if !project(&state, id).await?.has_git {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    let (default_branch, branches) = state
+        .git
+        .branches(id)
+        .await
+        .map_err(|e| AppError::internal(format!("ветки проекта {id}: {e}")))?;
+    Ok(Json(BranchesInfo {
+        default_branch,
+        branches,
+    }))
+}
+
 /// Адрес внешнего репозитория и ключ к нему: только админ. Адрес проверяется
-/// (мусор — 400): он уходит в git ядра. Ключ наружу не отдаётся.
+/// (мусор — 400): он уходит в git ядра. Пароль или токен в адресе — 400: адрес
+/// видят все, для них есть ключ. Ключ наружу не отдаётся; сменился протокол
+/// или хост — прежний ключ сбрасывается, чтобы не уйти на чужой сервер.
 pub(super) async fn set_project_external(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<SetExternalRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    require_admin(&state, &headers).await?;
+    let admin = require_admin(&state, &headers).await?;
     let current = project(&state, id).await?;
     refuse_frozen(&current)?;
     let url = match payload.url.map(|u| u.trim().to_string()) {
         None => current.external_url.clone(),
         Some(u) if u.is_empty() => None,
+        // Форма вернула показанный ей адрес: прежний, возможно с токеном из
+        // старой БД, — он не менялся.
+        Some(u) if current.external_url.as_deref().map(public_url).as_ref() == Some(&u) => {
+            current.external_url.clone()
+        }
         Some(u) => {
-            crate::ws_ops::validate_git_url(&u).map_err(|_| StatusCode::BAD_REQUEST)?;
+            crate::ws_ops::validate_git_url(&u)
+                .map_err(|e| AppError::Text(StatusCode::BAD_REQUEST, e))?;
+            if public_url(&u) != u {
+                return Err(AppError::Text(
+                    StatusCode::BAD_REQUEST,
+                    "в адресе есть пароль или токен, а адрес видят все: уберите его из адреса \
+                     и задайте ключом"
+                        .into(),
+                ));
+            }
             Some(u)
         }
     };
-    let key = merge_secret(payload.key, current.external_key.clone());
+    let same_target =
+        url.as_deref().map(key_target) == current.external_url.as_deref().map(key_target);
+    let old_key = current.external_key.clone().filter(|_| same_target);
+    let key = merge_secret(payload.key, old_key);
+    if url == current.external_url && key == current.external_key {
+        return Ok(Json(current.into()));
+    }
     state
         .trace_store
         .set_project_external(id, url.as_deref(), key.as_deref())
         .await?;
+    let detail = url.as_deref().map(public_url).unwrap_or_default();
+    log(&state, id, admin, ProjectAction::External, &detail).await?;
     Ok(Json(project(&state, id).await?.into()))
 }
 
-/// Проект, готовый к обмену с внешним репозиторием, и проверенная ветка.
+/// Админ и проект, готовый к обмену веткой с внешним репозиторием.
 /// Нет git в ядре или внешнего адреса — 409 с причиной; плохая ветка — 400.
 async fn external_ready(
     state: &AppState,
     headers: &HeaderMap,
     id: i64,
     branch: &str,
-) -> Result<crate::trace::Project, AppError> {
-    require_admin(state, headers).await?;
+) -> Result<(i64, crate::trace::Project), AppError> {
+    let admin = require_admin(state, headers).await?;
     let p = project(state, id).await?;
     if !crate::git_host::valid_branch(branch) {
         return Err(AppError::Text(
@@ -276,7 +421,7 @@ async fn external_ready(
             "у проекта не задан адрес внешнего репозитория".into(),
         ));
     }
-    Ok(p)
+    Ok((admin, p))
 }
 
 fn external(p: &crate::trace::Project) -> External<'_> {
@@ -295,12 +440,13 @@ pub(super) async fn push_project_external(
     Json(payload): Json<BranchRequest>,
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
-    let p = external_ready(&state, &headers, id, branch).await?;
+    let (admin, p) = external_ready(&state, &headers, id, branch).await?;
     state
         .git
         .push_external(id, external(&p), branch)
         .await
         .map_err(|e| AppError::Text(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    log(&state, id, admin, ProjectAction::Pushed, branch).await?;
     Ok(StatusCode::OK)
 }
 
@@ -313,11 +459,14 @@ pub(super) async fn pull_project_external(
     Json(payload): Json<BranchRequest>,
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
-    let p = external_ready(&state, &headers, id, branch).await?;
+    let (admin, p) = external_ready(&state, &headers, id, branch).await?;
     // Подтягивание меняет репозиторий проекта; отправка — нет, её можно.
     refuse_frozen(&p)?;
     match state.git.pull_external(id, external(&p), branch).await {
-        Ok(()) => Ok(StatusCode::OK),
+        Ok(()) => {
+            log(&state, id, admin, ProjectAction::Pulled, branch).await?;
+            Ok(StatusCode::OK)
+        }
         Err(GitError::NotFastForward(reason)) => Err(AppError::Text(StatusCode::CONFLICT, reason)),
         Err(GitError::Failed(reason)) => Err(AppError::Text(StatusCode::BAD_GATEWAY, reason)),
     }

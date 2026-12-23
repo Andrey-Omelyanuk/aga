@@ -404,6 +404,80 @@ async fn external_repo_key_is_not_shown_only_that_it_is_set() {
 }
 
 #[tokio::test]
+async fn external_repo_key_does_not_follow_address_to_another_host() {
+    let (state, file) = test_state(true).await;
+    let project = git_project(&state).await;
+    let admin = admin();
+    let set = |body| set_external(&state, &admin, project, body);
+    let (_, body) = set(serde_json::json!({"url": "https://a.com/x.git", "key": "tok"})).await;
+    assert_eq!(json_get(&body, &["has_external_key"]).unwrap(), true);
+    let (_, body) = set(serde_json::json!({"url": "https://b.com/x.git"})).await;
+    assert_eq!(json_get(&body, &["has_external_key"]).unwrap(), false);
+    // Новый ключ вместе с новым адресом принимается; без адреса ключа нет.
+    let (_, body) = set(serde_json::json!({"url": "https://a.com/x.git", "key": "tok"})).await;
+    assert_eq!(json_get(&body, &["has_external_key"]).unwrap(), true);
+    let (_, body) = set(serde_json::json!({"url": ""})).await;
+    assert_eq!(json_get(&body, &["has_external_key"]).unwrap(), false);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn external_repo_address_with_token_is_refused_and_old_one_is_hidden() {
+    let (state, file) = test_state(true).await;
+    let project = git_project(&state).await;
+    let (status, body) = set_external(
+        &state,
+        &admin(),
+        project,
+        serde_json::json!({"url": "https://me:tok-123@example.com/app.git"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("ключом"), "{body}");
+    // Адрес с токеном из старой БД работает, но токен никому не виден.
+    let old = "https://me:tok-123@example.com/app.git";
+    state
+        .trace_store
+        .set_project_external(project, Some(old), None)
+        .await
+        .unwrap();
+    let (_, body) = get(&format!("/projects/{project}"), &admin(), state.clone()).await;
+    assert_eq!(
+        json_get(&body, &["external_url"]).unwrap(),
+        "https://example.com/app.git"
+    );
+    // Форма сохраняет показанный адрес — прежний не портится.
+    set_external(
+        &state,
+        &admin(),
+        project,
+        serde_json::json!({"url": "https://example.com/app.git"}),
+    )
+    .await;
+    let stored = state.trace_store.get_project(project).await.unwrap();
+    assert_eq!(stored.unwrap().external_url.as_deref(), Some(old));
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn participant_sees_branches_of_project_repo() {
+    let (state, file) = test_state(true).await;
+    let project = git_project(&state).await;
+    let carol = auth_headers("carol", &["participant"]);
+    let uri = format!("/projects/{project}/git");
+    let (status, body) = get(&uri, &carol, state.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_get(&body, &["default_branch"]).unwrap(), "main");
+    let branches = json_get(&body, &["branches"]).unwrap();
+    let head = external_head(&state.git.repo_path(project).to_string_lossy(), "main");
+    assert_eq!(branches.as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(branches[0]["name"], "main");
+    assert!(head.starts_with(branches[0]["commit"].as_str().unwrap()));
+    assert!(!branches[0]["subject"].as_str().unwrap().is_empty());
+    cleanup(&file).await;
+}
+
+#[tokio::test]
 async fn participant_does_not_set_external_repo_address_or_key() {
     let (state, file) = test_state(true).await;
     let project = git_project(&state).await;

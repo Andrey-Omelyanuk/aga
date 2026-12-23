@@ -296,3 +296,135 @@ async fn sessions_open_and_messages_are_written_in_project_without_git_repo() {
     assert_eq!(status, StatusCode::OK, "{body}");
     cleanup(&file).await;
 }
+
+// === Переименование, история, деактивированные ===
+
+async fn rename(
+    state: &AppState,
+    headers: &HeaderMap,
+    project: i64,
+    name: &str,
+) -> (StatusCode, String) {
+    patch_json(
+        &format!("/projects/{project}"),
+        headers,
+        state.clone(),
+        serde_json::json!({ "name": name }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn only_admin_renames_project() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let admin = auth_headers("root", &["admin"]);
+    let (team, project) = team_project(&state, &alice, None).await;
+    post_project(&state, &alice, "taken", Some(team)).await;
+    let (status, _) = rename(&state, &alice, project, "new").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = rename(&state, &admin, project, "  ").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = rename(&state, &admin, project, "taken").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("уже занято"), "{body}");
+    // Своё же имя — не занято.
+    let (status, _) = rename(&state, &admin, project, "p").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = rename(&state, &admin, project, " new ").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_get(&body, &["name"]).unwrap(), "new");
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn project_history_tells_who_changed_what_without_values() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let admin = auth_headers("root", &["admin"]);
+    let (team, project) = team_project(&state, &alice, None).await;
+    rename(&state, &admin, project, "new").await;
+    let base = format!("/projects/{project}");
+    // Та же команда — не правка.
+    post_json(
+        &format!("{base}/team"),
+        &admin,
+        state.clone(),
+        serde_json::json!({ "team_id": team }),
+    )
+    .await;
+    super::env::put_json(
+        &format!("{base}/secrets/TOKEN"),
+        &admin,
+        &state,
+        serde_json::json!({"value": "s3cr3t-value"}),
+    )
+    .await;
+    delete_json(&format!("{base}/secrets/TOKEN"), &admin, state.clone()).await;
+    for frozen in [true, false] {
+        post_json(
+            &format!("{base}/frozen"),
+            &admin,
+            state.clone(),
+            serde_json::json!({ "frozen": frozen }),
+        )
+        .await;
+    }
+    let carol = auth_headers("carol", &["participant"]);
+    let (status, body) = get(&format!("{base}/history"), &carol, state.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("s3cr3t-value"), "{body}");
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let brief: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["actor_name"].as_str().unwrap(),
+                r["action"].as_str().unwrap(),
+                r["detail"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        brief,
+        [
+            ("root", "unfrozen", ""),
+            ("root", "frozen", ""),
+            ("root", "secret_deleted", "TOKEN"),
+            ("root", "secret_set", "TOKEN"),
+            ("root", "renamed", "p → new"),
+            ("alice", "created", "p"),
+        ]
+    );
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn deactivated_user_does_not_create_project_and_admin_loses_admin_rights() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let admin = auth_headers("root", &["admin"]);
+    let (team, project) = team_project(&state, &alice, None).await;
+    let alice_id = user_id(&state, &alice).await;
+    state
+        .chat_store
+        .set_user_active(alice_id, false)
+        .await
+        .unwrap();
+    let (status, _) = post_project(&state, &alice, "b", Some(team)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let other = auth_headers("boss", &["admin"]);
+    let other_id = user_id(&state, &other).await;
+    // Себя админ не деактивирует — иначе вернуть его было бы некому.
+    let deactivate = serde_json::json!({ "active": false });
+    let uri = format!("/users/{other_id}/active");
+    let (status, _) = post_json(&uri, &other, state.clone(), deactivate.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = post_json(&uri, &admin, state.clone(), deactivate).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = rename(&state, &other, project, "new").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get("/projects", &other, state.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    cleanup(&file).await;
+}

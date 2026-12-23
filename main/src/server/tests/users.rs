@@ -354,3 +354,104 @@ async fn deactivated_user_cannot_write_in_chats() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     cleanup(&file).await;
 }
+
+#[tokio::test]
+async fn deactivated_user_cannot_change_catalog_own_agent_or_participants() {
+    let (state, file) = test_state(true).await;
+    let bob = auth_headers("bob", &["participant"]);
+    let bob_id = user_id(&state, &bob).await;
+    let create = |uri: &'static str, body: serde_json::Value| {
+        let (state, bob) = (state.clone(), bob.clone());
+        async move {
+            let (status, body) = post_json(uri, &bob, state, body).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            json_get(&body, &["id"]).unwrap().as_i64().unwrap()
+        }
+    };
+    let item = serde_json::json!({"name": "review", "content": "v1"});
+    let skill = create("/skills", item.clone()).await;
+    let shortcut = create("/shortcuts", item).await;
+    let agent = create("/agents", agent_json(bob_id)).await;
+    // Чат bob: он владелец и мог бы исключать участников.
+    let chat = create_chat(&bob, &state).await;
+    let alice_id = user_id(&state, &auth_headers("alice", &["participant"])).await;
+    state
+        .chat_store
+        .add_participant(chat, alice_id)
+        .await
+        .unwrap();
+    let admin = auth_headers("root", &["admin"]);
+    let (status, _) = set_active(&state, &admin, bob_id, false).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let new = serde_json::json!({"name": "new", "content": "x"});
+    let edit = serde_json::json!({"content": "v2"});
+    for (what, (status, _)) in [
+        (
+            "новый скилл",
+            post_json("/skills", &bob, state.clone(), new.clone()).await,
+        ),
+        (
+            "новое сокращение",
+            post_json("/shortcuts", &bob, state.clone(), new).await,
+        ),
+        (
+            "правка скилла",
+            patch_json(
+                &format!("/skills/{skill}"),
+                &bob,
+                state.clone(),
+                edit.clone(),
+            )
+            .await,
+        ),
+        (
+            "правка сокращения",
+            patch_json(&format!("/shortcuts/{shortcut}"), &bob, state.clone(), edit).await,
+        ),
+        (
+            "удаление скилла",
+            delete_json(&format!("/skills/{skill}"), &bob, state.clone()).await,
+        ),
+        (
+            "удаление сокращения",
+            delete_json(&format!("/shortcuts/{shortcut}"), &bob, state.clone()).await,
+        ),
+        (
+            "настройка агента",
+            patch_json(
+                &format!("/agents/{agent}"),
+                &bob,
+                state.clone(),
+                agent_json(bob_id),
+            )
+            .await,
+        ),
+        (
+            "включение агента",
+            post_json(
+                &format!("/agents/{agent}/enabled"),
+                &bob,
+                state.clone(),
+                serde_json::json!({"enabled": true}),
+            )
+            .await,
+        ),
+        (
+            "исключение участника",
+            delete_json(
+                &format!("/chats/{chat}/participants/{alice_id}"),
+                &bob,
+                state.clone(),
+            )
+            .await,
+        ),
+    ] {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
+    }
+    // Читает по-прежнему.
+    let (status, body) = get(&format!("/skills/{skill}"), &bob, state.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_get(&body, &["content"]).unwrap(), "v1");
+    cleanup(&file).await;
+}

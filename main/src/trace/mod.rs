@@ -32,7 +32,7 @@ mod tasks;
 mod teams;
 mod types;
 
-pub use env::{EnvError, ProjectVar};
+pub use env::EnvError;
 use migrations::*;
 pub use teams::Actor;
 pub use types::*;
@@ -212,6 +212,28 @@ impl TraceStore {
                 PRIMARY KEY (project_id, name)
             )
             "#,
+        )
+        .execute(&pool)
+        .await?;
+        // История проекта: кто, когда и что в нём изменил (без значений
+        // переменных и секретов). Имена — снимок на момент правки.
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS project_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                actor_id INTEGER NOT NULL,
+                actor_name TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_project_history ON project_history(project_id)",
         )
         .execute(&pool)
         .await?;
@@ -425,6 +447,7 @@ impl TraceStore {
         for table in [
             "agent_runs",
             "project_env",
+            "project_history",
             "trace_entries",
             "human_requests",
             "tasks",

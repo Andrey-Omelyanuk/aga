@@ -221,30 +221,77 @@ impl ChatStore {
         Ok(StationAccess::Folders(folders))
     }
 
-    /// Записать переменную или секрет в окружение станции (передан агентом-
-    /// админом). Имя и значение хранятся в БД; на станцию их пишет рантайм.
+    /// Записать переменную или секрет проекта в окружение станции (передан
+    /// агентом-админом). Имя и значение хранятся в БД; на станцию их пишет
+    /// рантайм. Окружение у станции одно на все проекты: под тем же именем
+    /// действует последнее переданное значение. Возвращает проект, чьё другое
+    /// значение при этом затёрто.
     pub async fn set_station_env(
         &self,
         id: i64,
+        project_id: i64,
         name: &str,
         value: &str,
         is_secret: bool,
         updated_by: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO workstation_env (workstation_id, name, value, is_secret, updated_by) \
-             VALUES (?, ?, ?, ?, ?) ON CONFLICT(workstation_id, name) DO UPDATE SET \
-             value = excluded.value, is_secret = excluded.is_secret, \
-             updated_by = excluded.updated_by, updated_at = CURRENT_TIMESTAMP",
+    ) -> Result<Option<i64>, sqlx::Error> {
+        let replaced = sqlx::query(
+            "SELECT project_id FROM workstation_env WHERE workstation_id = ? AND name = ? \
+             AND project_id <> ? AND value <> ?",
         )
         .bind(id)
+        .bind(name)
+        .bind(project_id)
+        .bind(value)
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|r| r.get("project_id"));
+        sqlx::query(
+            "INSERT INTO workstation_env \
+             (workstation_id, project_id, name, value, is_secret, updated_by) \
+             VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(workstation_id, name) DO UPDATE SET \
+             project_id = excluded.project_id, value = excluded.value, \
+             is_secret = excluded.is_secret, updated_by = excluded.updated_by, \
+             updated_at = CURRENT_TIMESTAMP",
+        )
+        .bind(id)
+        .bind(project_id)
         .bind(name)
         .bind(value)
         .bind(is_secret as i64)
         .bind(updated_by)
         .execute(&self.pool)
         .await?;
+        Ok(replaced)
+    }
+
+    /// Убрать переменную из окружения станции (в проекте её больше нет).
+    pub async fn remove_station_env(&self, id: i64, name: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM workstation_env WHERE workstation_id = ? AND name = ?")
+            .bind(id)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
         Ok(())
+    }
+
+    /// Переменные всех станций с проектом, от которого они переданы.
+    pub async fn stations_env(&self) -> Result<Vec<StationVar>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT workstation_id, project_id, name, value FROM workstation_env \
+             ORDER BY workstation_id, name",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| StationVar {
+                workstation_id: r.get("workstation_id"),
+                project_id: r.get("project_id"),
+                name: r.get("name"),
+                value: r.get("value"),
+            })
+            .collect())
     }
 
     /// Окружение станции: (имя, значение) по порядку имён.

@@ -201,6 +201,56 @@ pub struct TeamHistoryEntry {
     pub created_at: DateTime<Utc>,
 }
 
+/// Что изменили в проекте (запись истории проекта).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProjectAction {
+    Created,
+    Renamed,
+    Team,
+    Frozen,
+    Unfrozen,
+    GitCreated,
+    External,
+    Pushed,
+    Pulled,
+    VariableSet,
+    VariableDeleted,
+    SecretSet,
+    SecretDeleted,
+}
+
+impl ProjectAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Renamed => "renamed",
+            Self::Team => "team",
+            Self::Frozen => "frozen",
+            Self::Unfrozen => "unfrozen",
+            Self::GitCreated => "git_created",
+            Self::External => "external",
+            Self::Pushed => "pushed",
+            Self::Pulled => "pulled",
+            Self::VariableSet => "variable_set",
+            Self::VariableDeleted => "variable_deleted",
+            Self::SecretSet => "secret_set",
+            Self::SecretDeleted => "secret_deleted",
+        }
+    }
+}
+
+/// Запись истории проекта: кто, когда и что изменил. `detail` — имя команды,
+/// переменной, ветки и т.п.; значений переменных и секретов в истории нет.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectHistoryEntry {
+    pub id: i64,
+    pub action: String,
+    pub detail: String,
+    pub actor_id: i64,
+    pub actor_name: String,
+    pub created_at: DateTime<Utc>,
+}
+
 /// Подключение к LLM: название, url API, ключ доступа и модель. Агент набора
 /// ссылается на подключение (llm_id); одно подключение отмечается дефолтным —
 /// к нему ходят агенты без своего подключения. Имя поля model_name в API —

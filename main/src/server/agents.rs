@@ -6,7 +6,7 @@
 //! (входа у них нет) — глобальный админ. Агента человека админ не привязывает
 //! и не перенастраивает — иначе писал бы от чужого имени; он может только
 //! выключить любого агента. Включает агента его пользователь, а агента бота —
-//! ещё и админ.
+//! ещё и админ. Деактивированный пользователь агентов не меняет.
 
 use axum::{
     extract::{Path, State},
@@ -15,7 +15,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{current_user, AppError, AppState};
+use super::{current_user, require_active, AppError, AppState};
 use crate::trace::{AgentDef, AgentError, AgentSpec};
 
 /// Агент в API: настройки плюс имя пользователя, за которого он отвечает.
@@ -91,6 +91,7 @@ pub(super) async fn create_agent(
     Json(spec): Json<AgentSpec>,
 ) -> Result<Json<AgentView>, AppError> {
     let me = current_user(&state, &headers).await?;
+    require_active(&state, me).await?;
     if !can_configure(&state, me, spec.user_id).await? {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -117,6 +118,7 @@ pub(super) async fn update_agent(
     Json(spec): Json<AgentSpec>,
 ) -> Result<Json<AgentView>, AppError> {
     let me = current_user(&state, &headers).await?;
+    require_active(&state, me).await?;
     let agent = state
         .trace_store
         .get_agent(id)
@@ -159,6 +161,7 @@ pub(super) async fn set_agent_enabled(
     Json(payload): Json<SetEnabledRequest>,
 ) -> Result<Json<AgentView>, AppError> {
     let me = current_user(&state, &headers).await?;
+    require_active(&state, me).await?;
     let agent = state
         .trace_store
         .get_agent(id)

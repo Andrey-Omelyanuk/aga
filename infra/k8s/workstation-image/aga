@@ -13,6 +13,7 @@ aga files put <файл> <область>:<путь> загрузить файл
 aga chat attach <файл> [имя]         сообщение в чат с прикреплённым файлом
 aga env ls                           переменные проекта (секреты — ***)
 aga env set <ИМЯ> <значение>          задать переменную проекта (член команды)
+aga env rm  <ИМЯ>                    удалить переменную проекта (член команды)
 EOF
   exit 2
 }
@@ -93,6 +94,10 @@ case "$1 $2" in
     printf '%s' "$4" > "$body"
     call PUT "/station/env/$3" "$body"
     rm -f "$body"
+    ;;
+  "env rm")
+    [ $# -eq 3 ] || usage
+    call DELETE "/station/env/$3"
     ;;
   *) usage ;;
 esac

@@ -41,6 +41,65 @@ impl TraceStore {
             .is_some())
     }
 
+    /// Переименовать проект. Имя занято — ошибка уникальности (проверяйте
+    /// `project_name_taken` заранее).
+    pub async fn rename_project(&self, project_id: i64, name: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE projects SET name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(name)
+            .bind(project_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Записать правку в историю проекта. Значения переменных и секретов в
+    /// `detail` не передаются — только имена.
+    pub async fn log_project(
+        &self,
+        project_id: i64,
+        action: ProjectAction,
+        detail: &str,
+        actor: Actor<'_>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO project_history (project_id, action, detail, actor_id, actor_name)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(project_id)
+        .bind(action.as_str())
+        .bind(detail)
+        .bind(actor.id)
+        .bind(actor.name)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// История проекта, последние правки — первыми.
+    pub async fn project_history(
+        &self,
+        project_id: i64,
+    ) -> Result<Vec<ProjectHistoryEntry>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT id, action, detail, actor_id, actor_name, created_at
+             FROM project_history WHERE project_id = ? ORDER BY id DESC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| ProjectHistoryEntry {
+                id: r.get("id"),
+                action: r.get("action"),
+                detail: r.get("detail"),
+                actor_id: r.get("actor_id"),
+                actor_name: r.get("actor_name"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
     /// Сменить команду проекта. Проекта нет — false.
     pub async fn set_project_team(
         &self,

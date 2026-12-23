@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    can_read, can_write, current_user, publish_lifecycle, require_admin, AppError, AppState,
+    can_read, can_write, current_user, publish_lifecycle, require_active, require_admin, AppError,
+    AppState,
 };
 use crate::chat::{
     parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, SessionError, UserError,
@@ -145,14 +146,21 @@ pub struct SetActiveRequest {
 
 /// Активировать или деактивировать пользователя (человека или бота): только
 /// глобальный админ (иначе 403). Деактивированный входит и читает, но никуда
-/// не пишет, и его агент молчит. Нет пользователя — 404.
+/// не пишет, и его агент молчит. Нет пользователя — 404. Себя админ не
+/// деактивирует (409): вернуть обратно он бы уже не смог.
 pub(super) async fn set_user_active(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<SetActiveRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    require_admin(&state, &headers).await?;
+    let me = require_admin(&state, &headers).await?;
+    if me == id && !payload.active {
+        return Err(AppError::Text(
+            StatusCode::CONFLICT,
+            "себя деактивировать нельзя: это делает другой админ".into(),
+        ));
+    }
     if !state.chat_store.set_user_active(id, payload.active).await? {
         return Err(StatusCode::NOT_FOUND.into());
     }
@@ -162,15 +170,6 @@ pub(super) async fn set_user_active(
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(user))
-}
-
-/// Деактивированный пользователь никуда не пишет — 403.
-async fn require_active(state: &AppState, user_id: i64) -> Result<(), AppError> {
-    if state.chat_store.is_active(user_id).await? {
-        Ok(())
-    } else {
-        Err(StatusCode::FORBIDDEN.into())
-    }
 }
 
 pub(super) async fn get_user(
@@ -736,6 +735,7 @@ pub(super) async fn remove_participant(
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
     let user_id = current_user(&state, &headers).await?;
+    require_active(&state, user_id).await?;
     let is_super = state
         .chat_store
         .is_super_user(user_id)
