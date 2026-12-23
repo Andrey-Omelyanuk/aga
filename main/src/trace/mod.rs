@@ -27,6 +27,7 @@ mod llm;
 mod mcp;
 mod migrations;
 mod projects;
+mod runs;
 mod tasks;
 mod teams;
 mod types;
@@ -137,6 +138,21 @@ impl TraceStore {
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 answered_at DATETIME,
                 FOREIGN KEY (task_id) REFERENCES tasks(id)
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // Идущие прогоны агентов: по ним чат показывает, кто сейчас работает.
+        // Строка живёт, пока прогон идёт; рантайм при старте чистит чужие.
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS agent_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                started_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             "#,
         )
@@ -407,6 +423,7 @@ impl TraceStore {
     pub(crate) async fn clear_all(&self) -> Result<(), sqlx::Error> {
         // Дети раньше родителей (внешние ключи без каскада в части таблиц).
         for table in [
+            "agent_runs",
             "project_env",
             "trace_entries",
             "human_requests",

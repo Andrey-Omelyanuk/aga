@@ -136,10 +136,10 @@ impl ChatStore {
         .await?;
         let msg_id = result.last_insert_rowid();
 
-        sqlx::query("UPDATE chats SET updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(chat_id)
-            .execute(&self.pool)
-            .await?;
+        self.touch(&chat).await?;
+        if kind != KIND_STEP {
+            self.title_from_message(&chat, body).await?;
+        }
 
         self.get_message(msg_id).await
     }
@@ -266,6 +266,7 @@ impl ChatStore {
         let first_id = first.last_insert_rowid();
 
         tx.commit().await?;
+        self.touch(&parent).await?;
         let thread = self
             .get_chat(thread_id)
             .await?
@@ -320,10 +321,7 @@ impl ChatStore {
         .await?;
         let new_id = result.last_insert_rowid();
 
-        sqlx::query("UPDATE chats SET updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(parent_id)
-            .execute(&self.pool)
-            .await?;
+        self.touch(&parent).await?;
 
         self.get_message(new_id).await
     }

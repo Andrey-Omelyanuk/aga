@@ -106,10 +106,12 @@ impl ChatStore {
         }
     }
 
-    /// Чат проекта для уведомлений (первая сессия проекта по id).
+    /// Чат проекта для уведомлений: первый открытый по id. В закрытом никто
+    /// не ответит — ни человек, ни агент.
     pub async fn first_project_chat(&self, project_id: i64) -> Result<Option<i64>, sqlx::Error> {
         let row = sqlx::query(
-            "SELECT chat_id FROM sessions WHERE project_id = ? ORDER BY chat_id LIMIT 1",
+            "SELECT s.chat_id FROM sessions s JOIN chats c ON c.id = s.chat_id \
+             WHERE s.project_id = ? AND c.state = 'OPEN' ORDER BY s.chat_id LIMIT 1",
         )
         .bind(project_id)
         .fetch_optional(&self.pool)

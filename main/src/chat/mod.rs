@@ -4,6 +4,7 @@
 //! - `users` — пользователи чата;
 //! - `chats` — чаты, участники, закрытие;
 //! - `messages` — сообщения, нити, шаринг, артефакты;
+//! - `overview` — сводка списка чатов: последняя реплика, непрочитанное;
 //! - `sessions` — сессии (чат проекта);
 //! - `stations` — станции: папки доступа, описание;
 //! - `rows` — мапперы строк SQL → типы;
@@ -20,6 +21,7 @@ mod chats;
 mod commands;
 pub mod files;
 mod messages;
+mod overview;
 mod rows;
 mod sessions;
 mod stations;
@@ -28,6 +30,7 @@ mod users;
 
 pub use commands::*;
 pub use files::{FileArea, FileEntry, Resolved};
+pub use overview::*;
 pub use types::*;
 
 #[cfg(test)]
@@ -294,7 +297,26 @@ impl ChatStore {
             .execute(&pool)
             .await?;
 
+        // До создания таблицы: старой БД отметки «прочитано» ставятся сразу,
+        // иначе вся прежняя переписка стала бы непрочитанной.
+        let first_reads = !Self::table_exists(&pool, "chat_reads").await?;
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS chat_reads (
+                chat_id INTEGER NOT NULL REFERENCES chats(id),
+                user_id INTEGER NOT NULL REFERENCES chat_users(id),
+                message_id INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, user_id)
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
         let store = Self { pool };
+        if first_reads {
+            store.mark_history_read().await?;
+        }
 
         // Миграции существующих БД: новые колонки появляются только на CREATE,
         // поэтому досоздаём их вручную, если таблицы уже были.
@@ -495,6 +517,7 @@ impl ChatStore {
     pub(crate) async fn clear_all(&self) -> Result<(), sqlx::Error> {
         // Дети раньше родителей (внешние ключи без каскада в части таблиц).
         for table in [
+            "chat_reads",
             "artifacts",
             "messages",
             "chat_participants",

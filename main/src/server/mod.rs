@@ -65,9 +65,9 @@ use capabilities::{
 };
 use chat::{
     add_participant, close_chat, connection_jwt, create_bot, create_chat, create_local_user,
-    get_chat, get_user, list_chat_messages, list_chats, list_users, me, message_artifacts,
-    open_session, post_message_to_parent, remove_participant, send_message, set_user_active,
-    set_user_password, share_message, start_message_thread,
+    get_chat, get_user, list_chat_messages, list_chats, list_users, mark_chat_read, me,
+    message_artifacts, open_session, post_message_to_parent, remove_participant, send_message,
+    set_user_active, set_user_password, share_message, start_message_thread,
 };
 use error::AppError;
 use llm::{
@@ -342,6 +342,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/chats", get(list_chats).post(create_chat))
         .route("/chats/:id", get(get_chat))
         .route("/chats/:id/close", post(close_chat))
+        .route("/chats/:id/read", post(mark_chat_read))
         // Сессия — чат проекта; станцию под работу занимает агент.
         .route("/sessions", post(open_session))
         .route(

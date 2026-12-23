@@ -706,3 +706,201 @@ async fn old_db_users_become_active_and_namesakes_get_id_suffix() {
     let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     let _ = std::fs::remove_file(&path);
 }
+
+/// Хранилище во временной БД и путь к ней.
+async fn overview_store() -> (ChatStore, std::path::PathBuf) {
+    let path = std::env::temp_dir().join(format!("aga_overview_{}.db", uuid::Uuid::new_v4()));
+    (ChatStore::new(path.to_str().unwrap()).await.unwrap(), path)
+}
+
+fn drop_db(path: &std::path::Path) {
+    for suffix in ["-wal", "-shm", ""] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+#[test]
+fn chat_title_comes_from_first_line_without_leading_mentions() {
+    let title = |body: &str| title_from_body(body);
+    assert_eq!(
+        title("@reviewer /review почини тесты\nподробности"),
+        Some("почини тесты".into())
+    );
+    assert_eq!(title("\n## План работ"), Some("План работ".into()));
+    // Одни обращения — лучше они, чем ничего.
+    assert_eq!(title("@reviewer"), Some("@reviewer".into()));
+    // Команда чата и пустой текст названия не дают.
+    assert_eq!(title("#invite @bob"), None);
+    assert_eq!(title("  \n"), None);
+    // Длинное обрезается по слову.
+    let long = title(&"слово ".repeat(30)).unwrap();
+    assert!(
+        long.chars().count() <= 61 && long.ends_with("слово…"),
+        "{long}"
+    );
+}
+
+#[tokio::test]
+async fn message_time_is_when_it_was_written_not_when_it_was_read() {
+    let (store, path) = overview_store().await;
+    let alice = store
+        .insert_user("alice", "human", false, None, None)
+        .await
+        .unwrap();
+    let chat = store.create_chat(None, Some("c"), alice).await.unwrap();
+    let msg = store
+        .send_message(chat.id, alice, "старое", "", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE messages SET created_at = '2026-01-02 03:04:05' WHERE id = ?")
+        .bind(msg.id)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let msg = store.get_message(msg.id).await.unwrap().unwrap();
+    assert_eq!(msg.created_at.to_rfc3339(), "2026-01-02T03:04:05+00:00");
+    drop_db(&path);
+}
+
+#[tokio::test]
+async fn untitled_chat_is_named_after_first_message_and_keeps_the_name() {
+    let (store, path) = overview_store().await;
+    let alice = store
+        .insert_user("alice", "human", false, None, None)
+        .await
+        .unwrap();
+    let untitled = store.create_chat(None, None, alice).await.unwrap();
+    let titled = store.create_chat(None, Some("Своё"), alice).await.unwrap();
+    for chat in [untitled.id, titled.id] {
+        for body in ["@bob почини тесты", "и ещё одно"] {
+            store
+                .send_message(chat, alice, body, "", None, None)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+    let title = |id| {
+        let store = store.clone();
+        async move { store.get_chat(id).await.unwrap().unwrap().title.unwrap() }
+    };
+    assert_eq!(title(untitled.id).await, "почини тесты");
+    assert_eq!(title(titled.id).await, "Своё");
+    drop_db(&path);
+}
+
+#[tokio::test]
+async fn overview_counts_threads_in_the_root_and_skips_steps() {
+    let (store, path) = overview_store().await;
+    let alice = store
+        .insert_user("alice", "human", false, None, None)
+        .await
+        .unwrap();
+    let bob = store
+        .insert_user("bob", "human", false, None, None)
+        .await
+        .unwrap();
+    let chat = store.create_chat(None, Some("c"), alice).await.unwrap();
+    let first = store
+        .send_message(chat.id, bob, "привет", "", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let (thread, _) = store
+        .start_thread(chat.id, first.id, "Нить", "в нити", "", bob)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .send_step(chat.id, bob, "ls", "вывод", "{}", "agent")
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Последняя реплика — из нити, шаг агента не в счёт.
+    assert_eq!(
+        store.last_messages().await.unwrap()[&chat.id].body,
+        "в нити"
+    );
+    // Участнику непрочитаны обе реплики bob; самому bob — ничего своего.
+    let unread = |user| {
+        let store = store.clone();
+        async move {
+            let counts = store.unread_counts(user).await.unwrap();
+            counts.get(&chat.id).copied().unwrap_or(0)
+        }
+    };
+    assert_eq!(unread(alice).await, 2);
+    assert_eq!(unread(bob).await, 0);
+
+    // Прочитал всё; отметка назад не двигается.
+    store.mark_read(chat.id, alice, 1_000).await.unwrap();
+    store.mark_read(chat.id, alice, 1).await.unwrap();
+    assert_eq!(unread(alice).await, 0);
+
+    // Своя реплика прочитана, а написанная своим агентом — нет.
+    store.mark_read(chat.id, bob, 0).await.unwrap();
+    store
+        .send_message_with_origin(thread.id, bob, "за bob", "", None, None, "agent")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unread(bob).await, 1);
+    drop_db(&path);
+}
+
+#[tokio::test]
+async fn chat_not_opened_by_an_outsider_has_no_unread() {
+    let (store, path) = overview_store().await;
+    let alice = store
+        .insert_user("alice", "human", false, None, None)
+        .await
+        .unwrap();
+    let ivan = store
+        .insert_user("ivan", "human", false, None, None)
+        .await
+        .unwrap();
+    let chat = store.create_chat(None, Some("c"), alice).await.unwrap();
+    let send = || store.send_message(chat.id, alice, "текст", "", None, None);
+    let seen = send().await.unwrap().unwrap();
+    assert!(store.unread_counts(ivan).await.unwrap().is_empty());
+    // Открыл чат — дальше новое в нём для него непрочитано.
+    store.mark_read(chat.id, ivan, seen.id).await.unwrap();
+    send().await.unwrap().unwrap();
+    assert_eq!(store.unread_counts(ivan).await.unwrap()[&chat.id], 1);
+    drop_db(&path);
+}
+
+#[tokio::test]
+async fn history_before_read_marks_counts_as_read_after_upgrade() {
+    let (store, path) = overview_store().await;
+    let alice = store
+        .insert_user("alice", "human", false, None, None)
+        .await
+        .unwrap();
+    let bob = store
+        .insert_user("bob", "human", false, None, None)
+        .await
+        .unwrap();
+    let chat = store.create_chat(None, Some("c"), alice).await.unwrap();
+    store
+        .send_message(chat.id, bob, "давно", "", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    // БД прежней версии: таблицы отметок ещё нет.
+    sqlx::query("DROP TABLE chat_reads")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+    assert!(store.unread_counts(alice).await.unwrap().is_empty());
+    store
+        .send_message(chat.id, bob, "новое", "", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.unread_counts(alice).await.unwrap()[&chat.id], 1);
+    drop_db(&path);
+}

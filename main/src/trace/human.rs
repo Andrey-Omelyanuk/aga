@@ -62,6 +62,16 @@ impl TraceStore {
         }))
     }
 
+    /// Открытые вопросы агентов: (чат, сообщение-вопрос).
+    pub async fn pending_questions(&self) -> Result<Vec<(i64, i64)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT chat_id, question_message_id FROM human_requests \
+             WHERE status = 'pending' AND chat_id IS NOT NULL AND question_message_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
     pub async fn answer_human_request(&self, id: &str, answer: &str) -> Result<bool, sqlx::Error> {
         let result = sqlx::query("UPDATE human_requests SET answer = ?, status = 'answered', answered_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'")
             .bind(answer)

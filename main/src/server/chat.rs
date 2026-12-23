@@ -7,11 +7,14 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 use super::{
     can_read, can_write, current_user, publish_lifecycle, require_admin, AppError, AppState,
 };
-use crate::chat::{parse_command, Chat, ChatCommand, ChatUser, Message, SessionError, UserError};
+use crate::chat::{
+    parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, SessionError, UserError,
+};
 
 // === Модель чата ===
 
@@ -240,12 +243,105 @@ pub(super) async fn create_chat(
     Ok(Json(chat))
 }
 
+/// Строка списка чатов: чат и то, по чему его узнают, не открывая. Нити
+/// учтены в корне — своих строк у них нет.
+#[derive(Serialize)]
+pub struct ChatListItem {
+    #[serde(flatten)]
+    chat: Chat,
+    last_message: Option<LastMessage>,
+    unread: i64,
+    /// В чате или его нитях есть вопрос агента без ответа.
+    pending_question: bool,
+    /// Имена тех, чьи агенты сейчас работают в чате или его нитях.
+    working: Vec<String>,
+}
+
 pub(super) async fn list_chats(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Chat>>, AppError> {
+) -> Result<Json<Vec<ChatListItem>>, AppError> {
     let user_id = current_user(&state, &headers).await?;
-    Ok(Json(state.chat_store.list_chats_for_user(user_id).await?))
+    let chats = state.chat_store.list_chats_for_user(user_id).await?;
+    let mut last = state.chat_store.last_messages().await?;
+    let unread = state.chat_store.unread_counts(user_id).await?;
+    let activity = Activity::load(&state).await?;
+    let roots = state.chat_store.open_chat_roots().await?;
+    let pending: HashSet<i64> = activity
+        .pending
+        .iter()
+        .filter_map(|(chat_id, _)| roots.get(chat_id).copied())
+        .collect();
+    let mut working: HashMap<i64, Vec<String>> = HashMap::new();
+    for (chat_id, user) in &activity.working {
+        if let Some(root) = roots.get(chat_id) {
+            let names = working.entry(*root).or_default();
+            if !names.contains(&user.name) {
+                names.push(user.name.clone());
+            }
+        }
+    }
+    Ok(Json(
+        chats
+            .into_iter()
+            .map(|chat| ChatListItem {
+                last_message: last.remove(&chat.id),
+                unread: unread.get(&chat.id).copied().unwrap_or(0),
+                pending_question: pending.contains(&chat.id),
+                working: working.remove(&chat.id).unwrap_or_default(),
+                chat,
+            })
+            .collect(),
+    ))
+}
+
+/// Что сейчас происходит в чатах: открытые вопросы агентов (чат, сообщение) и
+/// идущие прогоны (чат, пользователь агента).
+struct Activity {
+    pending: Vec<(i64, i64)>,
+    working: Vec<(i64, ChatUser)>,
+}
+
+impl Activity {
+    async fn load(state: &AppState) -> Result<Self, AppError> {
+        let mut working = Vec::new();
+        for (chat_id, user_id) in state.trace_store.active_agent_runs().await? {
+            if let Some(user) = state.chat_store.get_user(user_id).await? {
+                working.push((chat_id, user));
+            }
+        }
+        Ok(Self {
+            pending: state.trace_store.pending_questions().await?,
+            working,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MarkReadRequest {
+    pub message_id: i64,
+}
+
+/// Отметить чат прочитанным до сообщения включительно. Отметка — одна на
+/// корневой чат вместе с нитями и назад не двигается. Ставить её может и тот,
+/// кто в чат не пишет: это чтение.
+pub(super) async fn mark_chat_read(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<MarkReadRequest>,
+) -> Result<StatusCode, AppError> {
+    let user_id = current_user(&state, &headers).await?;
+    let chat = state
+        .chat_store
+        .get_chat(id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    state
+        .chat_store
+        .mark_read(chat.root_id, user_id, payload.message_id)
+        .await?;
+    Ok(StatusCode::OK)
 }
 
 pub(super) async fn get_chat(
@@ -257,8 +353,14 @@ pub(super) async fn get_chat(
     if !can_read(&state, id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    match chat_detail(&state, id).await {
-        Some(detail) => Ok(Json(detail)),
+    let activity = Activity::load(&state).await?;
+    match chat_detail(&state, &activity, id).await {
+        Some(mut detail) => {
+            // Закрытый чат не пишет никто, даже админ (см. `insert_message`).
+            let open = detail["chat"]["state"] == "OPEN";
+            detail["can_write"] = (open && can_write(&state, id, user_id).await).into();
+            Ok(Json(detail))
+        }
         None => Err(StatusCode::NOT_FOUND.into()),
     }
 }
@@ -266,7 +368,11 @@ pub(super) async fn get_chat(
 /// Деталь чата: сам чат, сообщения, участники и начатые в нём нити.
 /// Нити разворачиваются рекурсивно (своими сообщениями, участниками и
 /// вложенными нитями) — страница родителя рисует их свёрнутыми у сообщения.
-async fn chat_detail(state: &AppState, chat_id: i64) -> Option<serde_json::Value> {
+async fn chat_detail(
+    state: &AppState,
+    activity: &Activity,
+    chat_id: i64,
+) -> Option<serde_json::Value> {
     let chat = state.chat_store.get_chat(chat_id).await.ok()?;
     let messages = state.chat_store.list_messages(chat_id).await.ok()?;
     // Артефакты — в сообщения детали (`messages[].artifacts`), одним запросом
@@ -305,6 +411,10 @@ async fn chat_detail(state: &AppState, chat_id: i64) -> Option<serde_json::Value
             if let Some(list) = files.remove(&m.id) {
                 v["files"] = serde_json::to_value(list).unwrap_or_default();
             }
+            // Вопрос агента, который ещё ждёт ответа.
+            if activity.pending.iter().any(|(_, q)| *q == m.id) {
+                v["pending_question"] = true.into();
+            }
             v
         })
         .collect();
@@ -313,9 +423,15 @@ async fn chat_detail(state: &AppState, chat_id: i64) -> Option<serde_json::Value
         .list_participants(chat_id)
         .await
         .unwrap_or_default();
+    let working: Vec<&ChatUser> = activity
+        .working
+        .iter()
+        .filter(|(id, _)| *id == chat_id)
+        .map(|(_, user)| user)
+        .collect();
     let mut threads = Vec::new();
     for thread in state.chat_store.list_threads(chat_id).await.ok()? {
-        if let Some(detail) = chat_detail_boxed(state, thread.id).await {
+        if let Some(detail) = chat_detail_boxed(state, activity, thread.id).await {
             threads.push(detail);
         }
     }
@@ -324,16 +440,18 @@ async fn chat_detail(state: &AppState, chat_id: i64) -> Option<serde_json::Value
         "messages": messages,
         "participants": participants,
         "threads": threads,
+        "working": working,
     }))
 }
 
 /// Рекурсия `chat_detail` через boxed-фьючер: бесконечный размер типа
 /// (рекурсивный async fn) так не собирается.
-fn chat_detail_boxed(
-    state: &AppState,
+fn chat_detail_boxed<'a>(
+    state: &'a AppState,
+    activity: &'a Activity,
     chat_id: i64,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<serde_json::Value>> + Send + '_>> {
-    Box::pin(chat_detail(state, chat_id))
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<serde_json::Value>> + Send + 'a>> {
+    Box::pin(chat_detail(state, activity, chat_id))
 }
 
 #[derive(Deserialize)]

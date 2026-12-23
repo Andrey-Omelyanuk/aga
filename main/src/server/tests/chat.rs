@@ -546,3 +546,113 @@ async fn chat_detail_embeds_message_artifacts() {
     assert!(msgs[1].get("artifacts").is_none());
     cleanup(&file).await;
 }
+
+#[tokio::test]
+async fn chat_list_shows_question_work_and_unread_until_read() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let bob = auth_headers("bob", &["admin"]);
+    let chat_id = create_chat(&alice, &state).await;
+    let bob_id = user_id(&state, &bob).await;
+    let (_, body) = post_json(
+        &format!("/chats/{chat_id}/messages"),
+        &bob,
+        state.clone(),
+        serde_json::json!({"body": "Сливать?"}),
+    )
+    .await;
+    let msg_id = json_get(&body, &["message", "id"])
+        .unwrap()
+        .as_i64()
+        .unwrap();
+    // Вопрос агента bob ждёт ответа, и агент ещё работает.
+    state.trace_store.create_task("t1", "bob").await.unwrap();
+    let request = state
+        .trace_store
+        .create_human_request("t1", "Сливать?")
+        .await
+        .unwrap();
+    state
+        .trace_store
+        .link_human_request_chat(&request, chat_id, msg_id, "bob")
+        .await
+        .unwrap();
+    let run = state
+        .trace_store
+        .start_agent_run(chat_id, bob_id)
+        .await
+        .unwrap();
+
+    let row = |headers: HeaderMap, state: AppState| async move {
+        let (status, body) = get("/chats", &headers, state).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        rows.into_iter().find(|c| c["id"] == chat_id).unwrap()
+    };
+    let item = row(alice.clone(), state.clone()).await;
+    assert_eq!(item["last_message"]["author"], "bob");
+    assert_eq!(item["last_message"]["body"], "Сливать?");
+    assert_eq!(item["unread"], 1);
+    assert_eq!(item["pending_question"], true);
+    assert_eq!(item["working"], serde_json::json!(["bob"]));
+
+    let (_, body) = get(&format!("/chats/{chat_id}"), &alice, state.clone()).await;
+    let detail: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(detail["messages"][0]["pending_question"], true);
+    assert_eq!(detail["working"][0]["name"], "bob");
+    assert_eq!(detail["can_write"], true);
+
+    // Прочитали, ответили на вопрос, прогон закончился.
+    let (status, _) = post_json(
+        &format!("/chats/{chat_id}/read"),
+        &alice,
+        state.clone(),
+        serde_json::json!({"message_id": msg_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    state
+        .trace_store
+        .answer_human_request(&request, "да")
+        .await
+        .unwrap();
+    state.trace_store.finish_agent_run(run).await.unwrap();
+    let item = row(alice.clone(), state.clone()).await;
+    assert_eq!(item["unread"], 0);
+    assert_eq!(item["pending_question"], false);
+    assert_eq!(item["working"], serde_json::json!([]));
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn closed_chat_is_not_writable_even_for_admin() {
+    let (state, file) = test_state(true).await;
+    let bob = auth_headers("bob", &["admin"]);
+    let chat_id = create_chat(&bob, &state).await;
+    let (status, _) = post_json(
+        &format!("/chats/{chat_id}/close"),
+        &bob,
+        state.clone(),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = get(&format!("/chats/{chat_id}"), &bob, state.clone()).await;
+    assert_eq!(json_get(&body, &["can_write"]).unwrap(), false);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn read_mark_of_missing_chat_is_not_found() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let (status, _) = post_json(
+        "/chats/999/read",
+        &alice,
+        state.clone(),
+        serde_json::json!({"message_id": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    cleanup(&file).await;
+}

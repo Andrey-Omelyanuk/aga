@@ -269,6 +269,36 @@ async fn admin_agent_gets_notification_when_project_variables_change() {
     cleanup(&file).await;
 }
 
+/// Первый чат проекта закрыт — уведомление приходит в следующий открытый.
+#[tokio::test]
+async fn admin_agent_notification_skips_closed_chat() {
+    let (state, file) = test_state(true).await;
+    let (project, closed) = project_with_session(&state).await;
+    let _ = admin_agent(&state, "ops", project).await;
+    let alice_id = user_id(&state, &alice()).await;
+    let open = state
+        .chat_store
+        .open_session(project, None, alice_id)
+        .await
+        .unwrap();
+    state
+        .chat_store
+        .close_session(closed, alice_id)
+        .await
+        .unwrap();
+    set_var(&state, &alice(), project, "MODE", "dev").await;
+    let bodies = |messages: Vec<crate::chat::Message>| {
+        messages
+            .into_iter()
+            .filter(|m| m.body.starts_with("@ops переменные"))
+            .count()
+    };
+    let store = &state.chat_store;
+    assert_eq!(bodies(store.list_messages(closed).await.unwrap()), 0);
+    assert_eq!(bodies(store.list_messages(open.id).await.unwrap()), 1);
+    cleanup(&file).await;
+}
+
 #[tokio::test]
 async fn admin_agent_gets_notification_when_project_secrets_change() {
     let (state, file) = test_state(true).await;

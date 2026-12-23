@@ -1,12 +1,21 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::Row;
 
 use super::*;
 
-fn parse_dt(v: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(v)
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now())
+/// Время из БД. `CURRENT_TIMESTAMP` SQLite пишет `YYYY-MM-DD HH:MM:SS` (UTC), а
+/// не RFC 3339: без разбора этого вида время любой строки было бы «сейчас».
+pub(crate) fn parse_dt(v: &str) -> DateTime<Utc> {
+    if let Ok(d) = DateTime::parse_from_rfc3339(v) {
+        return d.with_timezone(&Utc);
+    }
+    match NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M:%S%.f") {
+        Ok(d) => d.and_utc(),
+        Err(e) => {
+            tracing::warn!("время «{v}» в БД не разобрано: {e}");
+            DateTime::<Utc>::UNIX_EPOCH
+        }
+    }
 }
 pub(crate) fn user_from_row(r: &sqlx::sqlite::SqliteRow) -> ChatUser {
     ChatUser {

@@ -39,7 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Semaphore;
@@ -206,6 +206,10 @@ impl AgentRuntime {
     /// переподключении — новая привязка подхватывается без рестарта.
     pub async fn run(&self) {
         self.mark_start().await;
+        // Прогоны прошлого процесса оборвались вместе с ним.
+        if let Err(e) = self.trace_store.clear_agent_runs().await {
+            tracing::warn!("agent runtime: старые отметки о прогонах не сняты: {e}");
+        }
         loop {
             let channels = self.listen_channels().await.unwrap_or_default();
             if channels.is_empty() {
@@ -465,8 +469,41 @@ impl AgentRuntime {
         })
     }
 
-    /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
+    /// Прогон с отметкой «работает»: она стоит, пока агент занят, и снимается
+    /// при любом исходе, даже при панике, — иначе чат показывал бы работу вечно.
     async fn run_job(&self, job: &Job) -> bool {
+        let run = self
+            .trace_store
+            .start_agent_run(job.chat_id, job.author_id)
+            .await;
+        self.publish_activity("agent_started", job.chat_id).await;
+        let result = std::panic::AssertUnwindSafe(self.perform_job(job))
+            .catch_unwind()
+            .await;
+        match run {
+            Ok(id) => {
+                if let Err(e) = self.trace_store.finish_agent_run(id).await {
+                    tracing::warn!("runtime: отметка о прогоне не снята: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("runtime: отметка о прогоне не поставлена: {e}"),
+        }
+        self.publish_activity("agent_finished", job.chat_id).await;
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Событие о начале или конце прогона: веб перечитывает чат и список.
+    async fn publish_activity(&self, action: &str, chat_id: i64) {
+        self.centrifuge
+            .publish(
+                &self.centrifuge.channel(),
+                crate::centrifuge::lifecycle_payload(action, chat_id),
+            )
+            .await;
+    }
+
+    /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
+    async fn perform_job(&self, job: &Job) -> bool {
         let role_config = match resolve_agent(&self.trace_store, &job.agent).await {
             Ok(config) => config,
             Err(e) => {
@@ -1518,6 +1555,8 @@ mod tests {
         assert_eq!(req.chat_id, chat_id);
         let t = trace.get_trace(&req.task_id).await.unwrap().unwrap();
         assert_eq!(t.status, "waiting_human");
+        // Прогон закончился — агент больше не «работает».
+        assert!(trace.active_agent_runs().await.unwrap().is_empty());
         llm.abort();
         cleanup(&file).await;
     }
