@@ -13,6 +13,7 @@ mod chat;
 mod env;
 mod error;
 mod files;
+mod fixtures;
 mod freeze;
 mod git;
 mod llm;
@@ -24,6 +25,8 @@ mod sso;
 mod teams;
 mod users;
 mod workstations;
+
+use fixtures::*;
 
 async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
     let path = std::env::temp_dir().join(format!("aga_srv_test_{}.db", uuid::Uuid::new_v4()));

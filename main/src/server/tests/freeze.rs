@@ -1,48 +1,25 @@
 //! Заморозка проекта вместо удаления: замороженный проект только читают.
 
 use super::*;
-use crate::chat::StationAccess;
-use crate::scope::{station_command, CoreAccess};
 
-fn admin() -> HeaderMap {
-    auth_headers("root", &["admin"])
-}
-
-fn alice() -> HeaderMap {
-    auth_headers("alice", &["participant"])
-}
-
-/// Проект alice с git в ядре (README в первом коммите) и её сессией: (проект, чат).
-async fn project_with_session(state: &AppState) -> (i64, i64) {
-    let team = create_team(&alice(), state).await;
-    let (_, body) = post_json(
-        "/projects",
-        &alice(),
-        state.clone(),
-        serde_json::json!({"name": "app", "team_id": team}),
-    )
-    .await;
-    let project = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
-    post_json(
+/// Проект alice с git в ядре (README в первом коммите) и её сессия по нему.
+/// (проект, чат сессии)
+async fn project_with_git_and_session(state: &AppState) -> (i64, i64) {
+    let (project, chat) = project_with_session(state).await;
+    let (status, body) = post_json(
         &format!("/projects/{project}/git"),
         &admin(),
         state.clone(),
         serde_json::json!({}),
     )
     .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     state
         .git
         .seed_files(project, &[("README.md", "hello\n")])
         .await
         .unwrap();
-    let (_, body) = post_json(
-        "/sessions",
-        &alice(),
-        state.clone(),
-        serde_json::json!({"project_id": project}),
-    )
-    .await;
-    (project, json_get(&body, &["id"]).unwrap().as_i64().unwrap())
+    (project, chat)
 }
 
 async fn freeze(
@@ -99,7 +76,7 @@ async fn say(state: &AppState, headers: &HeaderMap, chat: i64) -> StatusCode {
 #[tokio::test]
 async fn admin_freezes_project() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     let (status, body) = freeze(&state, &admin(), project, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json_get(&body, &["frozen"]).unwrap(), true);
@@ -109,7 +86,7 @@ async fn admin_freezes_project() {
 #[tokio::test]
 async fn participant_does_not_freeze_project() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     let (status, _) = freeze(&state, &alice(), project, true).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!state.platform.project_frozen(project).await.unwrap());
@@ -119,7 +96,7 @@ async fn participant_does_not_freeze_project() {
 #[tokio::test]
 async fn admin_unfreezes_project() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     let (status, body) = freeze(&state, &admin(), project, false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -130,7 +107,7 @@ async fn admin_unfreezes_project() {
 #[tokio::test]
 async fn after_unfreeze_team_members_write_to_project_chats_again() {
     let (state, file) = test_state(true).await;
-    let (project, chat) = project_with_session(&state).await;
+    let (project, chat) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     assert_eq!(say(&state, &alice(), chat).await, StatusCode::FORBIDDEN);
     freeze(&state, &admin(), project, false).await;
@@ -141,7 +118,7 @@ async fn after_unfreeze_team_members_write_to_project_chats_again() {
 #[tokio::test]
 async fn project_is_deleted_by_neither_admin_nor_participant() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     for headers in [admin(), alice()] {
         let (status, _) =
             delete_json(&format!("/projects/{project}"), &headers, state.clone()).await;
@@ -154,7 +131,7 @@ async fn project_is_deleted_by_neither_admin_nor_participant() {
 #[tokio::test]
 async fn frozen_project_is_marked_in_project_list() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     let (_, body) = get("/projects", &alice(), state.clone()).await;
     let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
@@ -165,7 +142,7 @@ async fn frozen_project_is_marked_in_project_list() {
 #[tokio::test]
 async fn session_does_not_open_in_frozen_project() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     for headers in [alice(), admin()] {
         let (status, body) = post_json(
@@ -184,7 +161,7 @@ async fn session_does_not_open_in_frozen_project() {
 #[tokio::test]
 async fn nobody_writes_to_chats_of_frozen_project_even_admin() {
     let (state, file) = test_state(true).await;
-    let (project, chat) = project_with_session(&state).await;
+    let (project, chat) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     assert_eq!(say(&state, &alice(), chat).await, StatusCode::FORBIDDEN);
     assert_eq!(say(&state, &admin(), chat).await, StatusCode::FORBIDDEN);
@@ -194,87 +171,10 @@ async fn nobody_writes_to_chats_of_frozen_project_even_admin() {
     cleanup(&file).await;
 }
 
-/// Ядро на случайном порту.
-async fn serve(state: &AppState) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = crate::server::create_router(state.clone());
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (url, handle)
-}
-
-/// Команда агента пользователя `user` в чате `chat` на станции (git, `aga`).
-async fn on_station(
-    state: &AppState,
-    core: &str,
-    user: i64,
-    chat: i64,
-    script: &str,
-) -> (bool, String) {
-    let root = tempfile::tempdir().unwrap();
-    let bin = root.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../infra/k8s/workstation-image/aga"
-        ),
-        bin.join("aga"),
-    )
-    .unwrap();
-    let token = state
-        .chat_store
-        .issue_station_token(user, Some(chat), std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    let access = CoreAccess {
-        url: core.to_string(),
-        token: token.clone(),
-    };
-    let command = station_command(
-        &StationAccess::Admin,
-        root.path().to_str().unwrap(),
-        Some(&access),
-        script,
-    );
-    let out = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                bin.display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        )
-        .env("HOME", root.path())
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_AUTHOR_NAME", "agent")
-        .env("GIT_AUTHOR_EMAIL", "agent@aga")
-        .env("GIT_COMMITTER_NAME", "agent")
-        .env("GIT_COMMITTER_EMAIL", "agent@aga")
-        .output()
-        .await
-        .unwrap();
-    state.chat_store.revoke_station_token(&token).await.unwrap();
-    (
-        out.status.success(),
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ),
-    )
-}
-
 #[tokio::test]
 async fn agent_clones_git_repo_of_frozen_project() {
     let (state, file) = test_state(true).await;
-    let (project, chat) = project_with_session(&state).await;
+    let (project, chat) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     let alice_id = user_id(&state, &alice()).await;
     let (core, server) = serve(&state).await;
@@ -295,7 +195,7 @@ async fn agent_clones_git_repo_of_frozen_project() {
 #[tokio::test]
 async fn push_to_git_repo_of_frozen_project_is_refused() {
     let (state, file) = test_state(true).await;
-    let (project, chat) = project_with_session(&state).await;
+    let (project, chat) = project_with_git_and_session(&state).await;
     let alice_id = user_id(&state, &alice()).await;
     let (core, server) = serve(&state).await;
     freeze(&state, &admin(), project, true).await;
@@ -349,7 +249,7 @@ fn head(path: &str) -> String {
 #[tokio::test]
 async fn branch_from_external_repo_is_not_pulled_into_frozen_project() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     let dir = tempfile::tempdir().unwrap();
     let external = external_repo(dir.path());
     patch_json(
@@ -378,7 +278,7 @@ async fn branch_from_external_repo_is_not_pulled_into_frozen_project() {
 #[tokio::test]
 async fn admin_sends_git_of_frozen_project_to_external_repo() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     let dir = tempfile::tempdir().unwrap();
     let external = external_repo(dir.path());
     patch_json(
@@ -441,7 +341,7 @@ async fn frozen_project_gets_no_git_and_its_external_repo_does_not_change() {
 #[tokio::test]
 async fn files_of_frozen_project_download() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     let (_, body) = put_bytes(
         &format!("/files/project/{project}?path=a.txt"),
         &alice(),
@@ -476,7 +376,7 @@ async fn files_of_frozen_project_download() {
 #[tokio::test]
 async fn nothing_is_uploaded_to_files_of_frozen_project() {
     let (state, file) = test_state(true).await;
-    let (project, chat) = project_with_session(&state).await;
+    let (project, chat) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     for headers in [alice(), admin()] {
         let (status, body) = put_bytes(
@@ -508,7 +408,7 @@ async fn nothing_is_uploaded_to_files_of_frozen_project() {
 #[tokio::test]
 async fn variables_of_frozen_project_do_not_change() {
     let (state, file) = test_state(true).await;
-    let (project, chat) = project_with_session(&state).await;
+    let (project, chat) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     let (status, _) = put_bytes(
         &format!("/projects/{project}/env/MODE"),
@@ -537,7 +437,7 @@ async fn variables_of_frozen_project_do_not_change() {
 #[tokio::test]
 async fn secrets_of_frozen_project_do_not_change() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     freeze(&state, &admin(), project, true).await;
     let (status, _) = put_bytes(
         &format!("/projects/{project}/secrets/TOKEN"),
@@ -560,7 +460,7 @@ async fn secrets_of_frozen_project_do_not_change() {
 #[tokio::test]
 async fn team_of_frozen_project_cannot_be_changed() {
     let (state, file) = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
+    let (project, _) = project_with_git_and_session(&state).await;
     let before = state
         .platform
         .get_project(project)

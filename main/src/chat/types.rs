@@ -108,13 +108,6 @@ pub struct Chat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
-pub struct ChatParticipant {
-    pub chat_id: i64,
-    pub chat_user_id: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub id: i64,
     pub chat_id: i64,

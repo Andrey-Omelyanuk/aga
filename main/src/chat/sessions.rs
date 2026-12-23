@@ -1,30 +1,6 @@
 use super::*;
 
 impl ChatStore {
-    #[allow(dead_code)]
-    /// Установить сообщение-итог чата. Только владелец, сообщение из чата.
-    pub async fn set_result(
-        &self,
-        chat_id: i64,
-        message_id: i64,
-        by_user_id: i64,
-    ) -> Result<bool, sqlx::Error> {
-        if !self.is_owner(chat_id, by_user_id).await? {
-            return Ok(false);
-        }
-        let msg = self.get_message(message_id).await?;
-        let Some(msg) = msg else { return Ok(false) };
-        if msg.chat_id != chat_id {
-            return Ok(false);
-        }
-        sqlx::query("UPDATE sessions SET result_id = ? WHERE chat_id = ?")
-            .bind(message_id)
-            .bind(chat_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(true)
-    }
-
     /// Открыть сессию проекта: корневой чат + запись сессии с проектом и
     /// владельцем. Станцию сессия не выбирает и не занимает, проект ни на
     /// какую станцию не ставит: станцию под работу берёт агент и сам ставит

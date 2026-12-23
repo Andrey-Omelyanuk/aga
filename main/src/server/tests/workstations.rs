@@ -2,10 +2,6 @@
 
 use super::*;
 
-fn admin() -> HeaderMap {
-    auth_headers("root", &["admin"])
-}
-
 #[tokio::test]
 async fn workstations_listed_with_state() {
     let (state, file) = test_state(true).await;

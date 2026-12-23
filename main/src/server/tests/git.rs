@@ -6,21 +6,6 @@ use super::*;
 use crate::chat::StationAccess;
 use crate::scope::{station_command, CoreAccess};
 
-/// Ядро на случайном порту.
-async fn serve(state: &AppState) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = crate::server::create_router(state.clone());
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (url, handle)
-}
-
-fn admin() -> HeaderMap {
-    auth_headers("root", &["admin"])
-}
-
 /// Проект alice (команда — alice) с git-репозиторием в ядре, в котором
 /// README в первом коммите. Возвращает id проекта.
 async fn git_project(state: &AppState) -> i64 {
@@ -51,48 +36,9 @@ async fn git_project(state: &AppState) -> i64 {
     id
 }
 
-/// Окружение git, не зависящее от настроек машины, где идут тесты.
-fn isolated_git(cmd: &mut tokio::process::Command, home: &std::path::Path) {
-    cmd.env("HOME", home)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_AUTHOR_NAME", "agent")
-        .env("GIT_AUTHOR_EMAIL", "agent@aga")
-        .env("GIT_COMMITTER_NAME", "agent")
-        .env("GIT_COMMITTER_EMAIL", "agent@aga");
-}
-
-/// Команда агента пользователя `user` на станции — так, как её строит
-/// агент: с доступом к ядру на время команды. Станция — временная папка,
-/// команда идёт `sh` локально. (успех, вывод и ошибки)
+/// Команда агента пользователя `user` на станции вне чата.
 async fn on_station(state: &AppState, core: &str, user: i64, script: &str) -> (bool, String) {
-    let root = tempfile::tempdir().unwrap();
-    let token = state
-        .chat_store
-        .issue_station_token(user, None, std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    let access = CoreAccess {
-        url: core.to_string(),
-        token: token.clone(),
-    };
-    let command = station_command(
-        &StationAccess::Admin,
-        root.path().to_str().unwrap(),
-        Some(&access),
-        script,
-    );
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c").arg(&command);
-    isolated_git(&mut cmd, root.path());
-    let out = cmd.output().await.unwrap();
-    state.chat_store.revoke_station_token(&token).await.unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    (out.status.success(), text)
+    super::fixtures::on_station(state, core, user, None, script).await
 }
 
 const CLONE_AND_PUSH: &str = "git clone -q \"$AGA_URL/git/$PROJECT.git\" project && cd project \

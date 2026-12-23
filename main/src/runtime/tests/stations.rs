@@ -499,7 +499,9 @@ async fn agent_does_not_take_station_by_itself() {
         .await;
         assert!(answer.starts_with("Отказ"), "{tool_name}: {answer}");
     }
-    assert!(chat.all_station_folders(ws).await.unwrap().is_empty());
+    for user in [alice, user_id(&chat, "bob").await] {
+        assert!(chat.station_folders(ws, user).await.unwrap().is_empty());
+    }
     llm.abort();
     cleanup(&file).await;
 }

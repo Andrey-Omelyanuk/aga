@@ -68,24 +68,6 @@ impl ChatStore {
         }
     }
 
-    /// Удалить станцию из списка (вместе с папками и окружением).
-    #[allow(dead_code)]
-    pub async fn delete_workstation(&self, id: i64) -> Result<bool, sqlx::Error> {
-        sqlx::query("DELETE FROM workstation_folders WHERE workstation_id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        sqlx::query("DELETE FROM workstation_env WHERE workstation_id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        let result = sqlx::query("DELETE FROM workstations WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() > 0)
-    }
-
     pub async fn set_workstation_state(&self, id: i64, state: &str) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE workstations SET state = ? WHERE id = ?")
             .bind(state)
@@ -93,12 +75,6 @@ impl ChatStore {
             .execute(&self.pool)
             .await?;
         Ok(())
-    }
-
-    /// Отметить упавшую станцию недоступной (`down`).
-    #[allow(dead_code)]
-    pub async fn mark_workstation_down(&self, id: i64) -> Result<(), sqlx::Error> {
-        self.set_workstation_state(id, "down").await
     }
 
     /// Описание станции: что на ней стоит и для чего она годится.
@@ -183,21 +159,6 @@ impl ChatStore {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(|r| r.get("folder")).collect())
-    }
-
-    /// Все выдачи папок станции: (пользователь, папка).
-    #[allow(dead_code)]
-    pub async fn all_station_folders(&self, id: i64) -> Result<Vec<(i64, String)>, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT user_id, folder FROM workstation_folders WHERE workstation_id = ? ORDER BY user_id, folder",
-        )
-        .bind(id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| (r.get("user_id"), r.get("folder")))
-            .collect())
     }
 
     /// Доступ пользователя к станции: станция готова и ему выдана хоть одна

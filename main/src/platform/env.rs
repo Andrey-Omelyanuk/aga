@@ -122,7 +122,6 @@ impl PlatformStore {
     }
 
     /// Окружение проекта для станции: переменные и секреты со значениями.
-    #[allow(dead_code)]
     pub async fn project_env(&self, project_id: i64) -> Result<Vec<(String, String)>, sqlx::Error> {
         let rows =
             sqlx::query("SELECT name, value FROM project_env WHERE project_id = ? ORDER BY name")

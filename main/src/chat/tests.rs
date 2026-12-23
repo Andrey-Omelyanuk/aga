@@ -45,32 +45,6 @@ async fn chatstore_opens_db() {
 }
 
 #[tokio::test]
-async fn deleted_workstation_disappears_from_list() {
-    let path = std::env::temp_dir().join(format!("aga_chat_ws_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let ws = store.create_workstation("w1", None).await.unwrap();
-    assert!(store
-        .list_workstations()
-        .await
-        .unwrap()
-        .iter()
-        .any(|w| w.id == ws.id));
-    assert!(store.delete_workstation(ws.id).await.unwrap());
-    assert!(!store
-        .list_workstations()
-        .await
-        .unwrap()
-        .iter()
-        .any(|w| w.id == ws.id));
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
-}
-
-#[tokio::test]
 async fn participant_sees_all_sessions() {
     let path = std::env::temp_dir().join(format!("aga_chat_see_test_{}.db", uuid::Uuid::new_v4()));
     let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
@@ -189,24 +163,6 @@ async fn session_project_is_direct() {
     let second = store.open_session(2, Some("s2"), user).await.unwrap();
     assert_eq!(store.project_id_for_chat(first.id).await.unwrap(), Some(1));
     assert_eq!(store.project_id_for_chat(second.id).await.unwrap(), Some(2));
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
-}
-
-#[tokio::test]
-async fn crashed_workstation_marked_down() {
-    let path = std::env::temp_dir().join(format!("aga_chat_down_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let ws = store.create_workstation("w1", None).await.unwrap();
-    store.mark_workstation_down(ws.id).await.unwrap();
-    assert_eq!(
-        store.get_workstation(ws.id).await.unwrap().unwrap().state,
-        "down"
-    );
     let _ = std::fs::remove_file(format!("{}-wal", path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     let _ = std::fs::remove_file(&path);

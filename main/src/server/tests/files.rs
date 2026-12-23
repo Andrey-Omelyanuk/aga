@@ -6,34 +6,6 @@ use super::*;
 use crate::chat::StationAccess;
 use crate::scope::{station_command, CoreAccess};
 
-fn admin() -> HeaderMap {
-    auth_headers("root", &["admin"])
-}
-
-/// Проект alice (без git), её сессия по нему. (проект, чат сессии)
-async fn project_with_session(state: &AppState) -> (i64, i64) {
-    let alice = auth_headers("alice", &["participant"]);
-    let team = create_team(&alice, state).await;
-    let (status, body) = post_json(
-        "/projects",
-        &alice,
-        state.clone(),
-        serde_json::json!({"name": "app", "team_id": team}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let project = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
-    let (status, body) = post_json(
-        "/sessions",
-        &alice,
-        state.clone(),
-        serde_json::json!({"project_id": project}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    (project, json_get(&body, &["id"]).unwrap().as_i64().unwrap())
-}
-
 /// PUT с телом-байтами.
 async fn put_bytes(
     uri: &str,
@@ -457,76 +429,6 @@ async fn address_with_wrong_secret_part_opens_nothing() {
 }
 
 // === Станция: CLI `aga` ===
-
-/// Ядро на случайном порту.
-async fn serve(state: &AppState) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = crate::server::create_router(state.clone());
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (url, handle)
-}
-
-/// Команда агента пользователя `user` в чате `chat` на станции, как её
-/// строит агент (доступ к ядру — на время команды); `aga` — CLI образа
-/// станции. (успех, вывод и ошибки)
-async fn on_station(
-    state: &AppState,
-    core: &str,
-    user: i64,
-    chat: i64,
-    script: &str,
-) -> (bool, String) {
-    let root = tempfile::tempdir().unwrap();
-    let bin = root.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../infra/k8s/workstation-image/aga"
-        ),
-        bin.join("aga"),
-    )
-    .unwrap();
-    let token = state
-        .chat_store
-        .issue_station_token(user, Some(chat), std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    let access = CoreAccess {
-        url: core.to_string(),
-        token: token.clone(),
-    };
-    let command = station_command(
-        &StationAccess::Admin,
-        root.path().to_str().unwrap(),
-        Some(&access),
-        script,
-    );
-    let out = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                bin.display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        )
-        .output()
-        .await
-        .unwrap();
-    state.chat_store.revoke_station_token(&token).await.unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    (out.status.success(), text)
-}
 
 #[tokio::test]
 async fn agent_on_station_uploads_file_to_project_files_with_aga() {

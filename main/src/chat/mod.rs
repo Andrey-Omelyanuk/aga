@@ -15,6 +15,7 @@
 //! одного типа в одном модуле, поэтому методы живут рядом со своим доменом,
 //! а тип и схема БД — здесь.
 
+use crate::db::table_has_column;
 use sqlx::{Row, SqlitePool};
 
 mod chats;
@@ -411,10 +412,7 @@ impl ChatStore {
     /// именем; проект остальных переменных станции, если у него есть это имя.
     /// Иначе проект остаётся неизвестным до следующей передачи на станцию.
     async fn migrate_station_env_project(&self) -> Result<(), sqlx::Error> {
-        if self
-            .table_has_column("workstation_env", "project_id")
-            .await?
-        {
+        if table_has_column(&self.pool, "workstation_env", "project_id").await? {
             return Ok(());
         }
         self.ensure_column("workstation_env", "project_id", "project_id INTEGER")
@@ -464,18 +462,10 @@ impl ChatStore {
         Ok(c > 0)
     }
 
-    /// Есть ли колонка в таблице (по PRAGMA table_info).
-    async fn table_has_column(&self, table: &str, column: &str) -> Result<bool, sqlx::Error> {
-        let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().any(|r| r.get::<String, _>("name") == column))
-    }
-
     /// Добавить колонку в существующую таблицу, если её ещё нет (миграция
     /// старых БД, где CREATE TABLE IF NOT EXISTS её не создал).
     async fn ensure_column(&self, table: &str, column: &str, ddl: &str) -> Result<(), sqlx::Error> {
-        if !self.table_has_column(table, column).await? {
+        if !table_has_column(&self.pool, table, column).await? {
             sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {ddl}"))
                 .execute(&self.pool)
                 .await?;
@@ -485,7 +475,7 @@ impl ChatStore {
 
     /// Удалить колонку старой БД, если она есть (новые БД её не создают).
     async fn drop_column(&self, table: &str, column: &str) -> Result<(), sqlx::Error> {
-        if self.table_has_column(table, column).await? {
+        if table_has_column(&self.pool, table, column).await? {
             sqlx::query(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
                 .execute(&self.pool)
                 .await?;
@@ -497,7 +487,7 @@ impl ChatStore {
     /// внешним ключом — SQLite такую колонку не удаляет, поэтому таблица
     /// пересоздаётся по новой схеме (`SESSIONS_DDL`) с переносом строк.
     async fn detach_sessions_from_workstations(&self) -> Result<(), sqlx::Error> {
-        if !self.table_has_column("sessions", "workstation_id").await? {
+        if !table_has_column(&self.pool, "sessions", "workstation_id").await? {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
@@ -527,8 +517,8 @@ impl ChatStore {
         // Старые БД уже имеют колонку workstation_id в chats и project_id в
         // workstations; новые БД их не создают, а старые — теряют после
         // миграции. Нет любой из нужных колонок — мигрировать нечего.
-        if !self.table_has_column("chats", "workstation_id").await?
-            || !self.table_has_column("workstations", "project_id").await?
+        if !table_has_column(&self.pool, "chats", "workstation_id").await?
+            || !table_has_column(&self.pool, "workstations", "project_id").await?
         {
             return Ok(());
         }
