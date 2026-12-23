@@ -16,8 +16,9 @@ NAME_PREFIX="${NAME_PREFIX:-aga-${INSTANCE}}"
 WS_PREFIX="${WS_PREFIX:-${NAME_PREFIX}-}"
 MOCK_NAME="${NAME_PREFIX}-llm-mock"
 PROXY_PORT="${AGA_PROXY_PORT:-8080}"
+export AGA_DEV_DOMAIN="${AGA_DEV_DOMAIN:-${INSTANCE}.localhost}"
 CORE="${CORE:-http://127.0.0.1:${AGA_CORE_PORT:-8080}}"
-E2E_BASE_URL="${E2E_BASE_URL:-http://dev.${INSTANCE}.localhost:${PROXY_PORT}}"
+E2E_BASE_URL="${E2E_BASE_URL:-http://dev.${AGA_DEV_DOMAIN}${AGA_DEV_URL_PORT-:${PROXY_PORT}}}"
 DC=(docker compose --env-file .env -p "aga-${INSTANCE}" -f infra/dev-compose.yml)
 
 cleanup() { docker rm -f "$MOCK_NAME" >/dev/null 2>&1 || true; }

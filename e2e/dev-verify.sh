@@ -17,9 +17,10 @@ FRONT="http://127.0.0.1:${AGA_FRONT_PORT:-8081}"
 PROXY_PORT="${AGA_PROXY_PORT:-80}"
 # В адресе порт 80 браузер опускает — так же строит адреса стенд.
 URL_PORT="$([ "$PROXY_PORT" = 80 ] || echo ":$PROXY_PORT")"
-DEV_HOST="dev.${INSTANCE}.localhost"
-API_HOST="api.${INSTANCE}.localhost"
-AUTH_HOST="auth.${INSTANCE}.localhost"
+DOMAIN="${AGA_DEV_DOMAIN:-${INSTANCE}.localhost}"
+DEV_HOST="dev.${DOMAIN}"
+API_HOST="api.${DOMAIN}"
+AUTH_HOST="auth.${DOMAIN}"
 LOCAL=(--resolve "$DEV_HOST:$PROXY_PORT:127.0.0.1" --resolve "$API_HOST:$PROXY_PORT:127.0.0.1"
        --resolve "$AUTH_HOST:$PROXY_PORT:127.0.0.1")
 DEV="http://$DEV_HOST$URL_PORT"

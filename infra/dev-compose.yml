@@ -22,6 +22,7 @@
 # Секреты (ключи Centrifugo, секрет клиента и пароль админа Keycloak) — из .env:
 # их генерирует make init; без них compose не стартует. Порты публикуются
 # только на loopback (127.0.0.1) — стенд не виден из LAN.
+# AGA_DEV_DOMAIN — домен публичных адресов: <user>.localhost, если не задан в .env.
 # AGA_DEV_URL_PORT — порт в публичных адресах *.localhost: пусто при
 # AGA_PROXY_PORT=80 (браузер пишет адрес без «:80»), иначе `:<порт>`; задаёт
 # makefile. Из него собираются origin фронта, redirect_uri и KC_HOSTNAME —
@@ -74,7 +75,7 @@ services:
       # (post_logout_redirect_uri). Задаём явно, а не из .env: там
       # AGA_FRONT_URL=http://localhost:8081 (для make run), что ломает возврат
       # токена в SSO-флоу dev-стенда. Совпадает с AGA_KC_FRONT_URL Keycloak.
-      - AGA_FRONT_URL=http://dev.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
+      - AGA_FRONT_URL=http://dev.${AGA_DEV_DOMAIN}${AGA_DEV_URL_PORT:-}
     restart: "no"
 
   # Агент-рантайм — отдельный процесс того же образа (`aga agent`): подписан на
@@ -173,15 +174,15 @@ services:
       # auth.localhost), а ядро обращается по keycloak:8080. Без фиксированного
       # hostname Keycloak отклоняет refresh из ядра: «Invalid token issuer»
       # (тихое обновление токена в SPA не работало). Пойман e2e (access.spec.ts).
-      - KC_HOSTNAME=http://auth.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
+      - KC_HOSTNAME=http://auth.${AGA_DEV_DOMAIN}${AGA_DEV_URL_PORT:-}
       - KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true
       # Плейсхолдеры realm (keycloak-realm.json, подставляются при импорте):
       # секрет клиента aga, адрес ядра (redirect_uri — <api>/auth/callback) и
       # origin фронта (post_logout_redirect_uri). Без переменной Keycloak
       # оставил бы строку `${...}` как есть — поэтому `:?`.
       - AGA_KC_CLIENT_SECRET=${AGA_KC_CLIENT_SECRET:?run make init (stand secrets in .env)}
-      - AGA_KC_API_URL=http://api.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
-      - AGA_KC_FRONT_URL=http://dev.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
+      - AGA_KC_API_URL=http://api.${AGA_DEV_DOMAIN}${AGA_DEV_URL_PORT:-}
+      - AGA_KC_FRONT_URL=http://dev.${AGA_DEV_DOMAIN}${AGA_DEV_URL_PORT:-}
     ports:
       - "127.0.0.1:${KEYCLOAK_PORT:-8082}:8080"
     volumes:
@@ -234,7 +235,7 @@ services:
       - CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY=${AGA_CENTRIFUGO_SECRET:?run make init (stand secrets in .env)}
       - CENTRIFUGO_HTTP_API_KEY=${AGA_CENTRIFUGO_API_KEY:?run make init (stand secrets in .env)}
       # SPA живёт на dev.localhost (прокси) — это и есть Origin websocket-соединения.
-      - CENTRIFUGO_CLIENT_ALLOWED_ORIGINS=http://dev.${INSTANCE}.localhost${AGA_DEV_URL_PORT:-}
+      - CENTRIFUGO_CLIENT_ALLOWED_ORIGINS=http://dev.${AGA_DEV_DOMAIN}${AGA_DEV_URL_PORT:-}
       # Unidirectional SSE (/connection/sse): им пользуется агент-рантайм
       # (`aga agent`) для серверной подписки на общий канал (runtime.rs).
       - CENTRIFUGO_UNI_SSE_ENABLED=true

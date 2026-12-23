@@ -14,7 +14,10 @@ INSTANCE ?= $(USER)
 # Блок из 4 портов на пользователя: proxy, core, front, keycloak (контейнеры
 # слушают 80/8080 внутри, наружу публикуется порт инстанса).
 PORT_BASE ?= $(shell echo $$(( 20000 + (($$(id -u)) % 1000) * 10 )))
-AGA_PROXY_PORT := $(shell expr $(PORT_BASE) + 0)
+# Прокси и домен можно задать в .env: AGA_PROXY_PORT=80 и AGA_DEV_DOMAIN=localhost
+# открывают стенд по http://dev.localhost (один такой стенд на машину).
+AGA_PROXY_PORT ?= $(shell expr $(PORT_BASE) + 0)
+AGA_DEV_DOMAIN ?= $(INSTANCE).localhost
 AGA_CORE_PORT  := $(shell expr $(PORT_BASE) + 1)
 AGA_FRONT_PORT := $(shell expr $(PORT_BASE) + 2)
 KEYCLOAK_PORT  := $(shell expr $(PORT_BASE) + 3)
@@ -22,7 +25,7 @@ KEYCLOAK_PORT  := $(shell expr $(PORT_BASE) + 3)
 NAME_PREFIX ?= aga-$(INSTANCE)
 WS_PREFIX   ?= $(NAME_PREFIX)-
 # PORT намеренно не переопределяем: его читают k8s deploy.sh и локальный 'make run'.
-export INSTANCE PORT_BASE AGA_PROXY_PORT AGA_CORE_PORT AGA_FRONT_PORT KEYCLOAK_PORT NAME_PREFIX WS_PREFIX
+export INSTANCE PORT_BASE AGA_PROXY_PORT AGA_DEV_DOMAIN AGA_CORE_PORT AGA_FRONT_PORT KEYCLOAK_PORT NAME_PREFIX WS_PREFIX
 
 CARGO ?= cargo
 KUBECTL ?= kubectl
@@ -174,18 +177,18 @@ DEV_COMPOSE_CMD = docker compose --env-file .env $(DEV_COMPOSE_PROFILES) -p aga-
 # Конфиг dev-стенда: из main/config/roles.yaml (локальный вход) генерируется
 # infra/dev-roles.yaml (infra/stand-roles.sh, как в k8s core/deploy.sh):
 # centrifuge-блок — стендовый, секреты — из .env (make init), authorize — через
-# auth.<instance>.localhost:<порт> при SSO=1. Файл с секретами — 0600.
+# auth.<домен>:<порт> при SSO=1. Файл с секретами — 0600.
 dev-roles:
-	@umask 077 && AGA_STAND_SSO=$(SSO) bash infra/stand-roles.sh main/config/roles.yaml http://auth.$(INSTANCE).localhost$(AGA_DEV_URL_PORT) > infra/dev-roles.yaml.tmp \
+	@umask 077 && AGA_STAND_SSO=$(SSO) bash infra/stand-roles.sh main/config/roles.yaml http://auth.$(AGA_DEV_DOMAIN)$(AGA_DEV_URL_PORT) > infra/dev-roles.yaml.tmp \
 		&& cat infra/dev-roles.yaml.tmp > infra/dev-roles.yaml && chmod 600 infra/dev-roles.yaml; \
 		rc=$$?; rm -f infra/dev-roles.yaml.tmp; exit $$rc
 	@echo "dev-roles.yaml written ($(if $(filter 1,$(SSO)),SSO enabled -> dev Keycloak,local auth enabled), instance $(INSTANCE))"
 
-# nginx-прокси инстанса: server_name из шаблона (dev.<instance>.localhost и т.д.).
+# nginx-прокси инстанса: server_name из шаблона (dev.<AGA_DEV_DOMAIN> и т.д.).
 # Генерируется из шаблона, т.к. зависит от инстанса; монтируется в сервис proxy.
 dev-proxy:
-	@sed "s/__INSTANCE__/$(INSTANCE)/g" infra/dev-proxy/nginx.conf.template > infra/dev-proxy/nginx.conf
-	@echo "dev-proxy nginx.conf written (instance $(INSTANCE))"
+	@sed "s/__DOMAIN__/$(AGA_DEV_DOMAIN)/g" infra/dev-proxy/nginx.conf.template > infra/dev-proxy/nginx.conf
+	@echo "dev-proxy nginx.conf written (http://dev.$(AGA_DEV_DOMAIN)$(AGA_DEV_URL_PORT))"
 
 dev-up: dev-roles dev-proxy
 	$(DEV_COMPOSE_CMD) up -d --build

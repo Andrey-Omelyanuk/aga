@@ -1,19 +1,19 @@
 # Шаблон nginx-прокси dev-стенда (compose): *.localhost как в k8s-стенде
-# (см. infra/k8s/70-ingress.yaml), но с хостом инстанса (<instance> = Linux-
-# пользователь): dev.<instance>.localhost → SPA (front),
-# api.<instance>.localhost → API (core), auth.<instance>.localhost → Keycloak
-# (SSO), pub-sub.<instance>.localhost → Centrifugo. Браузер резолвит
+# (см. infra/k8s/70-ingress.yaml), но с доменом инстанса (AGA_DEV_DOMAIN, по
+# умолчанию <user>.localhost): dev.<домен> → SPA (front),
+# api.<домен> → API (core), auth.<домен> → Keycloak
+# (SSO), pub-sub.<домен> → Centrifugo. Браузер резолвит
 # *.localhost в 127.0.0.1/::1 без /etc/hosts (RFC 6761); наружу порт инстанса,
-# контейнер слушает 80. Плейсхолдер __INSTANCE__ подставляет make dev-proxy в
+# контейнер слушает 80. Плейсхолдер __DOMAIN__ подставляет make dev-proxy в
 # nginx.conf (сервис `proxy`, infra/dev-compose.yml). В compose-сети сервисы
 # доступны по имени: front:80, core:8080, keycloak:8080, centrifugo:8000.
 events {}
 
 http {
-    # dev.<instance>.localhost и всё остальное — веб-клиент (front).
+    # dev.<домен> и всё остальное — веб-клиент (front).
     server {
         listen 80 default_server;
-        server_name dev.__INSTANCE__.localhost __INSTANCE__.localhost _;
+        server_name dev.__DOMAIN__ __DOMAIN__ _;
 
         location / {
             proxy_pass http://front:80;
@@ -27,10 +27,10 @@ http {
         }
     }
 
-    # api.<instance>.localhost — API (ядро, core).
+    # api.<домен> — API (ядро, core).
     server {
         listen 80;
-        server_name api.__INSTANCE__.localhost;
+        server_name api.__DOMAIN__;
 
         location / {
             proxy_pass http://core:8080;
@@ -46,13 +46,13 @@ http {
         }
     }
 
-    # auth.<instance>.localhost — Keycloak (SSO): authorize_url в dev-roles.yaml.
+    # auth.<домен> — Keycloak (SSO): authorize_url в dev-roles.yaml.
     # Разрешение имени через переменную + Docker DNS: без профиля sso
     # контейнера keycloak нет, но прокси должен стартовать (502 на этом хосте,
     # остальные маршруты работают).
     server {
         listen 80;
-        server_name auth.__INSTANCE__.localhost;
+        server_name auth.__DOMAIN__;
 
         resolver 127.0.0.11 valid=10s;
         set $keycloak http://keycloak:8080;
@@ -66,12 +66,12 @@ http {
         }
     }
 
-    # pub-sub.<instance>.localhost — Centrifugo (websocket реального времени
-    # для чата). Connection-JWT веб-клиент берёт у ядра; Origin (dev.<instance>)
+    # pub-sub.<домен> — Centrifugo (websocket реального времени
+    # для чата). Connection-JWT веб-клиент берёт у ядра; Origin (dev.<домен>)
     # разрешён в CENTRIFUGO_CLIENT_ALLOWED_ORIGINS.
     server {
         listen 80;
-        server_name pub-sub.__INSTANCE__.localhost;
+        server_name pub-sub.__DOMAIN__;
 
         location / {
             proxy_pass http://centrifugo:8000;
