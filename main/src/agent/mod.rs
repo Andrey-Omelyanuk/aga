@@ -7,6 +7,7 @@ mod exec;
 mod mcp_session;
 mod output;
 
+#[cfg(test)]
 pub use actions::tool_specs;
 pub use exec::*;
 pub use output::{mask_secrets, truncate_middle};
@@ -16,8 +17,8 @@ use crate::llm::{LlmClient, Message};
 use crate::scope;
 use crate::shell::quote;
 use crate::trace::TraceStore;
-use crate::workstation::{station_tool_specs, Placement, Stations};
-use actions::{native_actions, start_thread_spec, Action};
+use crate::workstation::{Placement, Stations};
+use actions::{native_actions, offered_tools, Action};
 use allowlist::command_allowed;
 use mcp_session::McpSession;
 use output::{for_model, format_output};
@@ -274,15 +275,7 @@ impl Agent {
         mcp.start_thread = native && self.thread_starter.is_some();
         mcp.stations = native && self.stations.is_some();
         let tools = if native {
-            let mut specs = tool_specs(mcp.stations);
-            if mcp.start_thread {
-                specs.push(start_thread_spec());
-            }
-            if mcp.stations {
-                specs.extend(station_tool_specs());
-            }
-            specs.extend(mcp.tools.iter().map(|t| t.spec.clone()));
-            specs
+            offered_tools(&mcp)
         } else {
             Vec::new()
         };
@@ -303,42 +296,7 @@ impl Agent {
                     return Ok(AgentOutcome::Stopped);
                 }
             }
-            let llm_reply = self
-                .llm_client
-                .chat(&self.role_config.llm, &messages, &tools)
-                .await?;
-            if let Some(usage) = llm_reply.usage {
-                self.trace_store
-                    .add_task_usage(task_id, usage.prompt_tokens, usage.completion_tokens)
-                    .await?;
-                self.trace_store
-                    .add_entry(
-                        task_id,
-                        step,
-                        "llm_usage",
-                        &serde_json::to_string(&usage).unwrap_or_default(),
-                        None,
-                    )
-                    .await?;
-            }
-            let mut reply = llm_reply.message;
-            // id вызова обязателен для ответа на него; часть серверов его не даёт.
-            for (i, call) in reply.tool_calls.iter_mut().enumerate() {
-                if call.id.is_empty() {
-                    call.id = format!("call_{step}_{i}");
-                }
-            }
-            let mut logged = reply.content.clone();
-            if !reply.tool_calls.is_empty() {
-                logged.push_str(&format!(
-                    "\n[tool_calls] {}",
-                    serde_json::to_string(&reply.tool_calls).unwrap_or_default()
-                ));
-            }
-            self.trace_store
-                .add_entry(task_id, step, "llm_response", &logged, None)
-                .await?;
-
+            let reply = self.ask_model(task_id, step, &messages, &tools).await?;
             let (actions, note) = if native {
                 (
                     native_actions(&reply, &mcp),
@@ -364,76 +322,16 @@ impl Agent {
 
             let mut text_results: Vec<String> = Vec::new();
             for action in actions {
-                match action {
-                    Action::StartThread {
-                        call_id,
-                        title,
-                        message,
-                    } => {
-                        self.trace_store
-                            .add_entry(
-                                task_id,
-                                step,
-                                "command",
-                                &format!("start_thread «{title}»: {message}"),
-                                None,
-                            )
-                            .await?;
-                        let result = match &self.thread_starter {
-                            Some(start) => match start(title, message).await {
-                                Ok(text) => text,
-                                Err(e) => format!("Ошибка: {e}"),
-                            },
-                            None => "Ошибка: нити здесь недоступны".to_string(),
-                        };
-                        self.trace_store
-                            .add_entry(task_id, step, "command_output", &result, None)
-                            .await?;
-                        messages.push(Message::tool(&call_id, &result));
-                    }
-                    Action::AskHuman(question) => {
-                        return self.ask_human(task_id, step, &question).await;
-                    }
-                    Action::Station {
-                        call_id,
-                        name,
-                        arguments,
-                    } => {
-                        let output = self
-                            .station_tool(task_id, step, &name, arguments, steps.as_ref())
-                            .await?;
-                        messages.push(Message::tool(&call_id, &output));
-                    }
-                    Action::Shell {
-                        call_id,
-                        command,
-                        station,
-                    } => {
-                        let output = self
-                            .shell(task_id, step, &command, station, steps.as_ref())
-                            .await?;
-                        if native {
-                            messages.push(Message::tool(&call_id, &output));
-                        } else {
-                            text_results.push(format!("$ {command}\n{output}"));
-                        }
-                    }
-                    Action::Mcp {
-                        call_id,
-                        tool,
-                        arguments,
-                    } => {
-                        let output = self
-                            .mcp_call(task_id, step, &mut mcp, tool, arguments, steps.as_ref())
-                            .await?;
-                        messages.push(Message::tool(&call_id, &output));
-                    }
-                    Action::Invalid { call_id, error } => {
-                        self.trace_store
-                            .add_entry(task_id, step, "error", &error, None)
-                            .await?;
-                        messages.push(Message::tool(&call_id, &error));
-                    }
+                if let Action::AskHuman(question) = &action {
+                    return self.ask_human(task_id, step, question).await;
+                }
+                let (call_id, output) = self
+                    .act(task_id, step, action, &mut mcp, steps.as_ref())
+                    .await?;
+                if native {
+                    messages.push(Message::tool(&call_id, &output));
+                } else {
+                    text_results.push(output);
                 }
             }
             if !text_results.is_empty() {
@@ -457,6 +355,144 @@ impl Agent {
         };
         self.trace_store.complete_task(task_id, status).await?;
         Ok(AgentOutcome::Answer(text))
+    }
+
+    /// Запрос к модели: ответ с токенами и вызовами — в трассу.
+    async fn ask_model(
+        &self,
+        task_id: &str,
+        step: i32,
+        messages: &[Message],
+        tools: &[serde_json::Value],
+    ) -> Result<Message, Box<dyn std::error::Error + Send + Sync>> {
+        let llm_reply = self
+            .llm_client
+            .chat(&self.role_config.llm, messages, tools)
+            .await?;
+        if let Some(usage) = llm_reply.usage {
+            self.trace_store
+                .add_task_usage(task_id, usage.prompt_tokens, usage.completion_tokens)
+                .await?;
+            self.trace_store
+                .add_entry(
+                    task_id,
+                    step,
+                    "llm_usage",
+                    &serde_json::to_string(&usage).unwrap_or_default(),
+                    None,
+                )
+                .await?;
+        }
+        let mut reply = llm_reply.message;
+        // id вызова обязателен для ответа на него; часть серверов его не даёт.
+        for (i, call) in reply.tool_calls.iter_mut().enumerate() {
+            if call.id.is_empty() {
+                call.id = format!("call_{step}_{i}");
+            }
+        }
+        let mut logged = reply.content.clone();
+        if !reply.tool_calls.is_empty() {
+            logged.push_str(&format!(
+                "\n[tool_calls] {}",
+                serde_json::to_string(&reply.tool_calls).unwrap_or_default()
+            ));
+        }
+        self.trace_store
+            .add_entry(task_id, step, "llm_response", &logged, None)
+            .await?;
+        Ok(reply)
+    }
+
+    /// Выполнить действие: id вызова и результат для модели. Отказ и провал —
+    /// тоже результат; ошибка прогона — только сбой трассы.
+    async fn act(
+        &self,
+        task_id: &str,
+        step: i32,
+        action: Action,
+        mcp: &mut McpSession,
+        steps: Option<&StepSender>,
+    ) -> Result<(String, String), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(match action {
+            Action::Shell {
+                call_id,
+                command,
+                station,
+            } => {
+                let output = self.shell(task_id, step, &command, station, steps).await?;
+                if self.role_config.llm.native_tools {
+                    (call_id, output)
+                } else {
+                    (call_id, format!("$ {command}\n{output}"))
+                }
+            }
+            Action::Station {
+                call_id,
+                name,
+                arguments,
+            } => {
+                let output = self
+                    .station_tool(task_id, step, &name, arguments, steps)
+                    .await?;
+                (call_id, output)
+            }
+            Action::Mcp {
+                call_id,
+                tool,
+                arguments,
+            } => {
+                let output = self
+                    .mcp_call(task_id, step, mcp, tool, arguments, steps)
+                    .await?;
+                (call_id, output)
+            }
+            Action::StartThread {
+                call_id,
+                title,
+                message,
+            } => {
+                let output = self.start_thread(task_id, step, title, message).await?;
+                (call_id, output)
+            }
+            Action::Invalid { call_id, error } => {
+                self.trace_store
+                    .add_entry(task_id, step, "error", &error, None)
+                    .await?;
+                (call_id, error)
+            }
+            // Вопрос завершает прогон — его обрабатывает `run`.
+            Action::AskHuman(question) => (String::new(), question),
+        })
+    }
+
+    /// Инструмент `start_thread`: трасса и вызов рантайма.
+    async fn start_thread(
+        &self,
+        task_id: &str,
+        step: i32,
+        title: String,
+        message: String,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        self.trace_store
+            .add_entry(
+                task_id,
+                step,
+                "command",
+                &format!("start_thread «{title}»: {message}"),
+                None,
+            )
+            .await?;
+        let result = match &self.thread_starter {
+            Some(start) => match start(title, message).await {
+                Ok(text) => text,
+                Err(e) => format!("Ошибка: {e}"),
+            },
+            None => "Ошибка: нити здесь недоступны".to_string(),
+        };
+        self.trace_store
+            .add_entry(task_id, step, "command_output", &result, None)
+            .await?;
+        Ok(result)
     }
 
     /// Действия текстового режима и пояснение (текст ответа без блоков команд).

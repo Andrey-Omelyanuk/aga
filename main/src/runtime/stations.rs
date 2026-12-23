@@ -9,7 +9,7 @@ use crate::chat::{ChatStore, StationError, Workstation};
 use crate::cluster::Cluster;
 use crate::scope::CoreAccess;
 use crate::trace::TraceStore;
-use crate::workstation::{executor_for_workstation, BoxFuture, Placement, Stations};
+use crate::workstation::{executor_for_workstation, BoxFuture, Placement, Stations, STATION_TOOLS};
 
 impl AgentRuntime {
     pub(super) fn stations_for(
@@ -56,6 +56,14 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|v| !v.is_empty())
+}
+
+/// Обязательный аргумент инструмента; `hint` — подсказка о виде значения.
+fn required<'a>(args: &'a Value, name: &str, hint: &str) -> Result<&'a str, String> {
+    str_arg(args, name).ok_or_else(|| match hint {
+        "" => format!("нужен аргумент {name}"),
+        hint => format!("нужен аргумент {name} ({hint})"),
+    })
 }
 
 /// Имя станции для агентов и чата — `ws-<id>`: его принимает
@@ -281,166 +289,168 @@ impl RuntimeStations {
 
     pub(super) async fn run_tool(&self, tool: &str, args: &Value) -> Result<String, String> {
         if tool == "stations" {
-            let list = self
-                .chat_store
-                .list_workstations()
-                .await
-                .map_err(|e| e.to_string())?;
-            if list.is_empty() {
-                return Ok("Станций нет.".to_string());
-            }
-            let mut lines = Vec::new();
-            for ws in &list {
-                if self.is_admin {
-                    lines.push(station_line(ws, None));
-                } else {
-                    let folders = self
-                        .chat_store
-                        .station_folders(ws.id, self.user_id)
-                        .await
-                        .unwrap_or_default();
-                    if !folders.is_empty() {
-                        lines.push(station_line(ws, Some(&folders)));
-                    }
-                }
-            }
-            if lines.is_empty() {
-                return Ok(
-                    "Тебе не выдано папок ни на одной станции — попроси агента-админа выдать доступ."
-                        .to_string(),
-                );
-            }
-            return Ok(lines.join("\n"));
+            return self.list_stations().await;
         }
-        let handle = str_arg(args, "station").ok_or("нужен аргумент station (ws-<номер>)")?;
-        let ws = self.station(handle).await?;
-        let name = station_handle(ws.id);
-        let store = &self.chat_store;
-        let err = |e: StationError| format!("{name}: {e}");
+        let ws = self
+            .station(required(args, "station", "ws-<номер>")?)
+            .await?;
+        if !STATION_TOOLS.contains(&tool) {
+            return Err(format!("неизвестный инструмент станций `{tool}`"));
+        }
+        // Всё, кроме списка станций, — только агент-админ.
+        self.admin_only()?;
         match tool {
-            "grant_station_folder" => {
-                self.admin_only()?;
-                let agent_name = str_arg(args, "agent").ok_or("нужен аргумент agent (@имя)")?;
-                let folder = str_arg(args, "folder").ok_or("нужен аргумент folder")?;
-                let target = self.user(agent_name).await?;
-                let folder = store
-                    .grant_folder(ws.id, target, folder)
-                    .await
-                    .map_err(err)?;
-                Ok(format!(
-                    "Агенту @{} выдан доступ к папке {folder} станции {name} (со всеми дочерними).",
-                    agent_name.trim_start_matches('@')
-                ))
-            }
-            "revoke_station_folder" => {
-                self.admin_only()?;
-                let agent_name = str_arg(args, "agent").ok_or("нужен аргумент agent (@имя)")?;
-                let folder = str_arg(args, "folder").ok_or("нужен аргумент folder")?;
-                let target = self.user(agent_name).await?;
-                let removed = store
-                    .revoke_folder(ws.id, target, folder)
-                    .await
-                    .map_err(err)?;
-                if !removed {
-                    return Err(format!(
-                        "доступ к этой папке у @{} не выдан",
-                        agent_name.trim_start_matches('@')
-                    ));
-                }
-                Ok(format!(
-                    "Доступ @{} к папке {folder} станции {name} отозван.",
-                    agent_name.trim_start_matches('@')
-                ))
-            }
-            "describe_station" => {
-                self.admin_only()?;
-                let text = str_arg(args, "description").ok_or("нужен аргумент description")?;
-                store
-                    .describe_workstation(ws.id, text)
-                    .await
-                    .map_err(|e| format!("{name}: {e}"))?;
-                Ok(format!("Описание станции {name} записано."))
-            }
+            "grant_station_folder" => self.grant_folder(&ws, args).await,
+            "revoke_station_folder" => self.revoke_folder(&ws, args).await,
+            "describe_station" => self.describe(&ws, args).await,
             "apply_station_variable" => {
-                self.admin_only()?;
-                let var = str_arg(args, "name").ok_or("нужен аргумент name")?;
-                let project = self.chat_project().await?;
-                let Some((value, is_secret)) = self
-                    .trace_store
-                    .project_var_value(project, var)
-                    .await
-                    .map_err(|e| e.to_string())?
-                else {
-                    return Err(format!("у проекта нет переменной {var}"));
-                };
-                if is_secret {
-                    return Err(format!(
-                        "{var} — секрет; передавай его apply_station_secret"
-                    ));
-                }
-                let replaced = store
-                    .set_station_env(ws.id, project, var, &value, false, self.user_id)
-                    .await
-                    .map_err(|e| format!("{name}: {e}"))?;
-                let env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
-                self.write_env(ws.id, &env).await?;
-                Ok(format!(
-                    "Переменная {var} передана на станцию {name}.{}",
-                    self.replaced_note(replaced.map(|p| (var, p)).as_slice())
-                        .await
-                ))
+                let name = required(args, "name", "")?;
+                self.apply_var(&ws, name, false).await
             }
             "apply_station_secret" => {
-                self.admin_only()?;
-                let secret = str_arg(args, "secret")
+                let name = str_arg(args, "secret")
                     .or_else(|| str_arg(args, "name"))
                     .ok_or("нужен аргумент secret (имя секрета)")?;
-                let project = self.chat_project().await?;
-                let Some((value, is_secret)) = self
-                    .trace_store
-                    .project_var_value(project, secret)
-                    .await
-                    .map_err(|e| e.to_string())?
-                else {
-                    return Err(format!("у проекта нет секрета {secret}"));
-                };
-                if !is_secret {
-                    return Err(format!("{secret} — переменная, а не секрет"));
-                }
-                let replaced = store
-                    .set_station_env(ws.id, project, secret, &value, true, self.user_id)
-                    .await
-                    .map_err(|e| format!("{name}: {e}"))?;
-                let env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
-                self.write_env(ws.id, &env).await?;
-                // Значение секрета не возвращается модели и не пишется в трассу
-                // инструмента — только имя.
-                Ok(format!(
-                    "Секрет {secret} передан на станцию {name}.{}",
-                    self.replaced_note(replaced.map(|p| (secret, p)).as_slice())
-                        .await
-                ))
+                self.apply_var(&ws, name, true).await
             }
-            "restart_station" => {
-                self.admin_only()?;
-                let (deleted, note) = self.refresh_env(ws.id).await?;
-                let mut env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
-                env.retain(|(var, _)| !deleted.contains(var));
-                self.restart(ws.id, &env).await?;
-                // Только после перезапуска: до него удалённый секрет ещё на
-                // станции и в выводе команд должен закрываться `***`.
-                for var in &deleted {
-                    store
-                        .remove_station_env(ws.id, var)
-                        .await
-                        .map_err(|e| format!("{name}: {e}"))?;
-                }
-                Ok(format!(
-                    "Станция {name} перезапущена: процессы остановлены, файлы и папки на месте.{note}"
-                ))
-            }
+            "restart_station" => self.restart_tool(&ws).await,
             other => Err(format!("неизвестный инструмент станций `{other}`")),
         }
+    }
+
+    /// `stations`: админу — все станции, обычному агенту — где есть папки.
+    async fn list_stations(&self) -> Result<String, String> {
+        let list = self
+            .chat_store
+            .list_workstations()
+            .await
+            .map_err(|e| e.to_string())?;
+        if list.is_empty() {
+            return Ok("Станций нет.".to_string());
+        }
+        let mut lines = Vec::new();
+        for ws in &list {
+            if self.is_admin {
+                lines.push(station_line(ws, None));
+                continue;
+            }
+            let folders = self
+                .chat_store
+                .station_folders(ws.id, self.user_id)
+                .await
+                .unwrap_or_default();
+            if !folders.is_empty() {
+                lines.push(station_line(ws, Some(&folders)));
+            }
+        }
+        if lines.is_empty() {
+            return Ok(
+                "Тебе не выдано папок ни на одной станции — попроси агента-админа выдать доступ."
+                    .to_string(),
+            );
+        }
+        Ok(lines.join("\n"))
+    }
+
+    async fn grant_folder(&self, ws: &Workstation, args: &Value) -> Result<String, String> {
+        let agent = required(args, "agent", "@имя")?;
+        let folder = required(args, "folder", "")?;
+        let name = station_handle(ws.id);
+        let folder = self
+            .chat_store
+            .grant_folder(ws.id, self.user(agent).await?, folder)
+            .await
+            .map_err(|e| format!("{name}: {e}"))?;
+        Ok(format!(
+            "Агенту @{} выдан доступ к папке {folder} станции {name} (со всеми дочерними).",
+            agent.trim_start_matches('@')
+        ))
+    }
+
+    async fn revoke_folder(&self, ws: &Workstation, args: &Value) -> Result<String, String> {
+        let agent = required(args, "agent", "@имя")?;
+        let folder = required(args, "folder", "")?;
+        let name = station_handle(ws.id);
+        let removed = self
+            .chat_store
+            .revoke_folder(ws.id, self.user(agent).await?, folder)
+            .await
+            .map_err(|e| format!("{name}: {e}"))?;
+        let agent = agent.trim_start_matches('@');
+        if !removed {
+            return Err(format!("доступ к этой папке у @{agent} не выдан"));
+        }
+        Ok(format!(
+            "Доступ @{agent} к папке {folder} станции {name} отозван."
+        ))
+    }
+
+    async fn describe(&self, ws: &Workstation, args: &Value) -> Result<String, String> {
+        let text = required(args, "description", "")?;
+        let name = station_handle(ws.id);
+        self.chat_store
+            .describe_workstation(ws.id, text)
+            .await
+            .map_err(|e| format!("{name}: {e}"))?;
+        Ok(format!("Описание станции {name} записано."))
+    }
+
+    /// Передать на станцию переменную или секрет проекта чата. Значение
+    /// секрета не возвращается модели и не пишется в трассу — только имя.
+    async fn apply_var(&self, ws: &Workstation, var: &str, secret: bool) -> Result<String, String> {
+        let project = self.chat_project().await?;
+        let found = self
+            .trace_store
+            .project_var_value(project, var)
+            .await
+            .map_err(|e| e.to_string())?;
+        let value = match (found, secret) {
+            (Some((value, is_secret)), _) if is_secret == secret => value,
+            (Some(_), false) => {
+                return Err(format!(
+                    "{var} — секрет; передавай его apply_station_secret"
+                ))
+            }
+            (Some(_), true) => return Err(format!("{var} — переменная, а не секрет")),
+            (None, false) => return Err(format!("у проекта нет переменной {var}")),
+            (None, true) => return Err(format!("у проекта нет секрета {var}")),
+        };
+        let name = station_handle(ws.id);
+        let store = &self.chat_store;
+        let replaced = store
+            .set_station_env(ws.id, project, var, &value, secret, self.user_id)
+            .await
+            .map_err(|e| format!("{name}: {e}"))?;
+        let env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
+        self.write_env(ws.id, &env).await?;
+        let note = self
+            .replaced_note(replaced.map(|p| (var, p)).as_slice())
+            .await;
+        Ok(if secret {
+            format!("Секрет {var} передан на станцию {name}.{note}")
+        } else {
+            format!("Переменная {var} передана на станцию {name}.{note}")
+        })
+    }
+
+    async fn restart_tool(&self, ws: &Workstation) -> Result<String, String> {
+        let name = station_handle(ws.id);
+        let store = &self.chat_store;
+        let (deleted, note) = self.refresh_env(ws.id).await?;
+        let mut env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
+        env.retain(|(var, _)| !deleted.contains(var));
+        self.restart(ws.id, &env).await?;
+        // Только после перезапуска: до него удалённый секрет ещё на станции и
+        // в выводе команд должен закрываться `***`.
+        for var in &deleted {
+            store
+                .remove_station_env(ws.id, var)
+                .await
+                .map_err(|e| format!("{name}: {e}"))?;
+        }
+        Ok(format!(
+            "Станция {name} перезапущена: процессы остановлены, файлы и папки на месте.{note}"
+        ))
     }
 }
 

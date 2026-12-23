@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::{resolve_agent, AgentRuntime, Job};
-use crate::agent::{Agent, AgentOutcome, Step, ThreadStarter};
+use crate::agent::{Agent, AgentOutcome, Step, StepSender, ThreadStarter};
 
 impl AgentRuntime {
     /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
@@ -56,11 +56,76 @@ impl AgentRuntime {
             .ensure_participant(job.chat_id, job.author_id)
             .await;
 
-        // Ход работы: каждый шаг публикуем в чат — вызов инструмента шагом
-        // (`kind='step'`: команда в теле, вывод в скрытой части — обрезанный,
-        // полный в трассе; вызов JSON-ом), пояснение модели — обычным
-        // сообщением. Шаги никого не вызывают. Постер живёт, пока работает
-        // прогон: канал закроется вместе с отправителем по выходе из run().
+        let (tx, poster) = self.step_poster(job);
+
+        let task_id = uuid::Uuid::new_v4().to_string();
+        let text = match runner.run(&task_id, context, Some(tx)).await {
+            Ok(AgentOutcome::Question {
+                request_id,
+                question,
+            }) => {
+                let _ = poster.await;
+                // В чат — сам текст вопроса; ответ — «ответ на это сообщение».
+                let Some(question_id) = self.say(job, &question).await else {
+                    return false;
+                };
+                let _ = self
+                    .trace_store
+                    .link_human_request_chat(&request_id, job.chat_id, question_id, &user_name)
+                    .await;
+                self.centrifuge
+                    .publish_message(job.chat_id, question_id, job.author_id)
+                    .await;
+                return true;
+            }
+            // Пользователь деактивирован посреди работы: шаг доделан, ответа
+            // в чат нет — писать он больше не может.
+            Ok(AgentOutcome::Stopped) => {
+                let _ = poster.await;
+                return true;
+            }
+            Ok(AgentOutcome::Answer(text)) => text,
+            Err(e) => {
+                tracing::error!("runtime: агент {user_name} упал: {e}");
+                // Задача не должна остаться `running` навсегда.
+                let _ = self.trace_store.complete_task(&task_id, "failed").await;
+                format!("Ошибка: {e}")
+            }
+        };
+        // Шаги уже в чате — финальный ответ идёт после них.
+        let _ = poster.await;
+
+        let Some(reply_id) = self.say(job, &text).await else {
+            return false;
+        };
+        let _ = self
+            .chat_store
+            .add_artifact(reply_id, "result", Some("Ответ агента"), &text)
+            .await;
+        self.centrifuge
+            .publish_message(job.chat_id, reply_id, job.author_id)
+            .await;
+        true
+    }
+
+    /// Сообщение агента в чат от имени его пользователя: id или None, если
+    /// чат его не принял. Событие публикует вызывающий — после того, как
+    /// запишет связанное с сообщением.
+    async fn say(&self, job: &Job, text: &str) -> Option<i64> {
+        self.chat_store
+            .send_message_with_origin(job.chat_id, job.author_id, text, "", None, None, "agent")
+            .await
+            .ok()
+            .flatten()
+            .map(|message| message.id)
+    }
+
+    /// Ход работы: каждый шаг публикуем в чат — вызов инструмента шагом
+    /// (`kind='step'`: команда в теле, вывод в скрытой части — обрезанный,
+    /// полный в трассе; вызов JSON-ом), пояснение модели — обычным
+    /// сообщением. Шаги никого не вызывают. Постер живёт, пока работает
+    /// прогон: канал закроется вместе с отправителем по выходе из run().
+    fn step_poster(&self, job: &Job) -> (StepSender, tokio::task::JoinHandle<()>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Step>();
         let chat_store = self.chat_store.clone();
         let centrifuge = self.centrifuge.clone();
@@ -95,71 +160,7 @@ impl AgentRuntime {
                 }
             }
         });
-
-        let task_id = uuid::Uuid::new_v4().to_string();
-        let text = match runner.run(&task_id, context, Some(tx)).await {
-            Ok(AgentOutcome::Question {
-                request_id,
-                question,
-            }) => {
-                let _ = poster.await;
-                // В чат — сам текст вопроса; ответ — «ответ на это сообщение».
-                let Ok(Some(q)) = self
-                    .chat_store
-                    .send_message_with_origin(
-                        job.chat_id,
-                        job.author_id,
-                        &question,
-                        "",
-                        None,
-                        None,
-                        "agent",
-                    )
-                    .await
-                else {
-                    return false;
-                };
-                let _ = self
-                    .trace_store
-                    .link_human_request_chat(&request_id, job.chat_id, q.id, &user_name)
-                    .await;
-                self.centrifuge
-                    .publish_message(job.chat_id, q.id, job.author_id)
-                    .await;
-                return true;
-            }
-            // Пользователь деактивирован посреди работы: шаг доделан, ответа
-            // в чат нет — писать он больше не может.
-            Ok(AgentOutcome::Stopped) => {
-                let _ = poster.await;
-                return true;
-            }
-            Ok(AgentOutcome::Answer(text)) => text,
-            Err(e) => {
-                tracing::error!("runtime: агент {user_name} упал: {e}");
-                // Задача не должна остаться `running` навсегда.
-                let _ = self.trace_store.complete_task(&task_id, "failed").await;
-                format!("Ошибка: {e}")
-            }
-        };
-        // Шаги уже в чате — финальный ответ идёт после них.
-        let _ = poster.await;
-
-        let Ok(Some(reply)) = self
-            .chat_store
-            .send_message_with_origin(job.chat_id, job.author_id, &text, "", None, None, "agent")
-            .await
-        else {
-            return false;
-        };
-        let _ = self
-            .chat_store
-            .add_artifact(reply.id, "result", Some("Ответ агента"), &text)
-            .await;
-        self.centrifuge
-            .publish_message(job.chat_id, reply.id, job.author_id)
-            .await;
-        true
+        (tx, poster)
     }
 
     /// Заметка агенту о проекте чата: где его git-репозиторий в ядре. Нет

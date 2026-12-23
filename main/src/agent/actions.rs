@@ -2,7 +2,7 @@
 
 use super::mcp_session::McpSession;
 use crate::llm::Message;
-use crate::workstation::STATION_TOOLS;
+use crate::workstation::{station_tool_specs, STATION_TOOLS};
 
 /// Описания нативных инструментов агента (OpenAI-compatible `tools`).
 /// `stations` — агент работает на станциях: `shell` требует станцию.
@@ -84,6 +84,19 @@ pub(super) fn start_thread_spec() -> serde_json::Value {
             }
         }
     })
+}
+
+/// Инструменты прогона для модели: встроенные, станций и MCP-серверов.
+pub(super) fn offered_tools(mcp: &McpSession) -> Vec<serde_json::Value> {
+    let mut specs = tool_specs(mcp.stations);
+    if mcp.start_thread {
+        specs.push(start_thread_spec());
+    }
+    if mcp.stations {
+        specs.extend(station_tool_specs());
+    }
+    specs.extend(mcp.tools.iter().map(|t| t.spec.clone()));
+    specs
 }
 
 /// Действие, которое модель попросила выполнить на шаге.
