@@ -14,8 +14,10 @@ import me from '@/services/me';
 import pub_sub from '@/services/pub-sub';
 import LoginPage from './login';
 
-const AppLayout = observer(() => {
-  useMobX_ORM();
+/** Приложение вошедшего человека. Отдельно от AppLayout: данные запрашиваем
+ *  только после входа — до него ядро отвечает 401, список проектов считался
+ *  бы пустым, и сразу после входа человека уводило бы из чатов в проекты. */
+const AuthorizedLayout = observer(() => {
   const location = useLocation();
   const navigate = useNavigate();
   // Чат, файлы, Spaces, Users, Teams и каталоги (Skills/Shortcuts) — во всю
@@ -28,15 +30,6 @@ const AppLayout = observer(() => {
     location.pathname === '/config/teams' ||
     location.pathname === '/config/skills' ||
     location.pathname === '/config/shortcuts';
-
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    void me.init().then(() => setReady(true));
-    // Реальное время: pub_sub сам ждёт результата входа и подключается только
-    // вошедшему (отключается при выходе). Неудача деградирует молча (чат без
-    // автообновления, см. историю).
-    void pub_sub.init();
-  }, []);
 
   const [projects] = useQueryCacheSync(Project, { autoupdate: true });
   // Активный проект — ObjectInput с URL-sync (?project=): выбор в сайдбаре,
@@ -58,20 +51,11 @@ const AppLayout = observer(() => {
     void projects.ready().then(() => setProjectsReady(true));
   }, [projects]);
   useEffect(() => {
-    if (!ready || !projectsReady) return;
+    if (!projectsReady) return;
     if (projects.items.length === 0 && /^\/chat(\/|$)/.test(location.pathname)) {
       navigate('/config/projects', { replace: true });
     }
-  }, [ready, projectsReady, projects.items.length, location.pathname, navigate]);
-
-  if (!ready) {
-    return <div className="h-dvh p-10 text-muted-foreground">Загрузка…</div>;
-  }
-
-  // SSO включён и токена нет — UI только для участников, приложение не показываем.
-  if (me.show_login && !me.anonymous) {
-    return <LoginPage />;
-  }
+  }, [projectsReady, projects.items.length, location.pathname, navigate]);
 
   return (
     <AppContext.Provider value={{ activeProject }}>
@@ -94,6 +78,30 @@ const AppLayout = observer(() => {
       </div>
     </AppContext.Provider>
   );
+});
+
+const AppLayout = observer(() => {
+  useMobX_ORM();
+
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    void me.init().then(() => setReady(true));
+    // Реальное время: pub_sub сам ждёт результата входа и подключается только
+    // вошедшему (отключается при выходе). Неудача деградирует молча (чат без
+    // автообновления, см. историю).
+    void pub_sub.init();
+  }, []);
+
+  if (!ready) {
+    return <div className="h-dvh p-10 text-muted-foreground">Загрузка…</div>;
+  }
+
+  // Токена нет — UI только для участников, приложение не показываем.
+  if (me.show_login && !me.anonymous) {
+    return <LoginPage />;
+  }
+
+  return <AuthorizedLayout />;
 });
 
 export default AppLayout;
