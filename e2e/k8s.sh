@@ -196,10 +196,14 @@ echo "==> agent runtime: own SA, exec only (5)"
 OUT=$($KUBECTL exec -n "$NS" deploy/aga-agent -- sh -c \
   "kubectl exec $POD -- sh -c 'echo agent-sa-exec'" 2>/dev/null)
 [ "$OUT" = "agent-sa-exec" ]
-if $KUBECTL exec -n "$NS" deploy/aga-agent -- kubectl auth can-i create pods >/dev/null 2>&1; then
-  echo "FAIL: agent runtime SA can create pods" >&2
-  exit 1
-fi
+for deploy in aga-agent aga-core; do
+  for verb in create delete; do
+    if $KUBECTL exec -n "$NS" "deploy/$deploy" -- kubectl auth can-i "$verb" pods >/dev/null 2>&1; then
+      echo "FAIL: $deploy SA can $verb pods" >&2
+      exit 1
+    fi
+  done
+done
 
 echo "==> workstation network: NetworkPolicy (5)"
 $KUBECTL get networkpolicy aga-workstation -n "$NS" >/dev/null

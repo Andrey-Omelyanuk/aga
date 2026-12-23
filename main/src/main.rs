@@ -20,6 +20,8 @@ mod seed;
 mod server;
 mod shell;
 mod sso_users;
+#[cfg(test)]
+mod testing;
 mod trace;
 mod workstation;
 mod ws_ops;
@@ -215,12 +217,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cluster = cluster::Cluster::from_env();
     tracing::info!(
-        "Workstations: backend={:?} kubectl={} namespace={} template={} image={}",
+        "Workstations: backend={:?} kubectl={} namespace={}",
         cluster.backend,
         cluster.kubectl,
-        cluster.namespace,
-        cluster.template,
-        cluster.image
+        cluster.namespace
     );
 
     // Создаём состояние приложения

@@ -51,7 +51,6 @@ pub(crate) fn workstation_from_row(r: &sqlx::sqlite::SqliteRow) -> Workstation {
         id: r.get("id"),
         name: r.get("name"),
         state: r.get("state"),
-        secret: r.get("secret"),
         description: r.get("description"),
         created_at: parse_dt(&r.get::<String, _>("created_at")),
     }

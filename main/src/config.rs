@@ -154,7 +154,8 @@ mod tests {
     use super::*;
 
     fn write_tmp(content: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("aga_cfg_test_{}.yaml", uuid::Uuid::new_v4()));
+        let path =
+            crate::testing::temp_dir().join(format!("aga_cfg_test_{}.yaml", uuid::Uuid::new_v4()));
         std::fs::write(&path, content).unwrap();
         path
     }

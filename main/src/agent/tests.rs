@@ -24,7 +24,8 @@ fn role(tools: &[&str], api_url: Option<String>, native: bool) -> RoleConfig {
 }
 
 async fn store() -> (TraceStore, std::path::PathBuf) {
-    let file = std::env::temp_dir().join(format!("aga_agent_test_{}.db", uuid::Uuid::new_v4()));
+    let file =
+        crate::testing::temp_dir().join(format!("aga_agent_test_{}.db", uuid::Uuid::new_v4()));
     let store = TraceStore::new(&file.to_string_lossy()).await.unwrap();
     (store, file)
 }
@@ -508,7 +509,7 @@ async fn mcp_tools_are_offered_and_called_natively() {
     ])
     .await;
     let (store, file) = store().await;
-    let dir = std::env::temp_dir().join(format!("aga_mcp_agent_{}", uuid::Uuid::new_v4()));
+    let dir = crate::testing::temp_dir().join(format!("aga_mcp_agent_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let cmd = format!(
         "cd '{}' && {}",
@@ -582,7 +583,7 @@ async fn unavailable_mcp_server_is_reported_and_run_continues() {
 async fn text_mode_does_not_start_mcp_servers() {
     let (url, llm, _) = mock_llm_seq(vec![serde_json::json!("ok")]).await;
     let (store, file) = store().await;
-    let marker = std::env::temp_dir().join(format!("aga_mcp_text_{}", uuid::Uuid::new_v4()));
+    let marker = crate::testing::temp_dir().join(format!("aga_mcp_text_{}", uuid::Uuid::new_v4()));
     let agent = Agent::with_executor(
         with_mcp(
             role(&[], Some(url), false),
@@ -773,7 +774,7 @@ fn station_shell_call(id: &str, command: &str, station: Option<&str>) -> serde_j
 }
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("aga_{tag}_{}", uuid::Uuid::new_v4()));
+    let dir = crate::testing::temp_dir().join(format!("aga_{tag}_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -952,7 +953,7 @@ async fn stdio_mcp_server_of_agent_starts_on_its_station() {
 async fn without_own_station_stdio_mcp_server_does_not_start_and_agent_sees_why() {
     let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
     let (store, file) = store().await;
-    let marker = std::env::temp_dir().join(format!("aga_mcp_nost_{}", uuid::Uuid::new_v4()));
+    let marker = crate::testing::temp_dir().join(format!("aga_mcp_nost_{}", uuid::Uuid::new_v4()));
     let (stations, _) = fake_stations(None, Some("своей станции у тебя нет — займи станцию"));
     let agent = Agent::with_stations(
         with_mcp(

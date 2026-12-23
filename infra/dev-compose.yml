@@ -5,9 +5,8 @@
 # БД); Keycloak опционален: `make dev-up SSO=1` (профиль sso).
 #
 # Управление — make dev-up / dev-down / dev-logs / dev-ps /
-# dev-reset / dev-verify. Воркстейшны (ws-1, ws-2) поднимаются заранее и
-# переиспользуются ядром (AGA_WS_BACKEND=docker): POST /workstations находит
-# существующий контейнер ws-<id> и не пересоздаёт его.
+# dev-reset / dev-verify. Воркстейшны (ws-1, ws-2) поднимаются здесь;
+# ядро (AGA_WS_BACKEND=docker) их не создаёт, а находит по имени ws-<id>.
 #
 # Проекты воркстейшнов — пустые git-репо в отдельных named volumes
 # (ws-1-data/ws-2-data, без доступа с хоста); GIT_URL не задан, entrypoint
@@ -54,14 +53,12 @@ services:
       - PORT=8080
       - AGA_CONFIG_PATH=/etc/aga/roles.yaml
       - AGA_DB_PATH=/var/lib/aga/trace.db
-      # Воркстейшны как docker-контейнеры (не поды): переиспользуем ws-1/ws-2
-      # из compose, при необходимости создаём через docker run.
+      # Воркстейшны как docker-контейнеры (не поды): ws-1/ws-2 из этого
+      # compose, сам их ядро не создаёт.
       - AGA_WS_BACKEND=docker
       # Префикс имён ws-контейнеров инстанса (ws-<id> без него сталкиваются
       # у разных пользователей на общем Docker-демоне).
       - AGA_WS_PREFIX=${WS_PREFIX}
-      # Образ воркстейшна: тот же, что собирает compose (server ниже).
-      - AGA_K8S_IMAGE=aga-workstation:${INSTANCE}
       - AGA_MAX_THREAD_DEPTH=${AGA_MAX_THREAD_DEPTH:-10}
       - AGA_MAX_THREAD_MESSAGES=${AGA_MAX_THREAD_MESSAGES:-100}
       # Хранилище файлов ядра (S3-совместимое, сервис s3 ниже). Ключи есть
@@ -101,7 +98,6 @@ services:
       # Префикс имён ws-контейнеров инстанса (ws-<id> без него сталкиваются
       # у разных пользователей на общем Docker-демоне).
       - AGA_WS_PREFIX=${WS_PREFIX}
-      - AGA_K8S_IMAGE=aga-workstation:${INSTANCE}
       - AGA_MAX_THREAD_DEPTH=${AGA_MAX_THREAD_DEPTH:-10}
       - AGA_MAX_THREAD_MESSAGES=${AGA_MAX_THREAD_MESSAGES:-100}
       # Адрес ядра, как его видят станции (общая сеть compose): команды агента

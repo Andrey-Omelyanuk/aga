@@ -29,7 +29,7 @@ mod workstations;
 use fixtures::*;
 
 async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
-    let path = std::env::temp_dir().join(format!("aga_srv_test_{}.db", uuid::Uuid::new_v4()));
+    let path = crate::testing::temp_dir().join(format!("aga_srv_test_{}.db", uuid::Uuid::new_v4()));
     let platform = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -48,10 +48,7 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         backend: crate::cluster::Backend::K8s,
         kubectl: "kubectl".into(),
         namespace: "default".into(),
-        template: "/nonexistent.yaml".into(),
-        image: "img".into(),
         ws_prefix: String::new(),
-        wait_timeout_secs: 1,
     };
     let centrifuge = CentrifugeClient::from_config(&crate::config::CentrifugeConfig {
         api_url: "http://centrifugo:8000".into(),
@@ -75,10 +72,10 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         local_auth: None,
         front_url: "http://dev.localhost".into(),
         git: crate::git_host::GitHost::new(
-            std::env::temp_dir().join(format!("aga_srv_git_{}", uuid::Uuid::new_v4())),
+            crate::testing::temp_dir().join(format!("aga_srv_git_{}", uuid::Uuid::new_v4())),
         ),
         files: crate::blobs::Blobs::Fs(
-            std::env::temp_dir().join(format!("aga_srv_files_{}", uuid::Uuid::new_v4())),
+            crate::testing::temp_dir().join(format!("aga_srv_files_{}", uuid::Uuid::new_v4())),
         ),
     };
     (state, path)

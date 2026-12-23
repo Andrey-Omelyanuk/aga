@@ -201,10 +201,7 @@ mod tests {
             backend,
             kubectl: "kubectl".into(),
             namespace: "aga".into(),
-            template: "/nonexistent/workstation-pod.yaml".into(),
-            image: "aga-workstation:test".into(),
             ws_prefix: String::new(),
-            wait_timeout_secs: 1,
         }
     }
 

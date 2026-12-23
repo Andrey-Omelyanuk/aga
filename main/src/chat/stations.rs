@@ -7,21 +7,15 @@ use super::*;
 use chrono::Utc;
 
 const WORKSTATION_SELECT: &str =
-    "SELECT w.id, w.name, w.state, w.secret, w.description, w.created_at FROM workstations w";
+    "SELECT w.id, w.name, w.state, w.description, w.created_at FROM workstations w";
 
 impl ChatStore {
     /// Создать запись о станции: пустой, без описания.
-    pub async fn create_workstation(
-        &self,
-        name: &str,
-        secret: Option<&str>,
-    ) -> Result<Workstation, sqlx::Error> {
-        let result =
-            sqlx::query("INSERT INTO workstations (name, state, secret) VALUES (?, 'creating', ?)")
-                .bind(name)
-                .bind(secret)
-                .execute(&self.pool)
-                .await?;
+    pub async fn create_workstation(&self, name: &str) -> Result<Workstation, sqlx::Error> {
+        let result = sqlx::query("INSERT INTO workstations (name, state) VALUES (?, 'creating')")
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
         let id = result.last_insert_rowid();
         self.get_workstation(id)
             .await?

@@ -12,7 +12,8 @@ fn by(id: i64) -> Actor<'static> {
 }
 
 async fn temp_stores() -> (PlatformStore, ChatStore, std::path::PathBuf) {
-    let file = std::env::temp_dir().join(format!("aga_runtime_test_{}.db", uuid::Uuid::new_v4()));
+    let file =
+        crate::testing::temp_dir().join(format!("aga_runtime_test_{}.db", uuid::Uuid::new_v4()));
     let path = file.to_string_lossy().into_owned();
     let platform = PlatformStore::new(&path).await.unwrap();
     let chat = ChatStore::new(&path).await.unwrap();
@@ -34,7 +35,7 @@ async fn cleanup(file: &std::path::PathBuf) {
 /// `kubectl.log` рядом с ней, ответ — успех (станция «перезапускается»
 /// сразу). Так видно, что рантайм делает на станции.
 fn cluster() -> Cluster {
-    let dir = std::env::temp_dir().join(format!("aga_rt_kubectl_{}", uuid::Uuid::new_v4()));
+    let dir = crate::testing::temp_dir().join(format!("aga_rt_kubectl_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let fake = dir.join("kubectl");
     std::fs::write(
@@ -47,10 +48,7 @@ fn cluster() -> Cluster {
         backend: crate::cluster::Backend::K8s,
         kubectl: fake.to_string_lossy().into_owned(),
         namespace: "default".into(),
-        template: "/nonexistent.yaml".into(),
-        image: "img".into(),
         ws_prefix: String::new(),
-        wait_timeout_secs: 1,
     }
 }
 
@@ -1240,19 +1238,18 @@ async fn queued_runs_of_busy_agent_do_not_block_other_agents() {
     let m2 = say(&chat, chat_id, carol, "@alice второе").await;
     let m3 = say(&chat, chat_id, carol, "@bob третье").await;
     let started = std::time::Instant::now();
-    let (a, b, (c, docs_done)) = tokio::join!(
-        runtime.handle_message(m1.id),
-        runtime.handle_message(m2.id),
-        async {
-            let ok = runtime.handle_message(m3.id).await;
-            (ok, started.elapsed())
-        },
-    );
+    let run = |id| {
+        let runtime = &runtime;
+        async move { (runtime.handle_message(id).await, started.elapsed()) }
+    };
+    let ((a, first), (b, second), (c, docs)) = tokio::join!(run(m1.id), run(m2.id), run(m3.id));
     assert!(a && b && c);
-    // docs отработал за один прогон (~400 мс), не дожидаясь двух прогонов dev.
+    // docs отработал рядом с первым прогоном dev, а не после него (прогон —
+    // 400 мс). Сравнение с соседом, а не с часами: под нагрузкой медленнее все.
+    let dev = first.min(second);
     assert!(
-        docs_done < std::time::Duration::from_millis(750),
-        "{docs_done:?}"
+        docs < dev + std::time::Duration::from_millis(200),
+        "docs {docs:?}, dev {dev:?}"
     );
     llm.abort();
     cleanup(&file).await;

@@ -32,7 +32,8 @@ fn finds_shortcut_names_once_in_order() {
 
 #[tokio::test]
 async fn chatstore_opens_db() {
-    let path = std::env::temp_dir().join(format!("aga_chat_test_{}.db", uuid::Uuid::new_v4()));
+    let path =
+        crate::testing::temp_dir().join(format!("aga_chat_test_{}.db", uuid::Uuid::new_v4()));
     let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -46,7 +47,8 @@ async fn chatstore_opens_db() {
 
 #[tokio::test]
 async fn participant_sees_all_sessions() {
-    let path = std::env::temp_dir().join(format!("aga_chat_see_test_{}.db", uuid::Uuid::new_v4()));
+    let path =
+        crate::testing::temp_dir().join(format!("aga_chat_see_test_{}.db", uuid::Uuid::new_v4()));
     let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -76,7 +78,7 @@ async fn participant_sees_all_sessions() {
 #[tokio::test]
 async fn session_closed_only_by_owner() {
     let path =
-        std::env::temp_dir().join(format!("aga_chat_owner_test_{}.db", uuid::Uuid::new_v4()));
+        crate::testing::temp_dir().join(format!("aga_chat_owner_test_{}.db", uuid::Uuid::new_v4()));
     let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -98,8 +100,8 @@ async fn session_closed_only_by_owner() {
 
 #[tokio::test]
 async fn participant_cannot_close_foreign_session() {
-    let path =
-        std::env::temp_dir().join(format!("aga_chat_foreign_test_{}.db", uuid::Uuid::new_v4()));
+    let path = crate::testing::temp_dir()
+        .join(format!("aga_chat_foreign_test_{}.db", uuid::Uuid::new_v4()));
     let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -121,32 +123,8 @@ async fn participant_cannot_close_foreign_session() {
 }
 
 #[tokio::test]
-async fn workstation_keeps_named_secret() {
-    let path =
-        std::env::temp_dir().join(format!("aga_chat_secret_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let ws = store.create_workstation("w1", Some("creds")).await.unwrap();
-    assert_eq!(
-        store
-            .get_workstation(ws.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .secret
-            .as_deref(),
-        Some("creds")
-    );
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
-}
-
-#[tokio::test]
 async fn session_project_is_direct() {
-    let path = std::env::temp_dir().join(format!(
+    let path = crate::testing::temp_dir().join(format!(
         "aga_chat_sessproj_test_{}.db",
         uuid::Uuid::new_v4()
     ));
@@ -169,8 +147,8 @@ async fn session_project_is_direct() {
 }
 
 async fn chat_fixture() -> (ChatStore, std::path::PathBuf, i64) {
-    let path =
-        std::env::temp_dir().join(format!("aga_chat_thread_test_{}.db", uuid::Uuid::new_v4()));
+    let path = crate::testing::temp_dir()
+        .join(format!("aga_chat_thread_test_{}.db", uuid::Uuid::new_v4()));
     let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -381,7 +359,7 @@ async fn thread_depth_limited_to_max_level() {
 #[tokio::test]
 async fn thread_accepts_at_most_max_messages_root_chat_unlimited() {
     let path =
-        std::env::temp_dir().join(format!("aga_chat_limit_test_{}.db", uuid::Uuid::new_v4()));
+        crate::testing::temp_dir().join(format!("aga_chat_limit_test_{}.db", uuid::Uuid::new_v4()));
     let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -454,8 +432,8 @@ fn mentions_are_words_starting_with_at() {
 // === Станции: папки и окружение ===
 
 async fn station_fixture() -> (ChatStore, std::path::PathBuf, i64, i64, i64) {
-    let path =
-        std::env::temp_dir().join(format!("aga_chat_station_test_{}.db", uuid::Uuid::new_v4()));
+    let path = crate::testing::temp_dir()
+        .join(format!("aga_chat_station_test_{}.db", uuid::Uuid::new_v4()));
     let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
         .await
         .unwrap();
@@ -468,7 +446,7 @@ async fn station_fixture() -> (ChatStore, std::path::PathBuf, i64, i64, i64) {
         .insert_user("bob", "human", false, None, None)
         .await
         .unwrap();
-    let ws = store.create_workstation("w1", None).await.unwrap();
+    let ws = store.create_workstation("w1").await.unwrap();
     store.set_workstation_state(ws.id, "ready").await.unwrap();
     (store, path, ws.id, alice, bob)
 }
@@ -628,8 +606,8 @@ async fn old_db_sessions_lose_station_link_and_keep_rows() {
     // Старая БД: сессия на станции (workstation_id NOT NULL) и ссылка станции
     // на текущую сессию. Миграция отвязывает сессии от станций, строки целы,
     // держателя и гостей больше нет.
-    let path =
-        std::env::temp_dir().join(format!("aga_chat_migrate_test_{}.db", uuid::Uuid::new_v4()));
+    let path = crate::testing::temp_dir()
+        .join(format!("aga_chat_migrate_test_{}.db", uuid::Uuid::new_v4()));
     {
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
         use std::str::FromStr;
@@ -668,8 +646,8 @@ async fn old_db_sessions_lose_station_link_and_keep_rows() {
 #[tokio::test]
 async fn old_db_users_become_active_and_namesakes_get_id_suffix() {
     // Старая БД: тёзки (имена не были уникальны) и нет колонки active.
-    let path =
-        std::env::temp_dir().join(format!("aga_chat_migrate_test_{}.db", uuid::Uuid::new_v4()));
+    let path = crate::testing::temp_dir()
+        .join(format!("aga_chat_migrate_test_{}.db", uuid::Uuid::new_v4()));
     {
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
         use std::str::FromStr;
@@ -707,7 +685,7 @@ async fn old_db_users_become_active_and_namesakes_get_id_suffix() {
 
 /// Хранилище во временной БД и путь к ней.
 async fn overview_store() -> (ChatStore, std::path::PathBuf) {
-    let path = std::env::temp_dir().join(format!("aga_overview_{}.db", uuid::Uuid::new_v4()));
+    let path = crate::testing::temp_dir().join(format!("aga_overview_{}.db", uuid::Uuid::new_v4()));
     (ChatStore::new(path.to_str().unwrap()).await.unwrap(), path)
 }
 

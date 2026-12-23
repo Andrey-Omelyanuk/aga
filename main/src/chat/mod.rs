@@ -104,7 +104,6 @@ impl ChatStore {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 state TEXT NOT NULL DEFAULT 'creating',
-                secret TEXT,
                 description TEXT NOT NULL DEFAULT '',
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
@@ -319,9 +318,6 @@ impl ChatStore {
 
         // Миграции существующих БД: новые колонки появляются только на CREATE,
         // поэтому досоздаём их вручную, если таблицы уже были.
-        store
-            .ensure_column("workstations", "secret", "secret TEXT")
-            .await?;
         store
             .ensure_column(
                 "workstations",

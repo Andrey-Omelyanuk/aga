@@ -434,7 +434,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn stdio_server_lists_and_calls_tools() {
-        let dir = std::env::temp_dir().join(format!("aga_mcp_{}", uuid::Uuid::new_v4()));
+        let dir = crate::testing::temp_dir().join(format!("aga_mcp_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let cwd = dir.to_str().unwrap().to_string();
         let mut client = McpClient::connect(&stdio_server(FAKE_STDIO_SERVER), |c| {

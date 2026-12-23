@@ -69,9 +69,6 @@ spec:
                   key: s3-secret-key
             - name: AGA_K8S_NAMESPACE
               value: aga
-            # Образ воркстейшн-подов (шаблон рендерит ядро); тег — как у ядра.
-            - name: AGA_K8S_IMAGE
-              value: aga-workstation:latest
             - name: AGA_K8S_KUBECTL
               value: kubectl
             # kubeconfig из ConfigMap aga-kubeconfig (15-kubeconfig.yaml): токен

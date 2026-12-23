@@ -6,11 +6,7 @@ use super::*;
 async fn workstations_listed_with_state() {
     let (state, file) = test_state(true).await;
     let headers = auth_headers("alice", &["participant"]);
-    state
-        .chat_store
-        .create_workstation("ws-1", None)
-        .await
-        .unwrap();
+    state.chat_store.create_workstation("ws-1").await.unwrap();
     let (status, body) = get("/workstations", &headers, state.clone()).await;
     assert_eq!(status, StatusCode::OK);
     let workstations: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
@@ -23,11 +19,7 @@ async fn workstations_listed_with_state() {
 #[tokio::test]
 async fn station_list_has_no_holder_guests_or_project() {
     let (state, file) = test_state(true).await;
-    state
-        .chat_store
-        .create_workstation("ws-1", None)
-        .await
-        .unwrap();
+    state.chat_store.create_workstation("ws-1").await.unwrap();
     let (_, body) = get("/workstations", &admin(), state.clone()).await;
     let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
     for field in [
@@ -45,11 +37,7 @@ async fn station_list_has_no_holder_guests_or_project() {
 #[tokio::test]
 async fn human_admin_does_not_manage_stations_and_asks_admin_agent() {
     let (state, file) = test_state(true).await;
-    let ws = state
-        .chat_store
-        .create_workstation("ws-1", None)
-        .await
-        .unwrap();
+    let ws = state.chat_store.create_workstation("ws-1").await.unwrap();
     // Человек-админ сам станции не создаёт, не удаляет, не отпускает и не
     // помечает упавшими — это работа агента-админа по просьбе.
     let (status, _) = post_json(
@@ -108,11 +96,7 @@ async fn participant_browses_any_workstation_content() {
     let (mut state, file) = test_state(true).await;
     state.cluster.kubectl = "/nonexistent-kubectl".into();
     let headers = auth_headers("alice", &["participant"]);
-    state
-        .chat_store
-        .create_workstation("ws-1", None)
-        .await
-        .unwrap();
+    state.chat_store.create_workstation("ws-1").await.unwrap();
     let (status, _) = get("/workstations/1/tree", &headers, state.clone()).await;
     assert_ne!(status, StatusCode::UNAUTHORIZED);
     assert_ne!(status, StatusCode::FORBIDDEN);
@@ -165,11 +149,7 @@ async fn participant_browses_any_workstation_changes() {
     let (mut state, file) = test_state(true).await;
     state.cluster.kubectl = "/nonexistent-kubectl".into();
     let headers = auth_headers("alice", &["participant"]);
-    state
-        .chat_store
-        .create_workstation("ws-1", None)
-        .await
-        .unwrap();
+    state.chat_store.create_workstation("ws-1").await.unwrap();
     let (status, _) = get("/workstations/1/changes", &headers, state.clone()).await;
     assert_ne!(status, StatusCode::UNAUTHORIZED);
     assert_ne!(status, StatusCode::FORBIDDEN);
@@ -228,11 +208,7 @@ async fn person_opens_session_by_project_without_choosing_station() {
 #[tokio::test]
 async fn opening_session_neither_takes_station_nor_deploys_project() {
     let (state, file) = test_state(true).await;
-    let ws = state
-        .chat_store
-        .create_workstation("w1", None)
-        .await
-        .unwrap();
+    let ws = state.chat_store.create_workstation("w1").await.unwrap();
     state
         .chat_store
         .set_workstation_state(ws.id, "ready")

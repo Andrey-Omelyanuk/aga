@@ -16,7 +16,7 @@ async fn team(store: &PlatformStore) -> i64 {
 }
 
 fn temp_db_path() -> (String, std::path::PathBuf) {
-    let path = std::env::temp_dir().join(format!("aga_trace_test_{}.db", Uuid::new_v4()));
+    let path = crate::testing::temp_dir().join(format!("aga_trace_test_{}.db", Uuid::new_v4()));
     (path.to_string_lossy().into_owned(), path)
 }
 

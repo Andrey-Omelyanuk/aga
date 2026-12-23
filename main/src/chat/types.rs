@@ -165,9 +165,6 @@ pub struct Workstation {
     pub id: i64,
     pub name: String,
     pub state: String,
-    /// Имя k8s-Secret, который при подъёме монтируется в ws (секреты для
-    /// сторонних CLI). Живёт в кластере, в БД храним только имя.
-    pub secret: Option<String>,
     /// Что на станции стоит и для чего она годится.
     pub description: String,
     pub created_at: DateTime<Utc>,

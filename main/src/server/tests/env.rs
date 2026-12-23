@@ -581,8 +581,8 @@ async fn station_status_shows_stale_missing_deleted_and_foreign_variables() {
     let (project, _) = project_with_session(&state).await;
     let me = user_id(&state, &alice()).await;
     let chat = &state.chat_store;
-    let ws = chat.create_workstation("build", None).await.unwrap().id;
-    let empty = chat.create_workstation("other", None).await.unwrap().id;
+    let ws = chat.create_workstation("build").await.unwrap().id;
+    let empty = chat.create_workstation("other").await.unwrap().id;
     let other_project = project + 100;
     for (from, name, value) in [
         (project, "SAME", "1"),
@@ -635,7 +635,7 @@ async fn station_status_shows_variable_of_unknown_project() {
     let (project, _) = project_with_session(&state).await;
     let me = user_id(&state, &alice()).await;
     let chat = &state.chat_store;
-    let ws = chat.create_workstation("build", None).await.unwrap().id;
+    let ws = chat.create_workstation("build").await.unwrap().id;
     for name in ["SAME", "OTHER", "ALIEN"] {
         chat.set_station_env(ws, project, name, "1", false, me)
             .await

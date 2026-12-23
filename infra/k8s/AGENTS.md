@@ -25,14 +25,14 @@ dev-стенд без кластера — docker compose (`infra/dev-compose.ym
 ```
 infra/k8s/
 ├── AGENTS.md                 # этот файл
-├── workstation-pod.yaml      # шаблон пода воркстейшна (рендерит ядро)
+├── workstation-pod.yaml      # шаблон пода воркстейшна (рендерит e2e/k8s.sh)
 ├── workstation-image/        # образ машины-воркстейшна (DinD + git)
 │   ├── Dockerfile
 │   └── entrypoint.sh
 ├── core/                     # стенд: ядро + агент-рантайм + Keycloak + ingress
 │   ├── deploy.sh             # собирает конфиги и применяет манифесты
 │   ├── 00-namespace.yaml     # ns aga
-│   ├── 10-rbac.yaml          # SA + Role/RoleBinding: aga-core (поды ws) и aga-agent (только exec)
+│   ├── 10-rbac.yaml          # SA + Role/RoleBinding: aga-core и aga-agent (оба — только exec в ws)
 │   ├── 15-kubeconfig.yaml    # ConfigMap kubeconfig: tokenFile своего SA, ns aga
 │   ├── 20-pvc.yaml           # БД ядра (trace.db) — на PVC (общая с рантаймом)
 │   ├── 30-deployment-core.yaml   # Recreate, пробы /healthz
@@ -53,9 +53,10 @@ infra/k8s/
 ```
 
 ## Patterns
-- Шаблон воркстейшн-пода рендерит ядро (`main/src/cluster.rs`) подстановкой
-  `{{POD_NAME}}`, `{{GIT_URL}}`, `{{BRANCH}}`, `{{IMAGE}}`. Встроенный в модуль
-  дефолт совпадает с этим файлом — ядро работает даже без файла рядом.
+- Поды станций ядро не создаёт: шаблон `workstation-pod.yaml` рендерит
+  `e2e/k8s.sh` подстановкой `{{POD_NAME}}`, `{{IMAGE}}` (и пустых
+  `{{GIT_URL}}`, `{{BRANCH}}` — станция поднимается пустой) и применяет
+  `kubectl apply`. Имя пода — `ws-<id>` станции в БД ядра.
 - Образ воркстейшна — машина разработчика: свой Docker-демон (DinD) и клон
   проекта; про кластер под ничего не знает. В образе есть пользователь `aga`
   (uid 1000, home `/home/aga`): в dev-режиме ядро выполняет команды агента
@@ -76,8 +77,7 @@ infra/k8s/
 - Образы — тег по git sha (`infra/image-tag.sh`; грязное дерево —
   `<sha>-dirty-<хеш правок>`): `make k8s-build`/`k8s-load` собирают и грузят
   `aga-core`, `aga-front`, `aga-workstation` с ним, `deploy.sh` при применении
-  меняет `aga-*:latest` в манифестах на этот тег (и `AGA_K8S_IMAGE` ядра —
-  образ воркстейшн-подов). Новый тег — новый pod template, поды обновляются
+  меняет `aga-*:latest` в манифестах на этот тег. Новый тег — новый pod template, поды обновляются
   сами; `make k8s-deploy` ждёт rollout core/agent/front.
 - Аннотация `aga/config-hash` пода — хеш его конфигов (плейсхолдеры
   `__*_CONFIG_HASH__` подставляет `deploy.sh`): сменился roles.yaml, секрет или
@@ -92,11 +92,9 @@ infra/k8s/
   контексте. Секретов в ConfigMap нет. Токен читает uid 1000: у всех
   контейнеров пода один `runAsUser` (pod securityContext), и kubelet отдаёт
   файл токена этому пользователю.
-- RBAC — два SA в namespace `aga`. `aga-core` (HTTP-сервер): `pods`
-  (get/list/create/patch/delete — `kubectl apply` пода и удаление),
-  `pods/exec` (create); секретов ядро не создаёт. `aga-agent`
-  (рантайм): `pods` get/list и `pods/exec` create — только `kubectl exec` в
-  станции. Воркстейшн-поды остаются без SA (`automountServiceAccountToken:
+- RBAC — два SA в namespace `aga`: `aga-core` (HTTP-сервер) и `aga-agent`
+  (рантайм). У обоих `pods` get/list и `pods/exec` create — только `kubectl
+  exec` в станции; подов и секретов они не создают и не удаляют. Воркстейшн-поды остаются без SA (`automountServiceAccountToken:
   false`, привилегированные — DinD).
 - SQLite на RWO PVC общая у ядра и рантайма: оба Deployment — `strategy:
   Recreate` (старый под гасится до старта нового), рантайм привязан к узлу
@@ -183,5 +181,5 @@ infra/k8s/
   `e2e/README.md`).
 
 ## Dependencies
-- Ядро aga (`main/src/cluster.rs`) — рендерит шаблон и управляет подами.
+- Ядро aga (`main/src/cluster.rs`) — находит поды станций по имени.
 - kubectl, docker, jq на хосте проверки; minikube для локального кластера.

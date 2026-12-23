@@ -4,7 +4,7 @@ use super::*;
 use crate::workstation::Stations;
 
 async fn ready_station(chat: &ChatStore, name: &str) -> i64 {
-    let ws = chat.create_workstation(name, None).await.unwrap();
+    let ws = chat.create_workstation(name).await.unwrap();
     chat.set_workstation_state(ws.id, "ready").await.unwrap();
     ws.id
 }

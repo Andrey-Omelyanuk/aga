@@ -1,7 +1,8 @@
 use super::*;
 
 fn temp_db_path() -> (String, std::path::PathBuf) {
-    let path = std::env::temp_dir().join(format!("aga_trace_test_{}.db", uuid::Uuid::new_v4()));
+    let path =
+        crate::testing::temp_dir().join(format!("aga_trace_test_{}.db", uuid::Uuid::new_v4()));
     (path.to_string_lossy().into_owned(), path)
 }
 
@@ -102,7 +103,8 @@ async fn migrates_human_request_chat_columns() {
 
 #[tokio::test]
 async fn running_tasks_of_previous_process_become_interrupted() {
-    let file = std::env::temp_dir().join(format!("aga_trace_int_{}.db", uuid::Uuid::new_v4()));
+    let file =
+        crate::testing::temp_dir().join(format!("aga_trace_int_{}.db", uuid::Uuid::new_v4()));
     let store = TraceStore::new(&file.to_string_lossy()).await.unwrap();
     store.create_task("t-run", "dev").await.unwrap();
     store.create_task("t-wait", "dev").await.unwrap();
@@ -120,7 +122,8 @@ async fn running_tasks_of_previous_process_become_interrupted() {
 
 #[tokio::test]
 async fn task_accumulates_llm_token_usage() {
-    let file = std::env::temp_dir().join(format!("aga_trace_use_{}.db", uuid::Uuid::new_v4()));
+    let file =
+        crate::testing::temp_dir().join(format!("aga_trace_use_{}.db", uuid::Uuid::new_v4()));
     let store = TraceStore::new(&file.to_string_lossy()).await.unwrap();
     store.create_task("t", "dev").await.unwrap();
     store.add_task_usage("t", 100, 20).await.unwrap();

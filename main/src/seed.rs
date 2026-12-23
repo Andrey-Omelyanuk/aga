@@ -346,8 +346,8 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // --- Станции: готовые (контейнеры ws-1/ws-2 dev-стенда). Держателя
     // и гостей нет: alice выдана папка проекта на ws-1, ботам команды
     // opencode — на ws-2.
-    let ws1 = chat.create_workstation("ws-1", None).await?;
-    let ws2 = chat.create_workstation("ws-2", None).await?;
+    let ws1 = chat.create_workstation("ws-1").await?;
+    let ws2 = chat.create_workstation("ws-2").await?;
     chat.set_workstation_state(ws1.id, "ready").await?;
     chat.set_workstation_state(ws2.id, "ready").await?;
     chat.describe_workstation(
@@ -514,7 +514,7 @@ mod tests {
 
     #[tokio::test]
     async fn reseed_keeps_opencode_key_entered_by_admin() {
-        let dir = std::env::temp_dir().join(format!("aga-seed-{}", uuid::Uuid::new_v4()));
+        let dir = crate::testing::temp_dir().join(format!("aga-seed-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("trace.db").display().to_string();
 
