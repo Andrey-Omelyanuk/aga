@@ -114,7 +114,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // `aga agent` — агент-рантайм: отдельный процесс без HTTP-сервера
         // (см. runtime.rs).
-        RunMode::Agent => return runtime::agent_main(&db_path).await,
+        // Начатые запуски при остановке обрываются: следующий старт отметит их
+        // прерванными, а новых сообщений за время ожидания не потеряется.
+        RunMode::Agent => {
+            return tokio::select! {
+                result = runtime::agent_main(&db_path) => result,
+                _ = terminated() => Ok(()),
+            }
+        }
         RunMode::Server => {}
     }
 
@@ -258,9 +265,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Запуск HTTP сервера на {}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            terminated().await;
+            tokio::spawn(async {
+                tokio::time::sleep(SHUTDOWN_GRACE).await;
+                tracing::warn!("Запросы не завершились за {SHUTDOWN_GRACE:?} — выходим");
+                std::process::exit(0);
+            });
+        })
+        .await?;
 
     Ok(())
+}
+
+/// Сколько HTTP-сервер дослуживает начатые запросы после SIGTERM — меньше
+/// срока остановки пода (30 с).
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Ждёт SIGTERM (остановка пода). В контейнере процесс — PID 1: без
+/// обработчика сигнал игнорируется, и под висит до SIGKILL.
+async fn terminated() {
+    use tokio::signal::unix::{signal, SignalKind};
+    match signal(SignalKind::terminate()) {
+        Ok(mut stream) => {
+            stream.recv().await;
+            tracing::info!("SIGTERM — останавливаемся");
+        }
+        Err(e) => {
+            tracing::warn!("Обработчик SIGTERM не установлен: {e}");
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 #[cfg(test)]
