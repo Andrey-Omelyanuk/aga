@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::projects::{log, refuse_frozen};
-use super::{current_user, AppError, AppState};
+use super::{can_write_project, current_user, AppError, AppState};
 use crate::trace::{EnvError, Project, ProjectAction};
 
 #[derive(Deserialize)]
@@ -68,23 +68,6 @@ fn env_error(e: EnvError) -> AppError {
         }
         EnvError::Db(e) => AppError::internal(e),
     }
-}
-
-/// Пишет ли пользователь переменные проекта: активный член команды проекта
-/// (или глобальный админ).
-async fn can_set_variable(state: &AppState, project_id: i64, user_id: i64) -> bool {
-    if !state.chat_store.is_active(user_id).await.unwrap_or(false) {
-        return false;
-    }
-    if state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    crate::access::in_project_team(&state.trace_store, project_id, user_id).await
 }
 
 /// Агентам-админам — сообщение в чате проекта об изменении переменных или
@@ -351,7 +334,7 @@ async fn change_from_web(
         current_user(state, headers).await?
     };
     refuse_frozen(&find_project(state, project_id).await?)?;
-    if !is_secret && !can_set_variable(state, project_id, user_id).await {
+    if !is_secret && !can_write_project(state, project_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
     let notice = change(state, project_id, name, value, is_secret, user_id, "user").await?;
@@ -477,7 +460,7 @@ async fn change_from_station(
 ) -> Result<(), AppError> {
     let (user_id, project) = station_project(state, headers).await?;
     refuse_frozen(&find_project(state, project).await?)?;
-    if !can_set_variable(state, project, user_id).await {
+    if !can_write_project(state, project, user_id).await {
         return Err(AppError::Text(
             StatusCode::FORBIDDEN,
             "менять переменные проекта может только член его команды".into(),

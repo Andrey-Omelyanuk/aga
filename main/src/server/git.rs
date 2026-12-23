@@ -19,7 +19,7 @@ use axum::{
 use futures::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use super::AppState;
+use super::{can_write_project, AppState};
 
 /// Отказ текстом: git покажет его строкой `remote: …`.
 fn refuse(code: StatusCode, text: &str) -> Response {
@@ -45,24 +45,6 @@ async fn station_user(state: &AppState, headers: &HeaderMap) -> Option<i64> {
         .await
         .ok()
         .flatten()
-}
-
-/// Может ли пользователь пушить в репозиторий проекта: активен и член
-/// команды проекта (или глобальный админ) — то же правило, что запись в
-/// чаты проекта.
-async fn can_push(state: &AppState, project_id: i64, user_id: i64) -> bool {
-    if !state.chat_store.is_active(user_id).await.unwrap_or(false) {
-        return false;
-    }
-    if state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    crate::access::in_project_team(&state.trace_store, project_id, user_id).await
 }
 
 pub(super) async fn git_http(
@@ -112,7 +94,7 @@ pub(super) async fn git_http(
             ),
         );
     }
-    if push && !can_push(&state, project_id, user_id).await {
+    if push && !can_write_project(&state, project_id, user_id).await {
         return refuse(
             StatusCode::FORBIDDEN,
             &format!(

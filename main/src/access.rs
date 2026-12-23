@@ -1,4 +1,4 @@
-//! Права пользователя: кто пишет в чат. Общие для
+//! Права пользователя: кто пишет в чат и в проект. Общие для
 //! HTTP-сервера (хендлеры) и агент-рантайма: агент наследует права своего
 //! пользователя — отвечает только туда, куда тот может писать.
 //!
@@ -45,6 +45,22 @@ pub async fn can_write(chat: &ChatStore, trace: &TraceStore, chat_id: i64, user_
         Ok(None) => chat.is_participant(chat_id, user_id).await.unwrap_or(false),
         Err(_) => false,
     }
+}
+
+/// Пишет ли пользователь в сам проект — файлы, git, переменные: активен и член
+/// команды проекта (или суперпользователь). Заморозку здесь не проверяем:
+/// хендлеры отвечают на неё отдельно, с причиной.
+pub async fn can_write_project(
+    chat: &ChatStore,
+    trace: &TraceStore,
+    project_id: i64,
+    user_id: i64,
+) -> bool {
+    if !chat.is_active(user_id).await.unwrap_or(false) {
+        return false;
+    }
+    chat.is_super_user(user_id).await.unwrap_or(false)
+        || in_project_team(trace, project_id, user_id).await
 }
 
 /// Член ли пользователь команды проекта.

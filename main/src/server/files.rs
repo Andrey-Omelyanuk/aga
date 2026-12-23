@@ -21,7 +21,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::{current_user, AppError, AppState};
+use super::{can_write_project, current_user, AppError, AppState};
 use crate::chat::files::{split_path, FileError};
 use crate::chat::{FileArea, FileEntry, Resolved};
 
@@ -53,23 +53,6 @@ fn file_error(e: FileError) -> AppError {
         FileError::NotFound(_) => AppError::Text(StatusCode::NOT_FOUND, e.to_string()),
         FileError::Db(e) => AppError::internal(e),
     }
-}
-
-/// Пишет ли пользователь в файлы проекта: активен и член команды проекта
-/// (или глобальный админ) — то же правило, что запись в чаты проекта.
-async fn can_write_project(state: &AppState, project_id: i64, user_id: i64) -> bool {
-    if !state.chat_store.is_active(user_id).await.unwrap_or(false) {
-        return false;
-    }
-    if state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    crate::access::in_project_team(&state.trace_store, project_id, user_id).await
 }
 
 /// В файлы замороженного проекта ничего не загружается (409 с причиной).

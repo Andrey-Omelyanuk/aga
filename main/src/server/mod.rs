@@ -432,6 +432,12 @@ async fn can_write(state: &AppState, chat_id: i64, user_id: i64) -> bool {
     crate::access::can_write(&state.chat_store, &state.trace_store, chat_id, user_id).await
 }
 
+/// Писать в сам проект (файлы, git, переменные) — см. `access`.
+async fn can_write_project(state: &AppState, project_id: i64, user_id: i64) -> bool {
+    crate::access::can_write_project(&state.chat_store, &state.trace_store, project_id, user_id)
+        .await
+}
+
 /// Событие жизненного цикла чата (создание чата, открытие/закрытие сессии) —
 /// в общий канал, best-effort: подписчик (веб-клиент) по нему обновляет список.
 async fn publish_lifecycle(state: &AppState, action: &str, chat_id: i64) {
