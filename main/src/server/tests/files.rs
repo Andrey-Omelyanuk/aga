@@ -1,13 +1,13 @@
-//! Файлы ядра: проекта, чата и личные — по правам, по адресу с секретной
-//! частью (без входа) и со станции через CLI `aga` (настоящий HTTP: ядро
-//! слушает случайный порт, CLI — sh-скрипт образа станции).
+//! Файлы ядра: проекта и личные — по правам, по адресу с секретной частью (без
+//! входа) и со станции через CLI `aga` (настоящий HTTP: ядро слушает случайный
+//! порт, CLI — sh-скрипт образа станции). Файлы сообщений — в `attachments`.
 
 use super::*;
 use crate::chat::StationAccess;
 use crate::scope::{station_command, CoreAccess};
 
 /// GET без входа: (статус, байты).
-async fn get_raw(uri: &str, state: &AppState) -> (StatusCode, Vec<u8>) {
+pub(super) async fn get_raw(uri: &str, state: &AppState) -> (StatusCode, Vec<u8>) {
     let resp = create_router(state.clone())
         .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
         .await
@@ -19,7 +19,7 @@ async fn get_raw(uri: &str, state: &AppState) -> (StatusCode, Vec<u8>) {
     (status, body.to_vec())
 }
 
-fn entries(body: &str) -> Vec<Value> {
+pub(super) fn entries(body: &str) -> Vec<Value> {
     parse(body)["entries"].as_array().unwrap().clone()
 }
 
@@ -90,107 +90,6 @@ async fn project_without_git_repo_has_project_files() {
     assert_eq!(status, StatusCode::OK);
     let (_, body) = alice.get(format!("/files/project/{project}")).await;
     assert_eq!(entries(&body).len(), 1);
-}
-
-/// Сообщение alice в чате: id сообщения.
-async fn alice_says(state: &AppState, chat: i64, text: &str) -> i64 {
-    let alice = alice(state);
-    let (status, body) = alice
-        .post(format!("/chats/{chat}/messages"), json!({ "body": text }))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    parse(&body)["message"]["id"].as_i64().unwrap()
-}
-
-#[tokio::test]
-async fn person_attaches_file_to_message() {
-    let state = test_state(true).await;
-    let (_, chat) = project_with_session(&state).await;
-    let message = alice_says(&state, chat, "отчёт").await;
-    let alice = alice(&state);
-    let (status, body) = alice
-        .put_bytes(
-            format!("/messages/{message}/files?name=report.txt"),
-            b"report",
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(parse(&body)["name"], "report.txt");
-}
-
-#[tokio::test]
-async fn attached_file_shows_at_message_and_downloads() {
-    let state = test_state(true).await;
-    let (_, chat) = project_with_session(&state).await;
-    let message = alice_says(&state, chat, "отчёт").await;
-    let alice = alice(&state);
-    alice
-        .put_bytes(
-            format!("/messages/{message}/files?name=report.txt"),
-            b"report",
-        )
-        .await;
-    let bob = participant(&state, "bob");
-    let (_, body) = bob.get(format!("/chats/{chat}")).await;
-    let messages = parse(&body)["messages"].clone();
-    let msg = messages
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["id"] == message)
-        .unwrap();
-    assert_eq!(msg["files"][0]["name"], "report.txt");
-    let (status, bytes) = get_raw(msg["files"][0]["address"].as_str().unwrap(), &state).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(bytes, b"report");
-}
-
-#[tokio::test]
-async fn file_attached_in_thread_shows_among_files_of_its_root_chat() {
-    let state = test_state(true).await;
-    let (_, chat) = project_with_session(&state).await;
-    let message = alice_says(&state, chat, "обсудим").await;
-    let alice = alice(&state);
-    let (status, body) = alice
-        .post(
-            format!("/messages/{message}/thread"),
-            json!({"title": "нить", "body": "в нити"}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let thread = parse(&body)["chat"]["id"].as_i64().unwrap();
-    let in_thread = alice_says(&state, thread, "файл в нити").await;
-    alice
-        .put_bytes(format!("/messages/{in_thread}/files?name=t.txt"), b"t")
-        .await;
-    let (_, body) = alice.get(format!("/files/chat/{chat}")).await;
-    let names: Vec<_> = entries(&body).iter().map(|e| e["name"].clone()).collect();
-    assert_eq!(names, vec![json!("t.txt")]);
-}
-
-#[tokio::test]
-async fn participant_who_cannot_write_to_chat_does_not_attach_file_to_it() {
-    let state = test_state(true).await;
-    let (_, chat) = project_with_session(&state).await;
-    let message = alice_says(&state, chat, "отчёт").await;
-    // Чужое сообщение — нет; деактивированный автор — тоже нет.
-    let carol = participant(&state, "carol");
-    let (status, _) = carol
-        .put_bytes(format!("/messages/{message}/files?name=x"), b"x")
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let alice = alice(&state);
-    let alice_id = alice.id().await;
-    admin(&state)
-        .post(
-            format!("/users/{alice_id}/active"),
-            json!({"active": false}),
-        )
-        .await;
-    let (status, _) = alice
-        .put_bytes(format!("/messages/{message}/files?name=x"), b"x")
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

@@ -254,7 +254,7 @@ async fn list_chats_via_api_shows_only_root_chats() {
 type PublishedEvents = std::sync::Arc<tokio::sync::Mutex<Vec<(String, Value)>>>;
 
 /// Мок HTTP API Centrifugo: записывает публикации (канал + данные).
-async fn mock_centrifugo() -> (String, PublishedEvents) {
+pub(super) async fn mock_centrifugo() -> (String, PublishedEvents) {
     let sink: PublishedEvents = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let sink2 = sink.clone();
     let app = axum::Router::new().route(
@@ -281,7 +281,7 @@ async fn mock_centrifugo() -> (String, PublishedEvents) {
     (url, sink)
 }
 
-fn centrifuge_at(api_url: String) -> CentrifugeClient {
+pub(super) fn centrifuge_at(api_url: String) -> CentrifugeClient {
     CentrifugeClient::from_config(&crate::config::CentrifugeConfig {
         api_url,
         api_key: "key".into(),

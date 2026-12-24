@@ -294,6 +294,8 @@ erDiagram
     file_areas ||..o{ file_nodes : "area_kind + area_id"
     file_nodes |o..o{ file_nodes : "папка (parent_id)"
     messages |o..o{ file_nodes : "прикреплён к сообщению"
+    chats ||--o{ chat_uploads : "загружено к будущему сообщению"
+    chat_users ||--o{ chat_uploads : "кем"
 
     file_areas {
         text kind PK "проект, чат или пользователь"
@@ -314,6 +316,17 @@ erDiagram
         integer message_id
         integer updated_by
         datetime updated_at
+    }
+
+    chat_uploads {
+        integer id PK "с ним файл прикрепляют"
+        integer chat_id FK "корневой чат"
+        integer user_id FK
+        text name
+        text secret "станет секретом файла"
+        integer size
+        text content_type
+        datetime created_at
     }
 ```
 

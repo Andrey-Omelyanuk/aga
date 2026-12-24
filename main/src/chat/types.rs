@@ -13,6 +13,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
+use super::files::FileEntry;
+
 /// Глубина дерева чатов (вложенность нитей) по умолчанию; env
 /// `AGA_MAX_THREAD_DEPTH`.
 pub const DEFAULT_MAX_CHAT_LEVEL: i32 = 10;
@@ -151,6 +153,10 @@ pub struct Message {
     pub kind: String,
     /// Вызов инструмента шага JSON-ом (`{"name", "arguments"}`); у текста — None.
     pub tool_call: Option<String>,
+    /// Прикреплённые файлы, в порядке прикрепления (`chat/files.rs`).
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileEntry>,
 }
 
 /// Сообщение для отправки. Просто текст человека — `"текст".into()`, остальное
@@ -169,6 +175,10 @@ pub struct NewMessage<'a> {
     pub title: Option<&'a str>,
     /// Сообщение, от которого началась нить, — у копии из нити в родителе.
     pub thread_of_id: Option<i64>,
+    /// Файлы, загруженные к этому сообщению (`ChatStore::upload`).
+    pub uploads: &'a [i64],
+    /// Сообщение, чьи файлы несёт и это, — у копии из нити в родителе.
+    pub files_of: Option<i64>,
 }
 
 impl<'a> From<&'a str> for NewMessage<'a> {

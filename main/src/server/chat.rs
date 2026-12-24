@@ -13,8 +13,8 @@ use super::projects::refuse_frozen;
 use super::{can_write, can_write_project, ActiveUser, Admin, AppError, AppState, Found, User};
 use crate::auth::hash_password;
 use crate::chat::{
-    parse_command, Chat, ChatCommand, ChatUser, FileEntry, LastMessage, Message, NewMessage,
-    SessionError, USER_HUMAN,
+    parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, NewMessage, SessionError,
+    USER_HUMAN,
 };
 
 // === Модель чата ===
@@ -298,9 +298,6 @@ pub struct ChatDetail {
 struct MessageView {
     #[serde(flatten)]
     message: Message,
-    /// Прикреплённые файлы: лежат в корневом чате, нити делят их с корнем.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    files: Vec<FileEntry>,
     /// Вопрос агента, который ещё ждёт ответа.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pending_question: bool,
@@ -312,14 +309,8 @@ pub(super) async fn get_chat(
     State(state): State<AppState>,
 ) -> Result<Json<ChatDetail>, AppError> {
     let chat = state.chat_store.get_chat(id).await.found()?;
-    let mut files: HashMap<i64, Vec<FileEntry>> = HashMap::new();
-    for file in state.chat_store.chat_files(chat.root_id).await? {
-        if let Some(message) = file.message_id {
-            files.entry(message).or_default().push(file);
-        }
-    }
     let activity = Activity::load(&state).await?;
-    let mut detail = chat_detail(&state, &activity, &mut files, chat).await?;
+    let mut detail = chat_detail(&state, &activity, chat).await?;
     detail.can_write = Some(can_write(&state, id, user_id).await);
     Ok(Json(detail))
 }
@@ -327,12 +318,11 @@ pub(super) async fn get_chat(
 async fn chat_detail(
     state: &AppState,
     activity: &Activity,
-    files: &mut HashMap<i64, Vec<FileEntry>>,
     chat: Chat,
 ) -> Result<ChatDetail, AppError> {
     let mut threads = Vec::new();
     for thread in state.chat_store.list_threads(chat.id).await? {
-        threads.push(Box::pin(chat_detail(state, activity, files, thread)).await?);
+        threads.push(Box::pin(chat_detail(state, activity, thread)).await?);
     }
     let messages = state.chat_store.list_messages(chat.id).await?;
     let working = activity.working.iter().filter(|(id, _)| *id == chat.id);
@@ -340,7 +330,6 @@ async fn chat_detail(
         messages: messages
             .into_iter()
             .map(|message| MessageView {
-                files: files.remove(&message.id).unwrap_or_default(),
                 pending_question: activity.pending.iter().any(|(_, q)| *q == message.id),
                 message,
             })
@@ -399,6 +388,9 @@ pub struct SendMessageRequest {
     pub body: String,
     #[serde(default)]
     pub parent_id: Option<i64>,
+    /// Файлы, загруженные в этот чат (`PUT /chats/:id/files`).
+    #[serde(default)]
+    pub files: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -419,6 +411,7 @@ pub(super) async fn send_message(
     let new = NewMessage {
         hidden: &hidden_from_shortcuts(&state, &payload.body).await,
         parent_id: payload.parent_id,
+        uploads: &payload.files,
         ..payload.body.as_str().into()
     };
     let sent = state.chat_store.send_message(chat_id, user_id, new).await?;

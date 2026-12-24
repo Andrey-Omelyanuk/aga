@@ -7,10 +7,15 @@
 //! адрес `/f/<область>/<имя>~<секрет>/...` знает только тот, кому его
 //! показали, — угадать его нельзя. Удаления нет: файл под тем же именем
 //! перезаписывается (секрет и адрес остаются прежними).
+//!
+//! Файл чата загружается до отправки сообщения (`upload`, таблица
+//! `chat_uploads`) и попадает в папку `m<id>` вместе с ним, одной транзакцией.
+//! Загруженный, но не отправленный среди файлов чата не виден. Копия сообщения
+//! в родителе нити делит байты с оригиналом: у её файлов тот же секрет.
 
 use super::*;
-use serde::Serialize;
-use sqlx::Row;
+use serde::{Deserialize, Serialize};
+use sqlx::{Row, SqliteConnection};
 
 /// Область файлов: проект, чат (корневой) или пользователь.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +60,7 @@ impl FileArea {
 }
 
 /// Файл или папка: имя, адрес с секретной частью, размер.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FileEntry {
     #[serde(skip)]
     pub id: i64,
@@ -70,6 +75,16 @@ pub struct FileEntry {
     /// Сообщение, к которому прикреплён файл (файлы чата).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<i64>,
+    #[serde(skip)]
+    pub blob_key: String,
+}
+
+/// Файл, загруженный к ещё не отправленному сообщению.
+#[derive(Debug, Clone, Serialize)]
+pub struct Upload {
+    /// С ним файл прикрепляют к сообщению (`NewMessage::uploads`).
+    pub id: i64,
+    pub name: String,
     #[serde(skip)]
     pub blob_key: String,
 }
@@ -137,6 +152,120 @@ fn address_segment(name: &str, secret: &str) -> String {
     format!("{out}~{secret}")
 }
 
+/// Адрес корня области с секретом `secret`.
+fn root_address(area: FileArea, secret: &str) -> String {
+    format!("/f/{}{}~{secret}", area.letter(), area.owner())
+}
+
+/// Папка сообщения `m<id>` в файлах корневого чата.
+async fn message_dir(
+    db: &mut SqliteConnection,
+    root_chat_id: i64,
+    message_id: i64,
+) -> Result<i64, sqlx::Error> {
+    let dir = sqlx::query(
+        "INSERT INTO file_nodes (area_kind, area_id, name, is_dir, secret) \
+         VALUES ('chat', ?, ?, 1, ?)",
+    )
+    .bind(root_chat_id)
+    .bind(format!("m{message_id}"))
+    .bind(new_secret())
+    .execute(db)
+    .await?;
+    Ok(dir.last_insert_rowid())
+}
+
+/// Прикрепить к новому сообщению файлы, которые его автор загрузил в этот чат.
+/// Чужой, прикреплённый раньше или неизвестный — false: отменяет вызывающий.
+pub(super) async fn attach_uploads(
+    db: &mut SqliteConnection,
+    root_chat_id: i64,
+    message_id: i64,
+    author_id: i64,
+    uploads: &[i64],
+) -> Result<bool, sqlx::Error> {
+    if uploads.is_empty() {
+        return Ok(true);
+    }
+    let dir = message_dir(db, root_chat_id, message_id).await?;
+    let mut names: Vec<String> = Vec::new();
+    for upload in uploads {
+        let taken: Option<(String, String, i64, String)> = sqlx::query_as(
+            "DELETE FROM chat_uploads WHERE id = ? AND chat_id = ? AND user_id = ? \
+             RETURNING name, secret, size, content_type",
+        )
+        .bind(upload)
+        .bind(root_chat_id)
+        .bind(author_id)
+        .fetch_optional(&mut *db)
+        .await?;
+        let Some((name, secret, size, content_type)) = taken else {
+            return Ok(false);
+        };
+        let name = free_name(&name, &names);
+        sqlx::query(
+            "INSERT INTO file_nodes (area_kind, area_id, parent_id, name, is_dir, secret, size, \
+             content_type, message_id, updated_by) VALUES ('chat', ?, ?, ?, 0, ?, ?, ?, ?, ?)",
+        )
+        .bind(root_chat_id)
+        .bind(dir)
+        .bind(&name)
+        .bind(secret)
+        .bind(size)
+        .bind(content_type)
+        .bind(message_id)
+        .bind(author_id)
+        .execute(&mut *db)
+        .await?;
+        names.push(name);
+    }
+    Ok(true)
+}
+
+/// Имя, которого среди `taken` ещё нет: `image.png` → `image-2.png`. Снимки из
+/// буфера обмена все называются одинаково.
+fn free_name(name: &str, taken: &[String]) -> String {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    std::iter::once(name.to_string())
+        .chain((2..).map(|n| format!("{stem}-{n}{ext}")))
+        .find(|name| !taken.contains(name))
+        .expect("номера не кончаются")
+}
+
+/// Файлы сообщения `original` — и у его копии `copy` в том же корневом чате:
+/// секрет файла прежний, значит и байты те же.
+pub(super) async fn copy_files(
+    db: &mut SqliteConnection,
+    root_chat_id: i64,
+    original: i64,
+    copy: i64,
+) -> Result<(), sqlx::Error> {
+    let any: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM file_nodes WHERE message_id = ?)")
+            .bind(original)
+            .fetch_one(&mut *db)
+            .await?;
+    if !any {
+        return Ok(());
+    }
+    let dir = message_dir(db, root_chat_id, copy).await?;
+    sqlx::query(
+        "INSERT INTO file_nodes (area_kind, area_id, parent_id, name, is_dir, secret, size, \
+         content_type, message_id, updated_by) \
+         SELECT area_kind, area_id, ?, name, is_dir, secret, size, content_type, ?, updated_by \
+         FROM file_nodes WHERE message_id = ? ORDER BY id",
+    )
+    .bind(dir)
+    .bind(copy)
+    .bind(original)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 impl ChatStore {
     /// Секрет области (заводится при первом обращении).
     async fn area_secret(&self, area: FileArea) -> Result<String, sqlx::Error> {
@@ -155,8 +284,7 @@ impl ChatStore {
 
     /// Адрес корня области: `/f/<буква><id>~<секрет>`.
     pub async fn area_address(&self, area: FileArea) -> Result<String, sqlx::Error> {
-        let secret = self.area_secret(area).await?;
-        Ok(format!("/f/{}{}~{secret}", area.letter(), area.owner()))
+        Ok(root_address(area, &self.area_secret(area).await?))
     }
 
     /// Дети папки (`parent` 0 — корень области), с путями и адресами.
@@ -263,7 +391,6 @@ impl ChatStore {
         size: i64,
         content_type: &str,
         user_id: i64,
-        message_id: Option<i64>,
     ) -> Result<FileEntry, FileError> {
         let segments = split_path(path)?;
         let Some((file_name, dirs)) = segments.split_last() else {
@@ -312,7 +439,7 @@ impl ChatStore {
             None => {
                 sqlx::query(
                     "INSERT INTO file_nodes (area_kind, area_id, parent_id, name, is_dir, secret, size, \
-                     content_type, message_id, updated_by) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
+                     content_type, updated_by) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)",
                 )
                 .bind(area.kind())
                 .bind(area.owner())
@@ -321,7 +448,6 @@ impl ChatStore {
                 .bind(new_secret())
                 .bind(size)
                 .bind(content_type)
-                .bind(message_id)
                 .bind(user_id)
                 .execute(&self.pool)
                 .await?;
@@ -332,23 +458,87 @@ impl ChatStore {
             .ok_or_else(|| FileError::NotFound(path.to_string()))
     }
 
-    /// Файлы чата: всё, что прикреплено к сообщениям корневого чата и его
-    /// нитей (папки сообщений раскрыты).
+    /// Записать файл, загруженный к будущему сообщению `user_id` в чате с
+    /// корнем `root_chat_id`; байты кладёт вызывающий по `blob_key`.
+    pub async fn upload(
+        &self,
+        root_chat_id: i64,
+        user_id: i64,
+        name: &str,
+        size: i64,
+        content_type: &str,
+    ) -> Result<Upload, sqlx::Error> {
+        let area_secret = self.area_secret(FileArea::Chat(root_chat_id)).await?;
+        let secret = new_secret();
+        let id = sqlx::query(
+            "INSERT INTO chat_uploads (chat_id, user_id, name, secret, size, content_type) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(root_chat_id)
+        .bind(user_id)
+        .bind(name)
+        .bind(&secret)
+        .bind(size)
+        .bind(content_type)
+        .execute(&self.pool)
+        .await?
+        .last_insert_rowid();
+        Ok(Upload {
+            id,
+            name: name.to_string(),
+            blob_key: format!("{area_secret}/{secret}"),
+        })
+    }
+
+    /// Файлы чата: всё, что прикреплено к сообщениям корневого чата и его нитей.
     pub async fn chat_files(&self, root_chat_id: i64) -> Result<Vec<FileEntry>, sqlx::Error> {
-        let area = FileArea::Chat(root_chat_id);
-        let address = self.area_address(area).await?;
-        let mut out = Vec::new();
-        for dir in self.children(area, 0, "", &address).await? {
-            if dir.is_dir {
-                out.extend(
-                    self.children(area, dir.id, &dir.path, &dir.address)
-                        .await?
-                        .into_iter()
-                        .filter(|f| !f.is_dir),
-                );
+        self.attached("f.area_id = ?", root_chat_id).await
+    }
+
+    /// Файлы, прикреплённые к сообщениям самого чата или нити.
+    pub(super) async fn files_in_chat(&self, chat_id: i64) -> Result<Vec<FileEntry>, sqlx::Error> {
+        let of_chat = "f.message_id IN (SELECT id FROM messages WHERE chat_id = ?)";
+        self.attached(of_chat, chat_id).await
+    }
+
+    pub(super) async fn message_files(&self, message: i64) -> Result<Vec<FileEntry>, sqlx::Error> {
+        self.attached("f.message_id = ?", message).await
+    }
+
+    /// Прикреплённые к сообщениям файлы по условию, в порядке прикрепления.
+    async fn attached(&self, filter: &str, id: i64) -> Result<Vec<FileEntry>, sqlx::Error> {
+        let rows = sqlx::query(&format!(
+            "SELECT f.*, d.name AS dir, d.secret AS dir_secret, a.secret AS area_secret \
+             FROM file_nodes f JOIN file_nodes d ON d.id = f.parent_id \
+             JOIN file_areas a ON a.kind = f.area_kind AND a.owner_id = f.area_id \
+             WHERE f.area_kind = 'chat' AND f.is_dir = 0 AND {filter} ORDER BY f.id"
+        ))
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        let entry = |r: &sqlx::sqlite::SqliteRow| {
+            let (name, secret): (String, String) = (r.get("name"), r.get("secret"));
+            let (dir, dir_secret): (String, String) = (r.get("dir"), r.get("dir_secret"));
+            let area_secret: String = r.get("area_secret");
+            let area = FileArea::Chat(r.get("area_id"));
+            FileEntry {
+                id: r.get("id"),
+                path: format!("{dir}/{name}"),
+                is_dir: false,
+                size: r.get("size"),
+                content_type: r.get("content_type"),
+                address: format!(
+                    "{}/{}/{}",
+                    root_address(area, &area_secret),
+                    address_segment(&dir, &dir_secret),
+                    address_segment(&name, &secret)
+                ),
+                message_id: r.get("message_id"),
+                blob_key: format!("{area_secret}/{secret}"),
+                name,
             }
-        }
-        Ok(out)
+        };
+        Ok(rows.iter().map(entry).collect())
     }
 
     /// Разобрать адрес `/f/...` (без префикса `/f/`, сегменты уже

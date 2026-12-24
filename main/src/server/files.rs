@@ -3,8 +3,8 @@
 //!
 //! Три входа:
 //! - люди (SSO) — по правам: файлы проекта читают все, пишут члены его
-//!   команды; файлы чата — прикреплённые к сообщениям, прикрепляет автор
-//!   сообщения, если может писать в чат; личные — только сам пользователь;
+//!   команды; файлы чата — прикреплённые к сообщениям, прикрепляет тот, кто
+//!   может писать в чат; личные — только сам пользователь;
 //! - адрес с секретной частью (`/f/...`) — без входа: кто знает адрес файла,
 //!   скачивает его, адрес папки — видит её содержимое; неверный секрет — 404;
 //! - станция (доступ команды агента, `/station/...`) — обычными путями без
@@ -17,29 +17,41 @@
 //! Байты — в хранилище по ключу `<секрет области>/<секрет файла>` (S3:
 //! path-style, SigV4, бакет `AGA_S3_BUCKET` заводится при старте и при первом
 //! `NoSuchBucket`; без `AGA_S3_URL`/ключей — папка `files/` рядом с БД).
-//! Структура — `file_areas` (вид, владелец, секрет области) и `file_nodes`
+//! Структура — `file_areas` (вид, владелец, секрет области), `file_nodes`
 //! (дерево: `parent_id` 0 — корень, имя уникально в папке, свой секрет, размер,
-//! тип по расширению, `message_id` у вложений). Адрес —
-//! `/f/<p|c|u><id>~<секрет>/<имя>~<секрет>/...` (имя — процентное кодирование):
-//! публичный роут без входа — файл байтами, папка — JSON со списком и адресами
-//! детей; неверный секрет на любом уровне — 404. Права по входу: `GET/PUT
-//! /files/:area/:owner?path=` — проект читает любой, пишет активный член
-//! команды (или глобальный админ); `user` — только сам (чужие — 404); `chat` —
-//! список вложений корневого чата (PUT — 400: файл чата приходит с сообщением).
-//! `PUT /messages/:id/files?name=` — автор сообщения, который может писать в
-//! чат; файл ложится в `m<id>/` области корневого чата, деталь чата отдаёт
-//! `messages[].files`. Станция: `GET/PUT /station/files/:area?path=` (`project`
-//! — проект чата агента, `chat`, `me`; список — строками без секретов, файл —
-//! байтами) и `POST /station/attach?name=` (сообщение пользователя агента с
-//! файлом в его чате, `origin=agent`) по доступу команды —
+//! тип по расширению, `message_id` у вложений) и `chat_uploads` (загружено, но
+//! не отправлено).
+//!
+//! Адрес — `/f/<p|c|u><id>~<секрет>/<имя>~<секрет>/...` (имя — процентное
+//! кодирование): публичный роут без входа — файл байтами, целиком или частью
+//! (`Range`), по мере чтения из хранилища; папка — JSON со списком и адресами
+//! детей; неверный секрет на любом уровне — 404.
+//!
+//! Права по входу: `GET/PUT /files/:area/:owner?path=` — проект читает любой,
+//! пишет активный член команды (или глобальный админ); `user` — только сам
+//! (чужие — 404); `chat` — список вложений корневого чата (PUT — 400: файл чата
+//! приходит с сообщением).
+//!
+//! `PUT /chats/:id/files?name=` — файл к сообщению, которое ещё не отправлено:
+//! ответ несёт `id`, его передают в `POST /chats/:id/messages` (`files`), и файл
+//! ложится в `m<id>/` области корневого чата вместе с сообщением. `files` есть
+//! у самого сообщения — в детали чата и в событии. Прикрепить файл к уже
+//! отправленному нельзя: агент работает и его не увидит.
+//!
+//! Станция: `GET/PUT /station/files/:area?path=` (`project` — проект чата агента,
+//! `chat`, `me`; список — строками без секретов, у `chat` с путём `m<id>/<имя>`;
+//! файл — байтами) и `POST /station/attach?name=` (сообщение пользователя агента
+//! с файлом в его чате, `origin=agent`) по доступу команды —
 //! `station_tokens.chat_id` знает чат агента. CLI `aga` (образ станции) ходит
-//! туда curl'ом. Удаления нет (роута нет), то же имя — перезапись (секрет и
-//! адрес прежние). Лимит загрузки — 200 МБ.
+//! туда curl'ом.
+//!
+//! Удаления нет (роута нет), то же имя — перезапись (секрет и адрес прежние).
+//! Лимит загрузки — 200 МБ.
 
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -48,7 +60,7 @@ use serde::Deserialize;
 use super::projects::refuse_frozen;
 use super::{can_write, can_write_project, AppError, AppState, Found, Station, User};
 use crate::chat::files::split_path;
-use crate::chat::{FileArea, FileEntry, NewMessage, Resolved};
+use crate::chat::{FileArea, FileEntry, NewMessage, Resolved, Upload};
 
 #[derive(Deserialize)]
 pub struct PathQuery {
@@ -92,27 +104,10 @@ fn listing(path: &str, address: Option<String>, children: Vec<FileEntry>) -> ser
     serde_json::json!({ "path": path, "address": address, "entries": children })
 }
 
-/// Записать байты: запись в БД, потом объект в хранилище.
-async fn store(
-    state: &AppState,
-    area: FileArea,
-    path: &str,
-    bytes: Bytes,
-    user_id: i64,
-    message_id: Option<i64>,
-) -> Result<FileEntry, AppError> {
-    let content_type = crate::project_files::mime_for(path);
-    let size = bytes.len() as i64;
-    let entry = state
-        .chat_store
-        .write_file(area, path, size, &content_type, user_id, message_id)
-        .await?;
-    state
-        .files
-        .put(&entry.blob_key, bytes.to_vec())
-        .await
-        .map_err(|e| AppError::internal(format!("хранилище файлов: {e}")))?;
-    Ok(entry)
+/// Положить байты файла в хранилище.
+async fn put_blob(state: &AppState, key: &str, bytes: Bytes) -> Result<(), AppError> {
+    let put = state.files.put(key, bytes).await;
+    put.map_err(|e| AppError::internal(format!("хранилище файлов: {e}")))
 }
 
 /// Загрузить файл по пути: в проект — член его команды (замороженный не
@@ -141,7 +136,14 @@ async fn upload(
         let reason = format!("запись запрещена: @{name} не в команде проекта или деактивирован");
         return Err(AppError::Text(StatusCode::FORBIDDEN, reason));
     }
-    store(state, area, path, bytes, user_id, None).await
+    let content_type = crate::project_files::mime_for(path);
+    let size = bytes.len() as i64;
+    let entry = state
+        .chat_store
+        .write_file(area, path, size, &content_type, user_id)
+        .await?;
+    put_blob(state, &entry.blob_key, bytes).await?;
+    Ok(entry)
 }
 
 // === Люди: по правам ===
@@ -192,22 +194,22 @@ pub(super) async fn put_file(
     Ok(Json(upload(&state, area, &q.path, body, user_id).await?))
 }
 
-/// Прикрепить файл к своему сообщению: автор сообщения, который может
-/// писать в чат. Файл ложится в файлы корневого чата, в папку сообщения.
-pub(super) async fn attach_file(
+/// Загрузить файл к сообщению, которое ещё не отправлено, — тому, кто может
+/// писать в чат. Прикрепляет его `POST /chats/:id/messages` по `id` из ответа.
+pub(super) async fn upload_to_chat(
     User(user_id): User,
     State(state): State<AppState>,
-    Path(message_id): Path<i64>,
+    Path(chat_id): Path<i64>,
     Query(q): Query<NameQuery>,
     body: Bytes,
-) -> Result<Json<FileEntry>, AppError> {
-    let message = state.chat_store.get_message(message_id).await.found()?;
-    if message.author_id != user_id || !can_write(&state, message.chat_id, user_id).await {
+) -> Result<Json<Upload>, AppError> {
+    if !can_write(&state, chat_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
     let name = file_name(&q.name)?;
-    let entry = attach(&state, message.chat_id, message_id, &name, body, user_id).await?;
-    Ok(Json(entry))
+    Ok(Json(
+        chat_upload(&state, chat_id, &name, body, user_id).await?,
+    ))
 }
 
 /// Имя прикрепляемого файла: одно, без папок.
@@ -221,29 +223,33 @@ fn file_name(name: &str) -> Result<String, AppError> {
     }
 }
 
-async fn attach(
+async fn chat_upload(
     state: &AppState,
     chat_id: i64,
-    message_id: i64,
     name: &str,
     body: Bytes,
     user_id: i64,
-) -> Result<FileEntry, AppError> {
-    let area = area_of(state, "chat", chat_id).await?;
-    let path = format!("m{message_id}/{name}");
-    let entry = store(state, area, &path, body, user_id, Some(message_id)).await?;
-    let events = &state.centrifuge;
-    events.publish_lifecycle("file_attached", chat_id).await;
-    Ok(entry)
+) -> Result<Upload, AppError> {
+    let root = state.chat_store.get_chat(chat_id).await.found()?.root_id;
+    let content_type = crate::project_files::mime_for(name);
+    let size = body.len() as i64;
+    let upload = state
+        .chat_store
+        .upload(root, user_id, name, size, &content_type)
+        .await?;
+    put_blob(state, &upload.blob_key, body).await?;
+    Ok(upload)
 }
 
 // === Адрес с секретной частью: без входа ===
 
-/// `GET /f/...`: файл — байтами, папка — списком с адресами. Неверная
-/// секретная часть — 404, как будто ничего нет.
+/// `GET /f/...`: файл — байтами (по `Range` — только запрошенная часть: так
+/// браузер перематывает видео), папка — списком с адресами. Неверная секретная
+/// часть — 404, как будто ничего нет.
 pub(super) async fn by_address(
     State(state): State<AppState>,
     Path(path): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let segments: Vec<String> = path
         .split('/')
@@ -255,26 +261,83 @@ pub(super) async fn by_address(
             let (path, address) = entry.map(|e| (e.path, e.address)).unzip();
             Ok(Json(listing(&path.unwrap_or_default(), address, children)).into_response())
         }
-        Resolved::File(entry) => download(&state, &entry).await,
+        Resolved::File(entry) => {
+            let range = headers.get(header::RANGE).and_then(|r| r.to_str().ok());
+            download(&state, &entry, range).await
+        }
     }
 }
 
-async fn download(state: &AppState, entry: &FileEntry) -> Result<Response, AppError> {
+async fn download(
+    state: &AppState,
+    entry: &FileEntry,
+    range: Option<&str>,
+) -> Result<Response, AppError> {
+    let size = entry.size as u64;
+    let part = range.map_or(Part::Whole, |r| requested_part(r, size));
+    let (status, range, length, content_range) = match part {
+        Part::Whole => (StatusCode::OK, None, size, None),
+        Part::Range(first, last) => (
+            StatusCode::PARTIAL_CONTENT,
+            Some(first..=last),
+            last - first + 1,
+            Some(format!("bytes {first}-{last}/{size}")),
+        ),
+        Part::Outside => {
+            let headers = [(header::CONTENT_RANGE, format!("bytes */{size}"))];
+            return Ok((StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response());
+        }
+    };
     let bytes = state
         .files
-        .get(&entry.blob_key)
+        .get(&entry.blob_key, range)
         .await
         .map_err(|e| AppError::internal(format!("хранилище файлов: {e}")))?
         .ok_or(StatusCode::NOT_FOUND)?;
     let name: String = url::form_urlencoded::byte_serialize(entry.name.as_bytes()).collect();
     let headers = [
         (header::CONTENT_TYPE, entry.content_type.clone()),
+        (header::CONTENT_LENGTH, length.to_string()),
+        (header::ACCEPT_RANGES, "bytes".into()),
         (
             header::CONTENT_DISPOSITION,
             format!("inline; filename*=UTF-8''{name}"),
         ),
     ];
-    Ok((headers, bytes).into_response())
+    let content_range = content_range.map(|r| [(header::CONTENT_RANGE, r)]);
+    let body = Body::from_stream(bytes);
+    Ok((status, headers, content_range, body).into_response())
+}
+
+/// Что из файла просят заголовком `Range`.
+#[derive(Debug, PartialEq)]
+enum Part {
+    Whole,
+    /// Байты от первого до последнего включительно.
+    Range(u64, u64),
+    /// Такой части в файле нет.
+    Outside,
+}
+
+/// Разобрать `Range` для файла размером `size`. Непонятный заголовок и
+/// несколько частей сразу — весь файл: так разрешает HTTP.
+fn requested_part(range: &str, size: u64) -> Part {
+    let bounds = range.strip_prefix("bytes=").and_then(|r| r.split_once('-'));
+    let Some((first, last)) = bounds.map(|(a, b)| (a.trim(), b.trim())) else {
+        return Part::Whole;
+    };
+    let (first, last) = match (first.parse::<u64>(), last.parse::<u64>()) {
+        // Последние `n` байт.
+        (Err(_), Ok(n)) if first.is_empty() && n > 0 => (size.saturating_sub(n), size),
+        (Err(_), Ok(0)) if first.is_empty() => return Part::Outside,
+        (Ok(first), Err(_)) if last.is_empty() => (first, size),
+        (Ok(first), Ok(last)) if first <= last => (first, last),
+        _ => return Part::Whole,
+    };
+    if first >= size {
+        return Part::Outside;
+    }
+    Part::Range(first, last.min(size - 1))
 }
 
 // === Станция: доступ команды агента, обычные пути ===
@@ -308,8 +371,11 @@ pub(super) async fn station_get(
     let area = station_area(&state, &area, &station).await?;
     match resolve(&state, area, &q.path).await? {
         Resolved::Dir { children, .. } => {
+            // Корень файлов чата — без папок: чтобы скачать файл, нужен путь.
+            let whole_chat = matches!(area, FileArea::Chat(_)) && q.path.is_empty();
             let line = |e: &FileEntry| match e.is_dir {
                 true => format!("{}/\n", e.name),
+                false if whole_chat => format!("{}\t{}\n", e.path, e.size),
                 false => format!("{}\t{}\n", e.name, e.size),
             };
             Ok(children
@@ -318,7 +384,7 @@ pub(super) async fn station_get(
                 .collect::<String>()
                 .into_response())
         }
-        Resolved::File(entry) => download(&state, &entry).await,
+        Resolved::File(entry) => download(&state, &entry, None).await,
     }
 }
 
@@ -348,15 +414,18 @@ pub(super) async fn station_attach(
         return Err(denied());
     }
     let name = file_name(&q.name)?;
+    let upload = chat_upload(&state, chat_id, &name, body, user_id).await?;
     let text = format!("📎 {name}");
     let message = NewMessage {
         by_agent: true,
+        uploads: &[upload.id],
         ..text.as_str().into()
     };
     let sent = state.chat_store.send_message(chat_id, user_id, message);
     let message = sent.await?.ok_or_else(denied)?;
-    let id = message.id;
-    attach(&state, chat_id, id, &name, body, user_id).await?;
     state.centrifuge.publish_message(&message).await;
-    Ok(format!("прикреплено к сообщению #{id}: {name}\n"))
+    let id = message.id;
+    Ok(format!(
+        "прикреплено к сообщению #{id}: chat:m{id}/{name}\n"
+    ))
 }

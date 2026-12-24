@@ -6,10 +6,23 @@
 //! объекты по ключу. Ключи хранилища есть только у ядра: станции ходят к
 //! файлам через ядро.
 
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::time::Duration;
 
+use bytes::Bytes;
+use futures_util::stream::{BoxStream, StreamExt, TryStreamExt};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
+
+/// Байты объекта по мере чтения: видео целиком в памяти не держим.
+pub type BlobStream = BoxStream<'static, std::io::Result<Bytes>>;
+
+/// Сколько читать с диска за раз.
+const CHUNK_BYTES: u64 = 64 * 1024;
+/// Предел одной отдачи объекта. Больше обычного: человек смотрит видео, и
+/// браузер читает его не быстрее, чем показывает.
+const GET_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Хранилище объектов.
 #[derive(Debug, Clone)]
@@ -71,7 +84,7 @@ impl Blobs {
         }
     }
 
-    pub async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
+    pub async fn put(&self, key: &str, bytes: Bytes) -> Result<(), String> {
         match self {
             Blobs::Fs(root) => {
                 let path = root.join(key);
@@ -86,17 +99,40 @@ impl Blobs {
         }
     }
 
-    /// Объект по ключу; нет — None.
-    pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+    /// Объект по ключу — целиком или только байты `range`; нет — None.
+    pub async fn get(
+        &self,
+        key: &str,
+        range: Option<RangeInclusive<u64>>,
+    ) -> Result<Option<BlobStream>, String> {
         match self {
-            Blobs::Fs(root) => match tokio::fs::read(root.join(key)).await {
-                Ok(bytes) => Ok(Some(bytes)),
+            Blobs::Fs(root) => match read_file(root.join(key), range).await {
+                Ok(stream) => Ok(Some(stream)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e.to_string()),
             },
-            Blobs::S3(s3) => s3.get(key).await,
+            Blobs::S3(s3) => s3.get(key, range).await,
         }
     }
+}
+
+async fn read_file(
+    path: PathBuf,
+    range: Option<RangeInclusive<u64>>,
+) -> std::io::Result<BlobStream> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path).await?;
+    let (start, left) = range.map_or((0, u64::MAX), |r| (*r.start(), r.end() - r.start() + 1));
+    file.seek(std::io::SeekFrom::Start(start)).await?;
+    let chunks = futures_util::stream::try_unfold(file.take(left), |mut file| async move {
+        let mut chunk = Vec::new();
+        let read = (&mut file)
+            .take(CHUNK_BYTES)
+            .read_to_end(&mut chunk)
+            .await?;
+        Ok((read > 0).then(|| (Bytes::from(chunk), file)))
+    });
+    Ok(chunks.boxed())
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -136,7 +172,7 @@ impl S3 {
             access_key: access_key.to_string(),
             secret_key: secret_key.to_string(),
             client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(300))
+                .timeout(Duration::from_secs(300))
                 .build()
                 .expect("reqwest client"),
         }
@@ -174,12 +210,12 @@ impl S3 {
     }
 
     /// Подписанный запрос к `path` (path-style: `/<bucket>[/<key>]`).
-    async fn send(
+    fn request(
         &self,
         method: reqwest::Method,
         path: &str,
-        body: Vec<u8>,
-    ) -> Result<reqwest::Response, String> {
+        body: Bytes,
+    ) -> Result<reqwest::RequestBuilder, String> {
         let url = url::Url::parse(&self.url).map_err(|e| format!("AGA_S3_URL: {e}"))?;
         let host = match (url.host_str(), url.port()) {
             (Some(h), Some(p)) => format!("{h}:{p}"),
@@ -190,24 +226,23 @@ impl S3 {
         let payload_hash = sha256_hex(&body);
         let amz_date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let auth = self.authorization(method.as_str(), &host, &path, &payload_hash, &amz_date);
-        self.client
+        Ok(self
+            .client
             .request(method, format!("{}{path}", self.url))
             .header("x-amz-content-sha256", payload_hash)
             .header("x-amz-date", amz_date)
             .header("authorization", auth)
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| format!("S3: {e}"))
+            .body(body))
+    }
+
+    async fn put_object(&self, path: &str, body: Bytes) -> Result<reqwest::Response, String> {
+        let request = self.request(reqwest::Method::PUT, path, body)?;
+        request.send().await.map_err(|e| format!("S3: {e}"))
     }
 
     async fn ensure_bucket(&self) -> Result<(), String> {
         let resp = self
-            .send(
-                reqwest::Method::PUT,
-                &format!("/{}", self.bucket),
-                Vec::new(),
-            )
+            .put_object(&format!("/{}", self.bucket), Bytes::new())
             .await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -218,7 +253,7 @@ impl S3 {
         }
     }
 
-    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
+    async fn put(&self, key: &str, bytes: Bytes) -> Result<(), String> {
         match self.put_once(key, bytes.clone()).await {
             // Хранилище поднялось позже ядра — бакета ещё нет: заводим и повторяем.
             Err(e) if e.contains("NoSuchBucket") => {
@@ -229,9 +264,9 @@ impl S3 {
         }
     }
 
-    async fn put_once(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
+    async fn put_once(&self, key: &str, bytes: Bytes) -> Result<(), String> {
         let path = format!("/{}/{key}", self.bucket);
-        let resp = self.send(reqwest::Method::PUT, &path, bytes).await?;
+        let resp = self.put_object(&path, bytes).await?;
         let status = resp.status();
         if status.is_success() {
             return Ok(());
@@ -240,19 +275,28 @@ impl S3 {
         Err(format!("S3 PUT {key}: {status} {text}"))
     }
 
-    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
-        let resp = self
-            .send(
-                reqwest::Method::GET,
-                &format!("/{}/{key}", self.bucket),
-                Vec::new(),
-            )
-            .await?;
+    async fn get(
+        &self,
+        key: &str,
+        range: Option<RangeInclusive<u64>>,
+    ) -> Result<Option<BlobStream>, String> {
+        use reqwest::StatusCode;
+        let path = format!("/{}/{key}", self.bucket);
+        let mut request = self
+            .request(reqwest::Method::GET, &path, Bytes::new())?
+            .timeout(GET_TIMEOUT);
+        // Не 206 на запрос части — хранилище отдало бы не те байты.
+        let mut expected = StatusCode::OK;
+        if let Some(range) = range {
+            request = request.header("range", format!("bytes={}-{}", range.start(), range.end()));
+            expected = StatusCode::PARTIAL_CONTENT;
+        }
+        let resp = request.send().await.map_err(|e| format!("S3: {e}"))?;
         match resp.status() {
-            s if s.is_success() => Ok(Some(
-                resp.bytes().await.map_err(|e| e.to_string())?.to_vec(),
+            s if s == expected => Ok(Some(
+                resp.bytes_stream().map_err(std::io::Error::other).boxed(),
             )),
-            reqwest::StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::NOT_FOUND => Ok(None),
             s => Err(format!(
                 "S3 GET {key}: {s} {}",
                 resp.text().await.unwrap_or_default()
@@ -264,6 +308,21 @@ impl S3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Прочитать объект или его часть целиком.
+    async fn read(blobs: &Blobs, key: &str, range: Option<RangeInclusive<u64>>) -> Option<Vec<u8>> {
+        let stream = blobs.get(key, range).await.unwrap()?;
+        let chunks: Vec<Bytes> = stream.try_collect().await.unwrap();
+        Some(chunks.concat())
+    }
+
+    async fn stores_and_returns_whole_and_part(blobs: &Blobs) {
+        blobs.put("a/b", Bytes::from("hello")).await.unwrap();
+        assert_eq!(read(blobs, "a/b", None).await.unwrap(), b"hello");
+        assert_eq!(read(blobs, "a/b", Some(1..=3)).await.unwrap(), b"ell");
+        assert_eq!(read(blobs, "a/none", None).await, None);
+        assert_eq!(read(blobs, "a/none", Some(0..=1)).await, None);
+    }
 
     /// Пример подписи GET из документации AWS SigV4 (examplebucket, test.txt):
     /// ключ подписи и строка для подписи считаются по тем же правилам.
@@ -291,12 +350,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let blobs = Blobs::Fs(dir.path().join("files"));
         blobs.ensure_ready().await.unwrap();
-        blobs.put("a/b", b"hello".to_vec()).await.unwrap();
-        assert_eq!(
-            blobs.get("a/b").await.unwrap().as_deref(),
-            Some(&b"hello"[..])
-        );
-        assert_eq!(blobs.get("a/none").await.unwrap(), None);
+        stores_and_returns_whole_and_part(&blobs).await;
+        // Больше одного куска чтения.
+        let big = vec![7; CHUNK_BYTES as usize * 2 + 1];
+        blobs.put("big", big.clone().into()).await.unwrap();
+        assert_eq!(read(&blobs, "big", None).await.unwrap(), big);
     }
 
     /// Живая проверка на S3-совместимом сервере (как на стендах — RustFS):
@@ -311,8 +369,6 @@ mod tests {
         let s3 = Blobs::S3(S3::new(&url, "aga-test", "us-east-1", &key, &secret));
         s3.ensure_ready().await.unwrap();
         s3.ensure_ready().await.unwrap();
-        s3.put("k/1", b"bytes".to_vec()).await.unwrap();
-        assert_eq!(s3.get("k/1").await.unwrap().as_deref(), Some(&b"bytes"[..]));
-        assert_eq!(s3.get("k/none").await.unwrap(), None);
+        stores_and_returns_whole_and_part(&s3).await;
     }
 }

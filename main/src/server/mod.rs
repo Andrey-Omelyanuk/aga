@@ -239,8 +239,8 @@ pub fn create_router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
         .route(
-            "/messages/:id/files",
-            put(files::attach_file).layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
+            "/chats/:id/files",
+            put(files::upload_to_chat).layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
         // === Команды: члены без ролей, история состава (правит админ) ===
         .route("/teams", get(teams::list_teams).post(teams::create_team))

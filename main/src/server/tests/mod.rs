@@ -10,6 +10,7 @@ use tower::ServiceExt;
 
 mod agents;
 mod apps;
+mod attachments;
 mod capabilities;
 mod chat;
 mod env;

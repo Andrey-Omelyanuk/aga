@@ -27,7 +27,7 @@ mod types;
 mod users;
 
 pub use commands::*;
-pub use files::{FileArea, FileEntry, Resolved};
+pub use files::{FileArea, FileEntry, Resolved, Upload};
 pub use overview::*;
 pub use types::*;
 

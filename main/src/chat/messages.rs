@@ -18,12 +18,17 @@
 //! → configmap `aga-env` стенда). Корневые чаты не ограничены. Это
 //! предохранитель от бесконечных переписок участников (в том числе агентов).
 
+use std::collections::HashMap;
+
 use super::chats::add_participant;
+use super::files::{attach_uploads, copy_files};
 use super::*;
 
 impl ChatStore {
-    /// Отправить сообщение: обычное, ответ, шаг агента. Чат закрыт, его нет или
-    /// нить заполнена — None.
+    /// Отправить сообщение: обычное, ответ, шаг агента. Чат закрыт, его нет,
+    /// нить заполнена или нет загруженного файла — None. Сообщение и его файлы
+    /// появляются вместе: по событию или догрузке рантайм запускает агента
+    /// сразу, и файлов, пришедших позже, агент уже не увидел бы.
     pub async fn send_message(
         &self,
         chat_id: i64,
@@ -37,9 +42,15 @@ impl ChatStore {
         if chat.state != "OPEN" || self.thread_full(&chat).await? {
             return Ok(None);
         }
-        let mut db = self.pool.acquire().await?;
-        let id = insert(&mut db, chat_id, author_id, &message).await?;
-        drop(db);
+        let mut tx = self.pool.begin().await?;
+        let id = insert(&mut tx, chat_id, author_id, &message).await?;
+        if !attach_uploads(&mut tx, chat.root_id, id, author_id, message.uploads).await? {
+            return Ok(None);
+        }
+        if let Some(original) = message.files_of {
+            copy_files(&mut tx, chat.root_id, original, id).await?;
+        }
+        tx.commit().await?;
         self.touch(&chat).await?;
         if message.tool_call.is_none() {
             self.title_from_message(&chat, message.body).await?;
@@ -61,10 +72,15 @@ impl ChatStore {
     }
 
     pub async fn get_message(&self, id: i64) -> Result<Option<Message>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM messages WHERE id = ?")
+        let message: Option<Message> = sqlx::query_as("SELECT * FROM messages WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.pool)
-            .await
+            .await?;
+        let Some(mut message) = message else {
+            return Ok(None);
+        };
+        message.files = self.message_files(id).await?;
+        Ok(Some(message))
     }
 
     /// Наибольший id сообщения во всех чатах (0 — сообщений нет). Агент-рантайм
@@ -107,10 +123,21 @@ impl ChatStore {
     }
 
     pub async fn list_messages(&self, chat_id: i64) -> Result<Vec<Message>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at, id")
-            .bind(chat_id)
-            .fetch_all(&self.pool)
-            .await
+        let mut messages: Vec<Message> =
+            sqlx::query_as("SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at, id")
+                .bind(chat_id)
+                .fetch_all(&self.pool)
+                .await?;
+        let mut files: HashMap<i64, Vec<FileEntry>> = HashMap::new();
+        for file in self.files_in_chat(chat_id).await? {
+            if let Some(message) = file.message_id {
+                files.entry(message).or_default().push(file);
+            }
+        }
+        for message in &mut messages {
+            message.files = files.remove(&message.id).unwrap_or_default();
+        }
+        Ok(messages)
     }
 
     /// Начать нить от сообщения: дочерний чат с привязкой к сообщению
@@ -185,6 +212,7 @@ impl ChatStore {
             by_agent: original.origin == "agent",
             title: original.title.as_deref(),
             thread_of_id: Some(origin_id),
+            files_of: Some(original.id),
             ..Default::default()
         };
         self.send_message(parent_id, original.author_id, copy).await

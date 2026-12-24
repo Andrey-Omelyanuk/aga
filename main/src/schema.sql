@@ -154,6 +154,21 @@ CREATE TABLE IF NOT EXISTS file_nodes (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (area_kind, area_id, parent_id, name)
 );
+CREATE INDEX IF NOT EXISTS idx_file_nodes_message ON file_nodes(message_id);
+
+-- Файл к сообщению, которое ещё не отправлено: байты уже в хранилище, а среди
+-- файлов чата он появится вместе с сообщением.
+CREATE TABLE IF NOT EXISTS chat_uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Корневой чат: нити делят файлы с ним.
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    name TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    content_type TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 
 -- === Платформа (platform/) ===
 -- Пользователи здесь — id из chat_users без внешнего ключа.
