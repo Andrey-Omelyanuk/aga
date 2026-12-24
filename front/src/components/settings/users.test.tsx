@@ -1,12 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { UserDetails, UserList } from './PersonnelPanel';
 import { User } from '@/models/core';
 import { Agent, type CatalogItem, type Llm, type McpServer } from '@/models/project';
 import http from '@/services/http';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { press, render, type } from '@/test/render';
 
 vi.mock('@/services/http', () => ({
   default: {
@@ -51,37 +49,13 @@ const botAgent = agent(1, 4, 'coder');
 const aliceAgentDisabled = agent(2, 2, 'alice', false);
 const aliceAgentEnabled = agent(3, 2, 'alice', true);
 
-function render(node: React.ReactNode) {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root: Root = createRoot(container);
-  act(() => root.render(node));
-  return { container, root };
-}
-
-function setInput(input: HTMLInputElement, value: string) {
-  act(() => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-    setter.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}
-
 const buttonTexts = (container: HTMLElement) =>
   Array.from(container.querySelectorAll('button')).map((b) => b.textContent);
-
-const findButton = (container: HTMLElement, text: string) => {
-  const button = Array.from(container.querySelectorAll('button')).find(
-    (b) => b.textContent?.trim() === text,
-  );
-  expect(button, `button ${text}`).toBeDefined();
-  return button!;
-};
 
 describe('users list', () => {
   it('shows people and bots: the bot is marked, the deactivated one too; click selects', () => {
     const onSelect = vi.fn();
-    const { container, root } = render(
+    const { container } = render(
       <UserList
         users={users}
         selectedId={null}
@@ -97,12 +71,11 @@ describe('users list', () => {
     expect(cards[2].textContent).toContain('users.inactive');
     act(() => cards[1].dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(onSelect).toHaveBeenCalledWith(4);
-    act(() => root.unmount());
   });
 
   it('админ создаёт бота', async () => {
     const onChanged = vi.fn();
-    const { container, root } = render(
+    const { container } = render(
       <UserList
         users={users}
         selectedId={null}
@@ -112,15 +85,14 @@ describe('users list', () => {
       />,
     );
     const input = container.querySelector<HTMLInputElement>('input[aria-label="users.newBotName"]')!;
-    setInput(input, 'helper');
-    await act(async () => findButton(container, 'users.createBot').click());
+    type(input, 'helper');
+    await press(container, 'users.createBot');
     expect(http.post).toHaveBeenCalledWith('/users', { name: 'helper' });
     expect(onChanged).toHaveBeenCalled();
-    act(() => root.unmount());
   });
 
   it('участник бота не создаёт и пользователя не деактивирует', () => {
-    const { container, root } = render(
+    const { container } = render(
       <UserList
         users={users}
         selectedId={null}
@@ -135,7 +107,6 @@ describe('users list', () => {
     expect(labels).not.toContain('users.createBot');
     expect(labels).not.toContain('users.deactivate');
     expect(labels).not.toContain('users.activate');
-    act(() => root.unmount());
   });
 });
 
@@ -146,7 +117,7 @@ describe('user details', () => {
 
   it('админ деактивирует и активирует пользователя', async () => {
     const onChanged = vi.fn();
-    const { container, root } = render(
+    const { container } = render(
       <UserDetails
         user={users[0]}
         agent={null}
@@ -159,16 +130,15 @@ describe('user details', () => {
       />,
     );
     expect(container.textContent).not.toContain('users.botAgent');
-    await act(async () => findButton(container, 'users.deactivate').click());
+    await press(container, 'users.deactivate');
     expect(http.post).toHaveBeenCalledWith('/users/2/active', { active: false });
     expect(onChanged).toHaveBeenCalled();
-    act(() => root.unmount());
   });
 
   it('бот: в деталях настраивается агент (скиллы, описание) и выключается', async () => {
     const onChanged = vi.fn();
     const bot = users[1];
-    const { container, root } = render(
+    const { container } = render(
       <UserDetails
         user={bot}
         agent={botAgent}
@@ -195,16 +165,15 @@ describe('user details', () => {
         ?.value,
     ).toBe('Правила бота');
 
-    await act(async () => findButton(container, 'agents.turnOff').click());
+    await press(container, 'agents.turnOff');
     expect(http.post).toHaveBeenCalledWith('/agents/1/enabled', { enabled: false });
     expect(onChanged).toHaveBeenCalled();
-    act(() => root.unmount());
   });
 
   it('бот без агента: админ привязывает агента', async () => {
     const onChanged = vi.fn();
     const bot = user(7, 'helper', 'bot');
-    const { container, root } = render(
+    const { container } = render(
       <UserDetails
         user={bot}
         agent={null}
@@ -217,7 +186,7 @@ describe('user details', () => {
       />,
     );
     expect(container.textContent).toContain('users.noAgent');
-    await act(async () => findButton(container, 'users.bindAgent').click());
+    await press(container, 'users.bindAgent');
     expect(http.post).toHaveBeenCalledWith('/agents', {
       user_id: 7,
       description: '',
@@ -228,12 +197,11 @@ describe('user details', () => {
       enabled: true,
     });
     expect(onChanged).toHaveBeenCalled();
-    act(() => root.unmount());
   });
 
   it('участник видит настройки бота только для просмотра, без выключателей', () => {
     const bot = users[1];
-    const { container, root } = render(
+    const { container } = render(
       <UserDetails
         user={bot}
         agent={botAgent}
@@ -252,7 +220,6 @@ describe('user details', () => {
     expect(labels).not.toContain('users.deactivate');
     expect(labels).not.toContain('agents.save');
     expect(container.querySelector('fieldset')?.disabled).toBe(true);
-    act(() => root.unmount());
   });
 
   it('человек привязывает и настраивает своего агента сам, без админа', async () => {
@@ -271,7 +238,7 @@ describe('user details', () => {
       />,
     );
     expect(none.container.textContent).toContain('users.agent');
-    await act(async () => findButton(none.container, 'users.bindAgent').click());
+    await press(none.container, 'users.bindAgent');
     expect(http.post).toHaveBeenCalledWith('/agents', {
       user_id: 2,
       description: '',
@@ -281,7 +248,6 @@ describe('user details', () => {
       mcp: [],
       enabled: true,
     });
-    act(() => none.root.unmount());
 
     const own = render(
       <UserDetails
@@ -299,7 +265,6 @@ describe('user details', () => {
     expect(buttonTexts(own.container)).toContain('agents.save');
     expect(buttonTexts(own.container)).toContain('agents.turnOn');
     expect(buttonTexts(own.container)).not.toContain('agents.makeAdmin');
-    act(() => own.root.unmount());
   });
 
   it('админ выключает агента человека, но не включает и не настраивает', () => {
@@ -319,7 +284,6 @@ describe('user details', () => {
     expect(buttonTexts(enabled.container)).toContain('agents.turnOff');
     expect(buttonTexts(enabled.container)).not.toContain('agents.save');
     expect(enabled.container.querySelector('fieldset')?.disabled).toBe(true);
-    act(() => enabled.root.unmount());
 
     const disabled = render(
       <UserDetails
@@ -336,6 +300,5 @@ describe('user details', () => {
     expect(buttonTexts(disabled.container)).not.toContain('agents.turnOn');
     expect(buttonTexts(disabled.container)).not.toContain('agents.turnOff');
     expect(disabled.container.textContent).toContain('agents.off');
-    act(() => disabled.root.unmount());
   });
 });

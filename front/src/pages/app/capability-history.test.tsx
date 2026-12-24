@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { createRoot, type Root } from 'react-dom/client';
 
 vi.mock('@/services/http', () => ({
   default: { get: vi.fn() },
@@ -9,8 +8,7 @@ vi.mock('@/services/http', () => ({
 
 import http from '@/services/http';
 import CapabilityHistoryPage from '@/pages/app/capabilityHistory';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { renderLoaded } from '@/test/render';
 
 const entries = [
   { id: 1, action: 'create', actor_id: 2, actor_name: 'alice', created_at: '2026-09-01T10:00:00Z', detail: null, content: 'v1' },
@@ -20,20 +18,13 @@ const entries = [
 ];
 
 async function renderHistory() {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root: Root = createRoot(container);
-  await act(async () => {
-    root.render(
-      <MemoryRouter initialEntries={['/skills/1/history']}>
-        <Routes>
-          <Route path="skills/:id/history" element={<CapabilityHistoryPage />} />
-        </Routes>
-      </MemoryRouter>,
-    );
-  });
-  await act(async () => {});
-  return { container, root };
+  return renderLoaded(
+    <MemoryRouter initialEntries={['/skills/1/history']}>
+      <Routes>
+        <Route path="skills/:id/history" element={<CapabilityHistoryPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
 }
 
 describe('CapabilityHistoryPage', () => {
@@ -41,7 +32,7 @@ describe('CapabilityHistoryPage', () => {
     const get = http.get as unknown as ReturnType<typeof vi.fn>;
     get.mockResolvedValue({ data: entries });
 
-    const { container, root } = await renderHistory();
+    const { container } = await renderHistory();
     const text = container.textContent ?? '';
 
     // Кто, когда и что сделал — все действия в порядке совершения.
@@ -64,33 +55,24 @@ describe('CapabilityHistoryPage', () => {
     expect(text).toContain('+v1');
     expect(text).toContain('-v1');
     expect(text).toContain('+v2');
-
-    act(() => root.unmount());
   });
 
   it('shows shortcut history with a back link to the Shortcuts config page', async () => {
     const get = http.get as unknown as ReturnType<typeof vi.fn>;
     get.mockResolvedValue({ data: entries });
 
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root: Root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <MemoryRouter initialEntries={['/shortcuts/1/history']}>
-          <Routes>
-            <Route path="shortcuts/:id/history" element={<CapabilityHistoryPage />} />
-          </Routes>
-        </MemoryRouter>,
-      );
-    });
+    const { container } = await renderLoaded(
+      <MemoryRouter initialEntries={['/shortcuts/1/history']}>
+        <Routes>
+          <Route path="shortcuts/:id/history" element={<CapabilityHistoryPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
     await act(async () => {});
 
     // История сокращения — та же страница, что у скиллов: кто, когда и что.
     expect(container.textContent).toContain('history.actionCreate');
     expect(container.textContent).toContain('alice');
     expect(container.querySelector('a[href="/config/shortcuts"]')).not.toBeNull();
-
-    act(() => root.unmount());
   });
 });

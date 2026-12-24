@@ -1,19 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { LlmList, keyPatch } from './LlmList';
 import { llmApi, type Llm } from '@/models/project';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { render } from '@/test/render';
 
 function renderList(connections: Llm[], canEdit = true) {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root: Root = createRoot(container);
-  act(() => {
-    root.render(<LlmList connections={connections} onChanged={() => {}} canEdit={canEdit} />);
-  });
-  return { container, root };
+  return render(<LlmList connections={connections} onChanged={() => {}} canEdit={canEdit} />);
 }
 
 describe('LlmList', () => {
@@ -39,7 +31,7 @@ describe('LlmList', () => {
       },
     ] as Llm[];
 
-    const { container, root } = renderList(connections);
+    const { container } = renderList(connections);
     const text = container.textContent ?? '';
 
     expect(text).toContain('ollama-local');
@@ -55,8 +47,6 @@ describe('LlmList', () => {
     expect(text).toContain('config.tools');
     expect(text).toContain('config.toolCalling');
     expect(text).toContain('config.textMode');
-
-    act(() => root.unmount());
   });
 
   it('default LLM form offers connections and an empty choice', () => {
@@ -72,7 +62,7 @@ describe('LlmList', () => {
       },
     ] as Llm[];
 
-    const { container, root } = renderList(connections);
+    const { container } = renderList(connections);
     const select = container.querySelector('select');
     expect(select).not.toBeNull();
     expect((select as HTMLSelectElement).value).toBe('1');
@@ -81,8 +71,6 @@ describe('LlmList', () => {
     );
     expect(options).toContain('ollama-local');
     expect(options).toContain('config.none');
-
-    act(() => root.unmount());
   });
 
   it('participant sees connections read-only: no form, edit or delete', () => {
@@ -97,7 +85,7 @@ describe('LlmList', () => {
         native_tools: true,
       },
     ] as Llm[];
-    const { container, root } = renderList(connections, false);
+    const { container } = renderList(connections, false);
     const text = container.textContent ?? '';
     expect(text).toContain('ollama-local');
     expect(text).toContain('config.adminOnly');
@@ -106,7 +94,6 @@ describe('LlmList', () => {
     expect(buttons).not.toContain('config.delete');
     expect(buttons).not.toContain('config.createConnection');
     expect((container.querySelector('select') as HTMLSelectElement).disabled).toBe(true);
-    act(() => root.unmount());
   });
 
   it('entering only the key keeps the other connection settings', async () => {
@@ -124,7 +111,7 @@ describe('LlmList', () => {
         temperature: null,
       },
     ] as Llm[];
-    const { container, root } = renderList(connections);
+    const { container } = renderList(connections);
     const button = (text: string) =>
       Array.from(container.querySelectorAll('button')).find((b) => b.textContent === text)!;
 
@@ -146,7 +133,6 @@ describe('LlmList', () => {
       max_tokens: 16384,
       temperature: null,
     });
-    act(() => root.unmount());
     update.mockRestore();
   });
 

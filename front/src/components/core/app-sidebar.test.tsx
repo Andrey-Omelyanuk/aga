@@ -1,13 +1,11 @@
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { NUMBER, ObjectInput, type Query } from 'mobx-model-ui';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppContext } from '@/store-hooks';
 import type { Project } from '@/models/project';
 import { AppSidebar } from './AppSidebar';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { renderLoaded } from '@/test/render';
 
 const chats = [
   { id: 10, title: 'Бэкенд', state: 'OPEN', project_id: 1 },
@@ -34,24 +32,19 @@ async function renderAt(url: string, project?: number) {
     } as unknown as Query<Project>,
   }) as ObjectInput<Project>;
   if (project !== undefined) activeProject.set(project);
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  await act(async () => {
-    root.render(
-      <AppContext.Provider value={{ activeProject }}>
-        <MemoryRouter initialEntries={[url]}>
-          <AppSidebar />
-          <Probe />
-        </MemoryRouter>
-      </AppContext.Provider>,
-    );
-  });
+  const { container } = await renderLoaded(
+    <AppContext.Provider value={{ activeProject }}>
+      <MemoryRouter initialEntries={[url]}>
+        <AppSidebar />
+        <Probe />
+      </MemoryRouter>
+    </AppContext.Provider>,
+  );
   const rows = () => [...container.querySelectorAll<HTMLElement>('[data-testid="chat-row"]')];
   return {
     activeProject,
     rows,
     titles: () => rows().map((r) => r.textContent),
-    unmount: () => act(() => root.unmount()),
   };
 }
 
@@ -59,20 +52,18 @@ describe('AppSidebar: чаты', () => {
   beforeEach(() => localStorage.clear());
 
   it('видны чаты проекта; переход в чат сохраняет проект в адресе', async () => {
-    const { rows, titles, unmount } = await renderAt('/chat?project=2', 2);
+    const { rows, titles } = await renderAt('/chat?project=2', 2);
     expect(titles()).toHaveLength(1);
     expect(titles()[0]).toContain('Мобильный');
     await act(async () => rows()[0].click());
     expect(place).toBe('/chat/20?project=2');
-    unmount();
   });
 
   it('чат, открытый по ссылке, выбирает свой проект; дальше проект меняет человек', async () => {
-    const { activeProject, titles, unmount } = await renderAt('/chat/20');
+    const { activeProject, titles } = await renderAt('/chat/20');
     expect(activeProject.value).toBe(2);
     expect(titles()[0]).toContain('Мобильный');
     await act(async () => activeProject.set(1));
     expect(activeProject.value).toBe(1);
-    unmount();
   });
 });

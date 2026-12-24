@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { AgentEditor } from './AgentEditor';
 import { Agent, type CatalogItem } from '@/models/project';
 import { User } from '@/models/core';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { render } from '@/test/render';
 
 const owner = new User();
 owner.id = 2;
@@ -25,14 +22,6 @@ agent.enabled = false;
 agent.is_admin = false;
 
 const skills: CatalogItem[] = [{ id: 1, name: 'review', content: 'чеклист', deleted: false }];
-
-function render(node: React.ReactNode) {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root: Root = createRoot(container);
-  act(() => root.render(node));
-  return { container, root };
-}
 
 describe('AgentEditor', () => {
   it('читателю показывает настройки только для просмотра', () => {
@@ -56,7 +45,6 @@ describe('AgentEditor', () => {
     expect(
       (viewer.container.querySelector('input[aria-label="skill review"]') as HTMLInputElement).checked,
     ).toBe(true);
-    act(() => viewer.root.unmount());
   });
 
   it('списка инструментов у агента нет', () => {
@@ -79,7 +67,6 @@ describe('AgentEditor', () => {
       'agents.rulesPlaceholder',
       'skill review',
     ]);
-    act(() => editor.root.unmount());
   });
 
   it('владельцу/админу бота даёт править настройки; пользователя агента не перевыбрать', () => {
@@ -98,12 +85,11 @@ describe('AgentEditor', () => {
     expect(editor.container.textContent).toContain('agents.save');
     // Пользователя агента не перевыбрать: выбор — только подключение к LLM.
     expect(editor.container.querySelectorAll('select').length).toBe(1);
-    act(() => editor.root.unmount());
   });
 
   it('агента не удалить ни админу, ни пользователю', () => {
     for (const canEdit of [true, false]) {
-      const { container, root } = render(
+      const { container } = render(
         <AgentEditor
           agent={agent}
           users={[owner]}
@@ -115,7 +101,6 @@ describe('AgentEditor', () => {
         />,
       );
       expect(container.textContent).not.toContain('agents.delete');
-      act(() => root.unmount());
     }
   });
 });

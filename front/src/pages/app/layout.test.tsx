@@ -1,10 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { createRoot } from 'react-dom/client';
 import AppLayout from './layout';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { renderLoaded } from '@/test/render';
 
 // Список проектов, каким его видит макет: тест задаёт исход загрузки.
 let projects: { items: unknown[]; error?: string; ready: () => Promise<boolean> };
@@ -25,19 +22,16 @@ vi.mock('./login', () => ({ default: () => null }));
 const Address = () => <p>{useLocation().pathname}</p>;
 
 async function openChat() {
-  const box = document.createElement('div');
-  await act(async () => {
-    createRoot(box).render(
-      <MemoryRouter initialEntries={['/chat/7']}>
-        <Routes>
-          <Route element={<AppLayout />}>
-            <Route path="*" element={<Address />} />
-          </Route>
-        </Routes>
-      </MemoryRouter>,
-    );
-  });
-  return box.textContent;
+  const { container } = await renderLoaded(
+    <MemoryRouter initialEntries={['/chat/7']}>
+      <Routes>
+        <Route element={<AppLayout />}>
+          <Route path="*" element={<Address />} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+  return container.textContent;
 }
 
 describe('макет: чат без проектов', () => {

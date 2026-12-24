@@ -1,16 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { createRoot, type Root } from 'react-dom/client';
 import { MessageFeed } from '@/components/chat/MessageFeed';
 import { TeamEditor } from '@/components/project/TeamEditor';
 
 import { BotLoginWarning } from './BotLoginWarning';
 import type { Chat } from '@/models/chat';
 import { Team } from '@/models/project';
-
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { render, renderLoaded } from '@/test/render';
 
 // Текущий пользователь: тест подставляет человека или вход под ботом.
 const meState = vi.hoisted(() => ({
@@ -26,13 +22,7 @@ beforeEach(() => {
   meState.anonymous = false;
 });
 
-function render(node: React.ReactNode) {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root: Root = createRoot(container);
-  act(() => root.render(<MemoryRouter>{node}</MemoryRouter>));
-  return { container, root };
-}
+const show = (node: React.ReactNode) => render(<MemoryRouter>{node}</MemoryRouter>);
 
 /** Иконки бота рядом с именем `name` внутри `el`. */
 function botIconsNear(el: Element, name: string): number {
@@ -76,11 +66,10 @@ const Feed = () => {
 describe('bot users in the interface', () => {
   it('имя бота в интерфейсе помечено значком бота', async () => {
     // Автор сообщения в чате.
-    const messages = render(<Feed />);
+    const messages = show(<Feed />);
     const reply = messages.container.querySelector('[data-message-id="2"]')!;
     expect(botIconsNear(reply, 'coder')).toBe(1);
     expect(reply.querySelector('[data-testid="bot-icon"]')?.getAttribute('aria-label')).toBe('users.bot');
-    act(() => messages.root.unmount());
 
     // Член команды — в деталях команды справа.
     const team = Object.assign(Object.create(Team.prototype) as Team, {
@@ -92,46 +81,37 @@ describe('bot users in the interface', () => {
       ],
       projects: [],
     });
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <TeamEditor
-            team={team}
-            users={[]}
-            canManage={false}
-            onChanged={() => {}}
-            loadHistory={async () => []}
-          />
-        </MemoryRouter>,
-      );
-    });
+    const { container } = await renderLoaded(
+      <MemoryRouter>
+        <TeamEditor
+          team={team}
+          users={[]}
+          canManage={false}
+          onChanged={() => {}}
+          loadHistory={async () => []}
+        />
+      </MemoryRouter>,
+    );
     expect(botIconsNear(container, '@coder')).toBe(1);
     expect(botIconsNear(container, '@bob')).toBe(0);
-    act(() => root.unmount());
   });
 
   it('у человека, включившего своего агента, значка бота нет', () => {
-    const { container, root } = render(<Feed />);
+    const { container } = show(<Feed />);
     const standIn = container.querySelector('[data-message-id="3"]')!;
     expect(standIn.getAttribute('data-origin')).toBe('agent');
     expect(standIn.querySelector('[data-testid="bot-icon"]')).toBeNull();
-    act(() => root.unmount());
   });
 
   it('при входе под ботом человек видит предупреждение, что это пользователь бота', () => {
     meState.user = { id: 4, name: 'coder', kind: 'bot', is_super_user: false };
-    const asBot = render(<BotLoginWarning />);
+    const asBot = show(<BotLoginWarning />);
     const alert = asBot.container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('users.botLoginWarning');
-    act(() => asBot.root.unmount());
 
     // Обычный вход — предупреждения нет.
     meState.user = { id: 1, name: 'alice', kind: 'human', is_super_user: false };
-    const asPerson = render(<BotLoginWarning />);
+    const asPerson = show(<BotLoginWarning />);
     expect(asPerson.container.querySelector('[role="alert"]')).toBeNull();
-    act(() => asPerson.root.unmount());
   });
 });

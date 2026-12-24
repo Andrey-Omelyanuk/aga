@@ -1,7 +1,6 @@
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Макет, сайдбар и стартовый экран — настоящие; подменены только ядро (http),
 // вход и websocket.
@@ -42,14 +41,12 @@ import { Chat } from '@/models/chat';
 import { User } from '@/models/core';
 import { Agent, Llm, Project, Team } from '@/models/project';
 import AppLayout from './layout';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { click, field, press, renderLoaded, type } from '@/test/render';
 
 const human = { id: 2, name: 'alice', kind: 'human' };
 const bot = { id: 5, name: 'coder', kind: 'bot' };
 const core = { id: 1, name: 'core', members: [{ user_id: 2, name: 'alice', kind: 'human' }], projects: [] };
 
-let root: Root;
 let box: HTMLElement;
 let address = '';
 const Address = () => {
@@ -60,20 +57,16 @@ const Address = () => {
 async function open(path = '/chat', ready: () => unknown = start) {
   // Выбранный проект живёт в адресе страницы — роутер настоящий.
   window.history.replaceState(null, '', path);
-  box = document.createElement('div');
-  document.body.appendChild(box);
-  root = createRoot(box);
-  await act(async () => {
-    root.render(
-      <BrowserRouter>
-        <Routes>
-          <Route element={<AppLayout />}>
-            <Route path="*" element={<Address />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>,
-    );
-  });
+  const view = await renderLoaded(
+    <BrowserRouter>
+      <Routes>
+        <Route element={<AppLayout />}>
+          <Route path="*" element={<Address />} />
+        </Route>
+      </Routes>
+    </BrowserRouter>,
+  );
+  box = view.container;
   await until(ready);
 }
 
@@ -93,24 +86,12 @@ const done = () => STEPS.filter((key) => step(key).textContent!.includes('start.
 const button = (label: string) =>
   [...box.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.textContent === label);
 
-function type(label: string, value: string) {
-  const input = box.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}
-
 describe('стартовый экран', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     for (const model of [Chat, User, Agent, Llm, Project, Team]) model.getModelDescriptor().cache.clear();
     Object.assign(db, { projects: [], chats: [], teams: [], llms: [], users: [human], agents: [] });
     me.is_admin = false;
-  });
-  afterEach(() => {
-    act(() => root.unmount());
-    box.remove();
   });
 
   it('без проектов на месте чатов открывается стартовый экран', async () => {
@@ -153,8 +134,6 @@ describe('стартовый экран', () => {
     db.agents = [{ id: 1, user_id: human.id, enabled: true }];
     await open();
     expect(done()).toEqual([]);
-
-    act(() => root.unmount());
     db.agents = [{ id: 2, user_id: bot.id, enabled: true }];
     await open();
     expect(done()).toEqual(['bot']);
@@ -169,7 +148,7 @@ describe('стартовый экран', () => {
       '/config/teams',
       '/config/projects',
     ]);
-    await act(async () => step('team').querySelector('a')!.click());
+    await click(step('team').querySelector('a')!);
     expect(address).toBe('/config/teams');
   });
 
@@ -190,8 +169,8 @@ describe('стартовый экран', () => {
     // Шаги админа участнику не показываем; чужую команду не предлагаем.
     expect(step('llm')).toBeNull();
     expect(box.querySelector('[data-testid="start-screen"] select')).toBeNull();
-    type('projects.namePlaceholder', 'backend');
-    await act(async () => button('projects.addProject')!.click());
+    type(field(box, 'projects.namePlaceholder'), 'backend');
+    await press(box, 'projects.addProject');
     expect(http.post).toHaveBeenCalledWith('/projects', { name: 'backend', team_id: 1 });
   });
 
@@ -212,8 +191,8 @@ describe('стартовый экран', () => {
     db.teams = [core];
     // Адрес чата из прежней базы: после создания — список чатов, а не он.
     await open('/chat/7');
-    type('projects.namePlaceholder', 'backend');
-    await act(async () => button('projects.addProject')!.click());
+    type(field(box, 'projects.namePlaceholder'), 'backend');
+    await press(box, 'projects.addProject');
     await until(() => !start() && button('chat.newChat')?.disabled === false);
     expect(address).toBe('/chat');
   });

@@ -1,13 +1,13 @@
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { AxiosError, AxiosHeaders } from 'axios';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { post, authGet, get } = vi.hoisted(() => ({ post: vi.fn(), authGet: vi.fn(), get: vi.fn() }));
 vi.mock('axios', async (orig) => {
   const actual: any = await orig();
   return { ...actual, default: { ...actual.default, create: () => ({ post, get: authGet }) } };
 });
+
 vi.mock('@/services/http', () => ({
   default: { get },
   API_BASE: 'http://api',
@@ -18,8 +18,7 @@ vi.mock('@/services/http', () => ({
 
 import me from '@/services/me';
 import LoginPage from './login';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { button, field, render, type } from '@/test/render';
 
 const httpError = (status: number) =>
   new AxiosError('fail', String(status), undefined, undefined, {
@@ -31,30 +30,17 @@ const httpError = (status: number) =>
   });
 const config = (extra: object) => ({ data: { local_enabled: true, sso_enabled: false, ...extra } });
 
-let root: Root;
 let box: HTMLElement;
 
 async function open() {
   await me.init();
-  box = document.createElement('div');
-  root = createRoot(box);
-  act(() => root.render(<LoginPage />));
-}
-
-const field = (label: string) => box.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
-const button = (label: string) => [...box.querySelectorAll('button')].find((b) => b.textContent === label);
-
-function type(label: string, value: string) {
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(label)!, value);
-    field(label)!.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  box = render(<LoginPage />).container;
 }
 
 async function create(login: string, password: string, repeat = password) {
-  type('Логин', login);
-  type('Пароль', password);
-  type('Пароль ещё раз', repeat);
+  type(field(box, 'Логин'), login);
+  type(field(box, 'Пароль'), password);
+  type(field(box, 'Пароль ещё раз'), repeat);
   await act(async () => {
     box.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
@@ -67,13 +53,12 @@ describe('страница входа: первый админ', () => {
     get.mockReset().mockRejectedValue(httpError(401));
     authGet.mockReset().mockResolvedValue(config({ needs_admin: true }));
   });
-  afterEach(() => act(() => root.unmount()));
 
   it('в ага без учёток вместо входа открывается форма создания первого админа', async () => {
     await open();
     expect(me.show_login).toBe(true);
-    expect(button('Создать админа')).toBeDefined();
-    expect(button('Войти')).toBeUndefined();
+    expect(button(box, 'Создать админа')).toBeDefined();
+    expect(button(box, 'Войти')).toBeUndefined();
   });
 
   it('созданный первый админ сразу оказывается внутри', async () => {
@@ -102,8 +87,8 @@ describe('страница входа: первый админ', () => {
     post.mockRejectedValue(httpError(409));
     authGet.mockResolvedValue(config({ needs_admin: false }));
     await create('late', 'late-pass');
-    expect(button('Создать админа')).toBeUndefined();
-    expect(button('Войти')).toBeDefined();
+    expect(button(box, 'Создать админа')).toBeUndefined();
+    expect(button(box, 'Войти')).toBeDefined();
     expect(box.textContent).toContain('Админа уже создали');
   });
 
@@ -112,13 +97,13 @@ describe('страница входа: первый админ', () => {
     post.mockRejectedValue(httpError(409));
     await create('coder', 'coder-pass');
     expect(box.textContent).toContain('Это имя уже занято');
-    expect(button('Создать админа')).toBeDefined();
+    expect(button(box, 'Создать админа')).toBeDefined();
   });
 
   it('при включённом Keycloak создание первого админа не предлагается', async () => {
     authGet.mockResolvedValue(config({ sso_enabled: true, needs_admin: false }));
     await open();
-    expect(button('Создать админа')).toBeUndefined();
+    expect(button(box, 'Создать админа')).toBeUndefined();
     const sso = [...box.querySelectorAll('a')].find((a) => a.textContent === 'Войти через SSO');
     expect(sso?.getAttribute('href')).toBe(me.loginUrl);
   });

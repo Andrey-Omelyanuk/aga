@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { createRoot } from 'react-dom/client';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // Станции двух «разных проектов» — раньше страница делила их на два списка.
 const stations = [
@@ -36,19 +33,15 @@ vi.mock('@/components/core/Page', () => ({
 vi.mock('@/services/me', () => ({ default: { is_admin: false } }));
 
 import WorkstationsPage from './workstations';
+import { renderLoaded } from '@/test/render';
 
 describe('WorkstationsPage', () => {
   it('список станций один, а по клику открываются детали выбранного space', async () => {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <WorkstationsPage />
-        </MemoryRouter>,
-      );
-    });
+    const { container } = await renderLoaded(
+      <MemoryRouter>
+        <WorkstationsPage />
+      </MemoryRouter>,
+    );
     // Заголовка над списком нет — список выглядит как ещё один сайдбар.
     expect(container.querySelector('h3')).toBeNull();
     expect(container.querySelector('[data-testid="station-1"]')).not.toBeNull();
@@ -68,6 +61,5 @@ describe('WorkstationsPage', () => {
     expect(container.querySelector('a[href="/spaces/1/changes"]')?.textContent).toBe(
       'workstations.changes',
     );
-    act(() => root.unmount());
   });
 });

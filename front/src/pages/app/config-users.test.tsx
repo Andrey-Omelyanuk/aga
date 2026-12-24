@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { User } from '@/models/core';
 import { Agent, Llm, McpServer, Skill } from '@/models/project';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function mkUser(id: number, name: string, kind: string): User {
   const u = new User();
@@ -41,15 +38,11 @@ vi.mock('@/components/core/Page', () => ({
 vi.mock('@/services/me', () => ({ default: { is_admin: true } }));
 
 import ConfigUsersPage from './configUsers';
+import { renderLoaded } from '@/test/render';
 
 describe('ConfigUsersPage', () => {
   it('список пользователей слева, по клику — детали бота с настройками его агента', async () => {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(<ConfigUsersPage />);
-    });
+    const { container } = await renderLoaded(<ConfigUsersPage />);
     expect(container.querySelectorAll('[data-testid="user"]').length).toBe(2);
     expect(container.textContent).toContain('users.selectUser');
 
@@ -70,6 +63,5 @@ describe('ConfigUsersPage', () => {
     expect(
       details?.querySelector<HTMLInputElement>('input[aria-label="skill review"]')?.checked,
     ).toBe(true);
-    act(() => root.unmount());
   });
 });
