@@ -1,4 +1,15 @@
-import { Cpu, Folder, Keyboard, PanelsTopLeft, Sparkle, User, Users, UsersRound } from 'lucide-react';
+import {
+  CircleQuestionMark,
+  Cpu,
+  Folder,
+  Keyboard,
+  PanelsTopLeft,
+  Plug,
+  Sparkle,
+  User,
+  Users,
+  UsersRound,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { NavLink, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
@@ -11,7 +22,9 @@ const ITEMS = [
   { to: '/config/skills', label: 'navigation.skills', Icon: Sparkle },
   { to: '/config/shortcuts', label: 'navigation.shortcuts', Icon: Keyboard },
   { to: '/config/llms', label: 'navigation.llms', Icon: Cpu },
+  { to: '/config/mcp', label: 'navigation.mcp', Icon: Plug },
   { to: '/profile', label: 'navigation.profile', Icon: User },
+  { to: '/config/help', label: 'navigation.help', Icon: CircleQuestionMark },
 ];
 
 /** Разделы настроек; в свёрнутом сайдбаре — одни значки. */

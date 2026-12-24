@@ -39,7 +39,7 @@ const CapabilityHistoryPage = observer(() => {
 
   return (
     <div>
-      <Link to={`/config/${kind}`} className="text-xs link">
+      <Link to={`/config/${kind}/${id}`} className="text-xs link">
         ← {KIND_LABEL[kind] ?? kind}
       </Link>
       <Card>

@@ -19,7 +19,7 @@ export const WorkstationList = observer((props: WorkstationListProps) => {
   return (
     <SideList
       label={title}
-      className="w-52 sm:w-60"
+      className="md:w-60"
       items={workstations}
       selectedId={selectedId}
       onSelect={onSelect}

@@ -2,6 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { Suspense, useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { autoResetId, NUMBER, ObjectInput } from 'mobx-model-ui';
+import { Loading } from '@/components/core/Loading';
 import { AppSidebar } from '@/components/core/AppSidebar';
 import { BotLoginWarning } from '@/components/core/BotLoginWarning';
 import { Toaster } from '@/components/core/Toaster';
@@ -25,12 +26,8 @@ const AuthorizedLayout = observer(() => {
   // высоту: без отступов и своей прокрутки у main, панели страницы скроллятся
   // сами (h-full).
   const fullBleed =
-    /^\/(chat|files|config\/projects)(\/|$)/.test(location.pathname) ||
-    location.pathname === '/spaces' ||
-    location.pathname === '/config/users' ||
-    location.pathname === '/config/teams' ||
-    location.pathname === '/config/skills' ||
-    location.pathname === '/config/shortcuts';
+    /^\/(chat|files|config\/(projects|users|teams|skills|shortcuts))(\/|$)/.test(location.pathname) ||
+    /^\/spaces(\/\d+)?\/?$/.test(location.pathname);
 
   const [projects] = useQueryCacheSync(Project, { autoupdate: true });
   // Активный проект — ObjectInput с URL-sync (?project=): выбор в сайдбаре,
@@ -84,7 +81,7 @@ const AuthorizedLayout = observer(() => {
                 }}
               />
             ) : (
-              <Suspense fallback={<div>Загрузка…</div>}>
+              <Suspense fallback={<Loading />}>
                 <Outlet />
               </Suspense>
             )}
@@ -109,7 +106,7 @@ const AppLayout = observer(() => {
   }, []);
 
   if (!ready) {
-    return <div className="h-dvh p-10 text-muted-foreground">Загрузка…</div>;
+    return <Loading />;
   }
 
   // Токена нет — UI только для участников, приложение не показываем.

@@ -4,7 +4,7 @@ import { UserDetails, UserList } from './PersonnelPanel';
 import { User } from '@/models/core';
 import { Agent, type CatalogItem, type Llm, type McpServer } from '@/models/project';
 import http from '@/services/http';
-import { press, render, type } from '@/test/render';
+import { field, press, render, type } from '@/test/render';
 
 vi.mock('@/services/http', () => ({
   default: {
@@ -300,5 +300,31 @@ describe('user details', () => {
     expect(buttonTexts(disabled.container)).not.toContain('agents.turnOn');
     expect(buttonTexts(disabled.container)).not.toContain('agents.turnOff');
     expect(disabled.container.textContent).toContain('agents.off');
+  });
+
+  it('пароль меняет только админ и только человеку: у бота входа нет', async () => {
+    const show = (u: User, isAdmin: boolean) =>
+      render(
+        <UserDetails
+          user={u}
+          agent={null}
+          skills={skills}
+          connections={connections}
+          mcpServers={mcpServers}
+          isAdmin={isAdmin}
+          meId={2}
+          onChanged={() => {}}
+        />,
+      ).container;
+    const [alice, bot] = users;
+    expect(field(show(alice, false), 'users.newPassword')).toBeNull();
+    expect(field(show(bot, true), 'users.newPassword')).toBeNull();
+
+    const admin = show(alice, true);
+    // Пробелы — часть пароля, их не обрезаем.
+    type(field(admin, 'users.newPassword')!, ' new pass ');
+    await press(admin, 'users.setPassword');
+    expect(http.post).toHaveBeenCalledWith('/users/2/password', { password: ' new pass ' });
+    expect(field(admin, 'users.newPassword')!.value).toBe('');
   });
 });

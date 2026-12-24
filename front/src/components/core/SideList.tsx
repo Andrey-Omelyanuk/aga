@@ -1,5 +1,6 @@
 import { observer } from 'mobx-react-lite';
 import type { ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { EmptyState } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 
@@ -31,7 +32,7 @@ const SideListView = <T extends { id: number }>(props: SideListProps<T>) => {
   return (
     <div
       aria-label={label}
-      className={cn('flex w-56 shrink-0 flex-col border-r border-border bg-background sm:w-64', className)}
+      className={cn('flex w-full shrink-0 flex-col border-r border-border bg-background md:w-64', className)}
     >
       {header}
       {items.length === 0 ? (
@@ -72,10 +73,29 @@ export const SideTitle = ({ children }: { children: ReactNode }) => (
   <span className="block truncate text-sm font-medium text-foreground">{children}</span>
 );
 
+interface ListWithDetailsProps {
+  list: ReactNode;
+  /** Запись открыта. На телефоне видно что-то одно: список либо запись. */
+  open: boolean;
+  /** «Назад» к списку на телефоне. */
+  onBack: () => void;
+  children: ReactNode;
+}
+
 /** Страница «список и детали»: слева `SideList`, справа — выбранная запись. */
-export const ListWithDetails = (props: { list: ReactNode; children: ReactNode; detailsClass?: string }) => (
-  <div className="flex h-full overflow-hidden">
-    {props.list}
-    <div className={cn('min-w-0 flex-1 overflow-y-auto p-4 sm:p-6', props.detailsClass)}>{props.children}</div>
-  </div>
-);
+export const ListWithDetails = ({ list, open, onBack, children }: ListWithDetailsProps) => {
+  const { t } = useTranslation();
+  return (
+    <div className="flex h-full overflow-hidden">
+      <div className={cn('w-full md:flex md:w-auto', open ? 'hidden' : 'flex')}>{list}</div>
+      <div className={cn('min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 md:block', !open && 'hidden')}>
+        {open && (
+          <button className="link mb-3 text-sm md:hidden" onClick={onBack}>
+            ← {t('common.back')}
+          </button>
+        )}
+        {children}
+      </div>
+    </div>
+  );
+};

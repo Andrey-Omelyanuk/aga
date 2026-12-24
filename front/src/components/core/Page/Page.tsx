@@ -2,6 +2,7 @@ import { reaction } from 'mobx';
 import { Query } from 'mobx-model-ui';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
+import { Loading } from '@/components/core/Loading';
 
 /**
  * Page: ждёт готовности переданных Query (единожды на страницу).
@@ -29,5 +30,5 @@ export const Page = observer((props: PageProps) => {
     );
   }, [queries]);
 
-  return <div className={className}>{!isReady ? <div className="p-10 text-muted-foreground">Загрузка…</div> : children}</div>;
+  return <div className={className}>{!isReady ? <Loading /> : children}</div>;
 });

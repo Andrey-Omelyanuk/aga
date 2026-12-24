@@ -73,6 +73,6 @@ describe('CapabilityHistoryPage', () => {
     // История сокращения — та же страница, что у скиллов: кто, когда и что.
     expect(container.textContent).toContain('history.actionCreate');
     expect(container.textContent).toContain('alice');
-    expect(container.querySelector('a[href="/config/shortcuts"]')).not.toBeNull();
+    expect(container.querySelector('a[href^="/config/shortcuts/"]')).not.toBeNull();
   });
 });

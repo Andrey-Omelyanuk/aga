@@ -21,12 +21,14 @@ async function renderChanges(id: string) {
 }
 
 describe('ChangesPage', () => {
-  it('при отсутствии изменений страница показывает «Изменений нет»', async () => {
+  it('при отсутствии изменений страница так и говорит и ведёт назад к станции', async () => {
     const get = http.get as unknown as ReturnType<typeof vi.fn>;
     get.mockResolvedValue({ data: { base: 'origin/main', changed: false, diff: '' } });
 
     const { container } = await renderChanges('1');
-    expect(container.textContent).toContain('Изменений нет');
+    expect(container.textContent).toContain('workstations.noChanges');
+    // Назад — к той же станции: страницу открывают из неё.
+    expect(container.querySelector('a')!.getAttribute('href')).toBe('/spaces/1');
   });
 
   it('показывает изменения файлов против дефолтной ветки: дифф и базу', async () => {
@@ -53,7 +55,7 @@ describe('ChangesPage', () => {
 
     const { container } = await renderChanges('1');
     const text = container.textContent ?? '';
-    expect(text).toContain('Сравнение с origin/main');
+    expect(text).toContain('workstations.comparedWith');
     expect(text).toContain('README.md');
     expect(text).toContain('-старое');
     expect(text).toContain('+новое');

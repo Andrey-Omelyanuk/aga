@@ -1,5 +1,4 @@
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page } from '@/components/core/Page';
 import { ListWithDetails } from '@/components/core/SideList';
@@ -9,6 +8,7 @@ import { Agent, Llm, McpServer, Skill } from '@/models/project';
 import { User } from '@/models/core';
 import me from '@/services/me';
 import { useQuery } from '@/utils/mobx';
+import { useSelectedId } from '@/utils/useSelectedId';
 
 /** Пользователи: слева список (как Spaces), справа — детали выбранного.
  *  Здесь же настраивается агент пользователя (свой — сам, агента бота — админ)
@@ -20,7 +20,7 @@ const ConfigUsersPage = observer(() => {
   const [skills] = useQuery(Skill, { autoupdate: true });
   const [connections] = useQuery(Llm, { autoupdate: true });
   const [mcpServers] = useQuery(McpServer, { autoupdate: true });
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useSelectedId('/config/users');
 
   const reload = () => {
     users.shadowLoad();
@@ -35,6 +35,8 @@ const ConfigUsersPage = observer(() => {
   return (
     <Page queries={[users, agents, skills, connections, mcpServers]} className="h-full">
       <ListWithDetails
+        open={selectedId !== null}
+        onBack={() => setSelectedId(null)}
         list={
           <UserList
             users={users.items}

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 // Станции двух «разных проектов» — раньше страница делила их на два списка.
 const stations = [
@@ -33,13 +33,15 @@ vi.mock('@/components/core/Page', () => ({
 vi.mock('@/services/me', () => ({ default: { is_admin: false } }));
 
 import WorkstationsPage from './workstations';
-import { renderLoaded } from '@/test/render';
+import { press, renderLoaded } from '@/test/render';
 
 describe('WorkstationsPage', () => {
   it('список станций один, а по клику открываются детали выбранного space', async () => {
     const { container } = await renderLoaded(
-      <MemoryRouter>
-        <WorkstationsPage />
+      <MemoryRouter initialEntries={['/spaces']}>
+        <Routes>
+          <Route path="spaces/:id?" element={<WorkstationsPage />} />
+        </Routes>
       </MemoryRouter>,
     );
     // Заголовка над списком нет — список выглядит как ещё один сайдбар.
@@ -61,5 +63,23 @@ describe('WorkstationsPage', () => {
     expect(container.querySelector('a[href="/spaces/1/changes"]')?.textContent).toBe(
       'workstations.changes',
     );
+
+    // На телефоне список уступает место станции, «Назад» возвращает к нему.
+    const column = container.querySelector('[data-testid="station-1"]')!.closest('[aria-label]')!.parentElement!;
+    expect(column.className).toContain('hidden');
+    await press(container, '← common.back');
+    expect(column.className).not.toContain('hidden');
+    expect(container.textContent).toContain('workstations.selectSpace');
+  });
+
+  it('ссылка на станцию открывает её сразу', async () => {
+    const { container } = await renderLoaded(
+      <MemoryRouter initialEntries={['/spaces/2']}>
+        <Routes>
+          <Route path="spaces/:id?" element={<WorkstationsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(container.querySelector('[data-testid="station-details-2"]')).not.toBeNull();
   });
 });

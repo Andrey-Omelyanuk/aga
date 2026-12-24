@@ -18,7 +18,6 @@ export interface ProjectListProps {
   selectedId: number | null;
   onSelect: (id: number) => void;
   onCreated: (id: number) => void;
-  className?: string;
 }
 
 /** Новый проект: имя и команда — её члены в нём работают. Автор без команды
@@ -82,7 +81,7 @@ export const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: 
  *  заморозки. Поиск — по имени проекта и команды; здесь же заводят проект. */
 export const ProjectList = observer((props: ProjectListProps) => {
   const { t } = useTranslation();
-  const { projects, teams, createTeams, selectedId, onSelect, onCreated, className } = props;
+  const { projects, teams, createTeams, selectedId, onSelect, onCreated } = props;
   const [query, setQuery] = useState('');
 
   const teamName = (p: Project) => teams.find((tm) => tm.id === p.team_id)?.name ?? '';
@@ -94,7 +93,6 @@ export const ProjectList = observer((props: ProjectListProps) => {
   return (
     <SideList
       label={t('navigation.projects')}
-      className={className}
       items={visible}
       selectedId={selectedId}
       onSelect={onSelect}

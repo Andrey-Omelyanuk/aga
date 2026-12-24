@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { User } from '@/models/core';
 import { Agent, Llm, McpServer, Skill } from '@/models/project';
 
@@ -42,7 +43,13 @@ import { renderLoaded } from '@/test/render';
 
 describe('ConfigUsersPage', () => {
   it('список пользователей слева, по клику — детали бота с настройками его агента', async () => {
-    const { container } = await renderLoaded(<ConfigUsersPage />);
+    const { container } = await renderLoaded(
+      <MemoryRouter initialEntries={['/config/users']}>
+        <Routes>
+          <Route path="config/users/:id?" element={<ConfigUsersPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
     expect(container.querySelectorAll('[data-testid="user"]').length).toBe(2);
     expect(container.textContent).toContain('users.selectUser');
 

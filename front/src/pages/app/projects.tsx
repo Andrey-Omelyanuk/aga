@@ -6,7 +6,6 @@ import { ListWithDetails } from '@/components/core/SideList';
 import { PROJECT_TABS, ProjectDetails, type ProjectTab } from '@/components/project/ProjectDetails';
 import { ProjectList } from '@/components/project/ProjectList';
 import { EmptyState } from '@/components/ui/tabs';
-import { cn } from '@/lib/utils';
 import { Project, Team } from '@/models/project';
 import me from '@/services/me';
 import { useQuery } from '@/utils/mobx';
@@ -38,10 +37,10 @@ const ProjectsPage = observer(() => {
   return (
     <Page queries={[projects, teams]} className="h-full">
       <ListWithDetails
-        detailsClass={cn('md:block', selectedId === null && 'hidden')}
+        open={selectedId !== null}
+        onBack={() => open(null)}
         list={
           <ProjectList
-            className={cn('w-full md:flex md:w-64', selectedId !== null && 'hidden')}
             projects={projects.items}
             teams={teams.items}
             createTeams={me.is_admin ? teams.items : myTeams}
@@ -52,11 +51,6 @@ const ProjectsPage = observer(() => {
           />
         }
       >
-        {selectedId !== null && (
-          <button className="link mb-3 text-sm md:hidden" onClick={() => open(null)}>
-            ← {t('common.back')}
-          </button>
-        )}
         {project ? (
           <ProjectDetails
             key={project.id}

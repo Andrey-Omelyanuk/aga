@@ -1,5 +1,4 @@
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page } from '@/components/core/Page';
 import { ListWithDetails } from '@/components/core/SideList';
@@ -10,6 +9,7 @@ import { Team } from '@/models/project';
 import { User } from '@/models/core';
 import me from '@/services/me';
 import { useQuery } from '@/utils/mobx';
+import { useSelectedId } from '@/utils/useSelectedId';
 
 /** Команды: слева список-сайдбар (как Spaces) с поиском по участнику/проекту,
  *  справа — состав выбранной, проекты и история; создаёт команды и правит
@@ -18,7 +18,7 @@ const TeamsPage = observer(() => {
   const { t } = useTranslation();
   const [teams] = useQuery(Team, { autoupdate: true });
   const [users] = useQuery(User, { autoupdate: true });
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useSelectedId('/config/teams');
 
   const reload = () => {
     teams.shadowLoad();
@@ -30,6 +30,8 @@ const TeamsPage = observer(() => {
   return (
     <Page queries={[teams, users]} className="h-full">
       <ListWithDetails
+        open={selectedId !== null}
+        onBack={() => setSelectedId(null)}
         list={
           <TeamList
             teams={teams.items}

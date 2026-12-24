@@ -38,9 +38,9 @@ async function open() {
 }
 
 async function create(login: string, password: string, repeat = password) {
-  type(field(box, 'Логин'), login);
-  type(field(box, 'Пароль'), password);
-  type(field(box, 'Пароль ещё раз'), repeat);
+  type(field(box, 'login.username'), login);
+  type(field(box, 'login.password'), password);
+  type(field(box, 'login.repeatPassword'), repeat);
   await act(async () => {
     box.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
@@ -57,8 +57,8 @@ describe('страница входа: первый админ', () => {
   it('в ага без учёток вместо входа открывается форма создания первого админа', async () => {
     await open();
     expect(me.show_login).toBe(true);
-    expect(button(box, 'Создать админа')).toBeDefined();
-    expect(button(box, 'Войти')).toBeUndefined();
+    expect(button(box, 'login.createAdmin')).toBeDefined();
+    expect(button(box, 'login.signIn')).toBeUndefined();
   });
 
   it('созданный первый админ сразу оказывается внутри', async () => {
@@ -75,9 +75,9 @@ describe('страница входа: первый админ', () => {
   it('опечатка в повторе пароля или пробел в логине первого админа видны сразу, в ядро не уходят', async () => {
     await open();
     await create('root', 'root-pass', 'root-pas');
-    expect(box.textContent).toContain('Пароли не совпадают');
+    expect(box.textContent).toContain('login.mismatch');
     await create('ro ot', 'root-pass');
-    expect(box.textContent).toContain('без пробелов');
+    expect(box.textContent).toContain('login.spaces');
     expect(post).not.toHaveBeenCalled();
   });
 
@@ -87,24 +87,24 @@ describe('страница входа: первый админ', () => {
     post.mockRejectedValue(httpError(409));
     authGet.mockResolvedValue(config({ needs_admin: false }));
     await create('late', 'late-pass');
-    expect(button(box, 'Создать админа')).toBeUndefined();
-    expect(button(box, 'Войти')).toBeDefined();
-    expect(box.textContent).toContain('Админа уже создали');
+    expect(button(box, 'login.createAdmin')).toBeUndefined();
+    expect(button(box, 'login.signIn')).toBeDefined();
+    expect(box.textContent).toContain('login.adminTaken');
   });
 
   it('имя первого админа занято ботом — форма остаётся, причина видна', async () => {
     await open();
     post.mockRejectedValue(httpError(409));
     await create('coder', 'coder-pass');
-    expect(box.textContent).toContain('Это имя уже занято');
-    expect(button(box, 'Создать админа')).toBeDefined();
+    expect(box.textContent).toContain('login.nameTaken');
+    expect(button(box, 'login.createAdmin')).toBeDefined();
   });
 
   it('при включённом Keycloak создание первого админа не предлагается', async () => {
     authGet.mockResolvedValue(config({ sso_enabled: true, needs_admin: false }));
     await open();
-    expect(button(box, 'Создать админа')).toBeUndefined();
-    const sso = [...box.querySelectorAll('a')].find((a) => a.textContent === 'Войти через SSO');
+    expect(button(box, 'login.createAdmin')).toBeUndefined();
+    const sso = [...box.querySelectorAll('a')].find((a) => a.textContent === 'login.signInSso');
     expect(sso?.getAttribute('href')).toBe(me.loginUrl);
   });
 });

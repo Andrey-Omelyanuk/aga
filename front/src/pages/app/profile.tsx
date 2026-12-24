@@ -46,7 +46,7 @@ const ProfilePage = observer(() => {
         <CardMeta>#{user?.id}</CardMeta>
         <div className="mt-3">
           <Button variant="outline" size="sm" onClick={me.logout}>
-            Выйти
+            {t('profile.logout')}
           </Button>
         </div>
       </Card>

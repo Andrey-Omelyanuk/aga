@@ -1,42 +1,31 @@
-import { useState } from 'react';
-import { Button } from '@/components/ui/button';
-import { HelpContent } from '@/components/settings/HelpContent';
-import type { HelpLang } from '@/components/settings/TeamDiagram';
-import { cn } from '@/lib/utils';
+import { useTranslation } from 'react-i18next';
+import { Markdown } from '@/components/core/Markdown';
+import { Card, CardTitle } from '@/components/ui/card';
 
-// Выбранный язык справки храним в localStorage: при первом открытии — русский,
-// дальше страница возвращается на язык, выбранный в прошлый раз.
-export const HELP_LANG_KEY = 'aga_help_lang';
+/** Темы справки. Тексты — в переводах (`help`), к данным справка не ходит:
+ *  меняется поведение aga — правим их вручную. */
+const TOPICS = [
+  { title: 'help.startTitle', text: 'help.start' },
+  { title: 'help.chatTitle', text: 'help.chat' },
+  { title: 'help.agentsTitle', text: 'help.agents' },
+  { title: 'help.projectsTitle', text: 'help.projects' },
+  { title: 'help.spacesTitle', text: 'help.spaces' },
+  { title: 'help.publishTitle', text: 'help.publish' },
+  { title: 'help.catalogsTitle', text: 'help.catalogs' },
+  { title: 'help.usersTitle', text: 'help.users' },
+];
 
 const ConfigHelpPage = () => {
-  const [lang, setLang] = useState<HelpLang>(() => {
-    const saved = localStorage.getItem(HELP_LANG_KEY);
-    return saved === 'en' ? 'en' : 'ru';
-  });
-
-  const choose = (next: HelpLang) => {
-    localStorage.setItem(HELP_LANG_KEY, next);
-    setLang(next);
-  };
-
+  const { t } = useTranslation();
   return (
     <div className="max-w-3xl">
-      <div className="mb-4 flex items-center gap-2">
-        <h1 className="text-lg font-semibold text-foreground">Help</h1>
-        <span className="flex-1" />
-        {(['ru', 'en'] as const).map((l) => (
-          <Button
-            key={l}
-            variant={lang === l ? 'primary' : 'outline'}
-            size="sm"
-            onClick={() => choose(l)}
-            className={cn('min-w-10')}
-          >
-            {l.toUpperCase()}
-          </Button>
-        ))}
-      </div>
-      <HelpContent lang={lang} />
+      <h1 className="mb-4 text-lg font-semibold text-foreground">{t('navigation.help')}</h1>
+      {TOPICS.map(({ title, text }) => (
+        <Card key={title}>
+          <CardTitle>{t(title)}</CardTitle>
+          <Markdown content={t(text)} />
+        </Card>
+      ))}
     </div>
   );
 };

@@ -10,6 +10,7 @@ import { NameForm } from '@/components/core/NameForm';
 import { ListWithDetails, SideList, SideSection, SideTitle } from '@/components/core/SideList';
 import { Link } from 'react-router-dom';
 import { useAction } from '@/utils/useAction';
+import { useSelectedId } from '@/utils/useSelectedId';
 import { Markdown } from '@/components/core/Markdown';
 import { cn } from '@/lib/utils';
 import { catalogApi, type CatalogItem } from '@/models/project';
@@ -131,9 +132,10 @@ export const CapabilityEditor = observer(({ kind, items, deleted, onChanged }: C
   const { t } = useTranslation();
   const texts = TEXTS[kind];
   const { act, busy } = useAction();
-  const [chosenId, setChosenId] = useState<number | null>(null);
-  // Выбранной записи нет (ещё не выбирали или удалили) — открыта первая.
-  const selected = items.find((item) => item.id === chosenId) ?? items[0];
+  const [chosenId, setChosenId] = useSelectedId(`/config/${kind}`);
+  const chosen = items.find((item) => item.id === chosenId);
+  // Не выбрана или уже удалена — рядом со списком открыта первая.
+  const selected = chosen ?? items[0];
 
   const run = async (action: () => Promise<unknown>, ok: string, fail: string) => {
     const done = await act(action, ok, fail);
@@ -148,10 +150,12 @@ export const CapabilityEditor = observer(({ kind, items, deleted, onChanged }: C
 
   return (
     <ListWithDetails
+      open={chosen !== undefined}
+      onBack={() => setChosenId(null)}
       list={
         <SideList
           label={t(texts.title)}
-          className="w-64 sm:w-72"
+          className="md:w-72"
           items={items}
           selectedId={selected?.id ?? null}
           onSelect={setChosenId}

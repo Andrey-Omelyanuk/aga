@@ -139,6 +139,37 @@ const newBotAgent = (userId: number): AgentPayload => ({
   enabled: true,
 });
 
+/** Новый пароль человека: меняет админ, прежний не нужен. */
+const PasswordForm = ({ userId }: { userId: number }) => {
+  const { t } = useTranslation();
+  const { act, busy } = useAction();
+  const [password, setPassword] = useState('');
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!password || busy) return;
+    const change = () => userApi.setPassword(userId, password);
+    if (await act(change, 'users.passwordChanged', 'users.passwordError')) setPassword('');
+  };
+
+  return (
+    <form className="mt-3 flex items-center gap-2" onSubmit={submit}>
+      <Input
+        className="min-w-0 max-w-56"
+        type="password"
+        autoComplete="new-password"
+        placeholder={t('users.newPassword')}
+        aria-label={t('users.newPassword')}
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+      />
+      <Button type="submit" variant="outline" size="sm" disabled={!password || busy}>
+        {t('users.setPassword')}
+      </Button>
+    </form>
+  );
+};
+
 /** Детали выбранного пользователя. Здесь же настраивается его агент: свой —
  *  сам пользователь, агента бота — админ; админ может выключить любого (и
  *  включить только агента бота). Админ включается/выключает и сам пользователя. */
@@ -183,6 +214,7 @@ export const UserDetails = observer(
               </Button>
             </div>
           )}
+          {isAdmin && !user.isBot && <PasswordForm userId={user.id} />}
         </Card>
 
         {showAgent && (

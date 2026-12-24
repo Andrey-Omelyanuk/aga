@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Loading } from './components/core/Loading';
 import NotFoundPage from './pages/404';
 import './index.css';
 import './i18n/config';
@@ -29,7 +30,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
         <Route
           path="/"
           element={
-            <Suspense fallback={<div className="p-10 text-muted-foreground">Загрузка…</div>}>
+            <Suspense fallback={<Loading />}>
               <AppLayout />
             </Suspense>
           }
@@ -37,17 +38,17 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
           <Route index element={<Navigate to="/chat" replace />} />
           <Route path="config/projects/:id?/:tab?" element={<ProjectsPage />} />
           <Route path="config/env" element={<Navigate to="/config/projects" replace />} />
-          <Route path="config/users" element={<ConfigUsersPage />} />
-          <Route path="config/skills" element={<ConfigCapabilitiesPage />} />
-          <Route path="config/shortcuts" element={<ConfigCapabilitiesPage />} />
-          <Route path="config/teams" element={<TeamsPage />} />
+          <Route path="config/users/:id?" element={<ConfigUsersPage />} />
+          <Route path="config/skills/:id?" element={<ConfigCapabilitiesPage />} />
+          <Route path="config/shortcuts/:id?" element={<ConfigCapabilitiesPage />} />
+          <Route path="config/teams/:id?" element={<TeamsPage />} />
           <Route path="config/agents" element={<Navigate to="/config/users" replace />} />
           <Route path="config/llms" element={<ConfigLlmPage />} />
           <Route path="config/mcp" element={<ConfigMcpPage />} />
           <Route path="config/help" element={<ConfigHelpPage />} />
           <Route path="skills/:id/history" element={<CapabilityHistoryPage />} />
           <Route path="shortcuts/:id/history" element={<CapabilityHistoryPage />} />
-          <Route path="spaces" element={<WorkstationsPage />} />
+          <Route path="spaces/:id?" element={<WorkstationsPage />} />
           <Route path="config/spaces" element={<Navigate to="/spaces" replace />} />
           <Route path="workstations" element={<Navigate to="/spaces" replace />} />
           <Route path="files" element={<FilesPage />} />

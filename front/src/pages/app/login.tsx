@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { isAxiosError } from 'axios';
 import { observer } from 'mobx-react-lite';
+import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
 import { Input } from '@/components/ui/input';
 import me from '@/services/me';
 
@@ -52,6 +54,7 @@ const FormError = ({ text }: { text: string | null }) =>
 
 /** Вход по логину и паролю локальной учётки из БД. */
 const SignInForm = () => {
+  const { t } = useTranslation();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const { error, busy, submit } = useSubmit();
@@ -62,15 +65,15 @@ const SignInForm = () => {
     if (!ready) return;
     void submit(
       () => me.loginLocal(username.trim(), password),
-      () => 'Неверный логин или пароль',
+      () => t('login.wrong'),
     );
   };
 
   return (
     <form onSubmit={onSubmit} className="flex w-72 flex-col gap-2">
-      <Field label="Логин" autoComplete="username" value={username} onChange={setUsername} autoFocus />
+      <Field label={t('login.username')} autoComplete="username" value={username} onChange={setUsername} autoFocus />
       <Field
-        label="Пароль"
+        label={t('login.password')}
         type="password"
         autoComplete="current-password"
         value={password}
@@ -78,7 +81,7 @@ const SignInForm = () => {
       />
       <FormError text={error} />
       <Button type="submit" variant="primary" disabled={!ready}>
-        Войти
+        {t('login.signIn')}
       </Button>
     </form>
   );
@@ -87,6 +90,7 @@ const SignInForm = () => {
 /** Первый админ пустой aga: логин и пароль, заданные здесь, — его учётка.
  *  Пароль — дважды: опечатку исправить некому, другого админа ещё нет. */
 const FirstAdminForm = ({ onTaken }: { onTaken: () => void }) => {
+  const { t } = useTranslation();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
@@ -96,32 +100,32 @@ const FirstAdminForm = ({ onTaken }: { onTaken: () => void }) => {
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready) return;
-    if (/\s/.test(username.trim())) return setError('Логин — одним словом, без пробелов');
-    if (password !== repeat) return setError('Пароли не совпадают');
+    if (/\s/.test(username.trim())) return setError(t('login.spaces'));
+    if (password !== repeat) return setError(t('login.mismatch'));
     void submit(
       () => me.createFirstAdmin(username.trim(), password),
       (e) => {
         // Пока форма была открыта, админа создал кто-то другой.
         if (!me.needs_admin) onTaken();
         return isAxiosError(e) && e.response?.status === 409
-          ? 'Это имя уже занято'
-          : 'Не удалось создать админа';
+          ? t('login.nameTaken')
+          : t('login.createFailed');
       },
     );
   };
 
   return (
     <form onSubmit={onSubmit} className="flex w-72 flex-col gap-2">
-      <Field label="Логин" autoComplete="username" value={username} onChange={setUsername} autoFocus />
+      <Field label={t('login.username')} autoComplete="username" value={username} onChange={setUsername} autoFocus />
       <Field
-        label="Пароль"
+        label={t('login.password')}
         type="password"
         autoComplete="new-password"
         value={password}
         onChange={setPassword}
       />
       <Field
-        label="Пароль ещё раз"
+        label={t('login.repeatPassword')}
         type="password"
         autoComplete="new-password"
         value={repeat}
@@ -129,7 +133,7 @@ const FirstAdminForm = ({ onTaken }: { onTaken: () => void }) => {
       />
       <FormError text={error} />
       <Button type="submit" variant="primary" disabled={!ready}>
-        Создать админа
+        {t('login.createAdmin')}
       </Button>
     </form>
   );
@@ -139,6 +143,7 @@ const FirstAdminForm = ({ onTaken }: { onTaken: () => void }) => {
 // кнопка SSO показывается, если в ядре включён опциональный Keycloak. В пустой
 // aga войти не под кем — вместо входа создают первого админа.
 const LoginPage = observer(() => {
+  const { t } = useTranslation();
   const [adminTaken, setAdminTaken] = useState(false);
 
   return (
@@ -147,25 +152,24 @@ const LoginPage = observer(() => {
       {me.needs_admin ? (
         <>
           <div className="w-72 text-center text-muted-foreground">
-            Здесь ещё никого нет. Создайте админа — он заведёт остальных.
+            {t('login.empty')}
           </div>
           <FirstAdminForm onTaken={() => setAdminTaken(true)} />
         </>
       ) : (
         <>
           <div className="w-72 text-center text-muted-foreground">
-            {adminTaken
-              ? 'Админа уже создали. Войдите или попросите завести вам учётку.'
-              : 'Доступ только для участников'}
+            {t(adminTaken ? 'login.adminTaken' : 'login.membersOnly')}
           </div>
           {me.local_enabled && <SignInForm />}
           {me.sso_enabled && (
             <Button asChild variant={me.local_enabled ? 'outline' : 'primary'}>
-              <a href={me.loginUrl}>Войти через SSO</a>
+              <a href={me.loginUrl}>{t('login.signInSso')}</a>
             </Button>
           )}
         </>
       )}
+      <LanguageSwitcher />
     </div>
   );
 });

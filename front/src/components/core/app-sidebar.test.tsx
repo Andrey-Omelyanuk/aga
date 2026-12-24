@@ -42,6 +42,7 @@ async function renderAt(url: string, project?: number) {
   );
   const rows = () => [...container.querySelectorAll<HTMLElement>('[data-testid="chat-row"]')];
   return {
+    container,
     activeProject,
     rows,
     titles: () => rows().map((r) => r.textContent),
@@ -66,4 +67,21 @@ describe('AppSidebar: чаты', () => {
     await act(async () => activeProject.set(1));
     expect(activeProject.value).toBe(1);
   });
+});
+
+it('меню настроек ведёт во все разделы, включая MCP и справку', async () => {
+  const { container } = await renderAt('/config/projects');
+  const links = [...container.querySelectorAll('nav a')].map((a) => a.getAttribute('href'));
+  expect(links).toEqual([
+    '/spaces',
+    '/config/projects',
+    '/config/users',
+    '/config/teams',
+    '/config/skills',
+    '/config/shortcuts',
+    '/config/llms',
+    '/config/mcp',
+    '/profile',
+    '/config/help',
+  ]);
 });

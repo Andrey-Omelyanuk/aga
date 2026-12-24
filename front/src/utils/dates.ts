@@ -4,7 +4,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Дата и время — для истории правок, где события разнесены по дням. */
 export function formatDateTime(iso: string): string {
-  return new Date(iso).toLocaleString();
+  return new Date(iso).toLocaleString(i18n.language);
 }
 
 /** Время реплики: часы и минуты. */

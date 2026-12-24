@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { act } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { CapabilityEditor } from './CapabilityEditor';
 import type { CatalogItem } from '@/models/project';
 import { render } from '@/test/render';
@@ -11,8 +11,13 @@ function renderEditor(
   kind: 'skills' | 'shortcuts' = 'skills',
 ) {
   return render(
-    <MemoryRouter>
-      <CapabilityEditor kind={kind} items={items} deleted={deleted} onChanged={() => {}} />
+    <MemoryRouter initialEntries={[`/config/${kind}`]}>
+      <Routes>
+        <Route
+          path="config/:kind/:id?"
+          element={<CapabilityEditor kind={kind} items={items} deleted={deleted} onChanged={() => {}} />}
+        />
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -28,6 +33,7 @@ function clickItem(container: HTMLElement, name: string) {
 describe('CapabilityEditor', () => {
   it('lists skills on the left and edits the selected one on the right', () => {
     const items: CatalogItem[] = [
+      { id: 5, name: 'git', content: 'Ветки и коммиты', deleted: false },
       { id: 1, name: 'review', content: 'Проверять диф и тесты', deleted: false },
     ];
     const { container } = renderEditor(items, []);
@@ -35,7 +41,8 @@ describe('CapabilityEditor', () => {
 
     // Список слева содержит имя записи.
     expect(text).toContain('review');
-    // Редактор появляется после выбора записи.
+    // Пока ничего не выбрано, открыта первая запись.
+    expect(container.querySelector('input[value="git"]')).not.toBeNull();
     clickItem(container, 'review');
     expect(container.querySelector('input[value="review"]')).not.toBeNull();
     expect(container.textContent).toContain('Проверять диф и тесты');

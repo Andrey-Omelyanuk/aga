@@ -23,7 +23,6 @@ const meta = {
     selectedId: 1,
     onSelect: noop,
     onCreated: noop,
-    className: 'h-96 w-64',
   },
 } satisfies Meta<typeof ProjectList>;
 
