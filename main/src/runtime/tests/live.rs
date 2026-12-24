@@ -45,78 +45,54 @@ struct Live {
     chat_id: i64,
     ws: i64,
     asker: i64,
-    file: std::path::PathBuf,
     _pod: Pod,
 }
 
 /// LLM, которая выполняет команду из сообщения (`RUN` и JSON `[станция,
 /// команда]`), а её вывод отдаёт ответом в чат.
 async fn obedient_llm() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = axum::Router::new().route(
-        "/v1/chat/completions",
-        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
-            let last = body["messages"].as_array().unwrap().last().unwrap().clone();
-            let text = last["content"].as_str().unwrap_or_default();
-            let message = if last["role"] == "tool" {
-                serde_json::json!({"role": "assistant", "content": format!("Вывод:\n{text}")})
-            } else {
-                let task = &text[text.rfind("RUN ").expect("нет команды") + 4..];
-                let (station, command): (String, String) = serde_json::Deserializer::from_str(task)
-                    .into_iter()
-                    .next()
-                    .unwrap()
-                    .unwrap();
-                let args = serde_json::json!({"station": station, "command": command});
-                serde_json::json!({"role": "assistant", "content": null, "tool_calls": [{
-                    "id": "c1", "type": "function",
-                    "function": {"name": "shell", "arguments": args.to_string()}
-                }]})
-            };
-            axum::Json(serde_json::json!({ "choices": [{ "message": message }] }))
-        }),
-    );
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{addr}/v1")
+    let (url, _) = mock_llm_with(|body| async move {
+        let last = body["messages"].as_array().unwrap().last().unwrap().clone();
+        let text = last["content"].as_str().unwrap_or_default();
+        let message = if last["role"] == "tool" {
+            json!({"role": "assistant", "content": format!("Вывод:\n{text}")})
+        } else {
+            let task = &text[text.rfind("RUN ").expect("нет команды") + 4..];
+            let (station, command): (String, String) = serde_json::Deserializer::from_str(task)
+                .into_iter()
+                .next()
+                .unwrap()
+                .unwrap();
+            let args = json!({"station": station, "command": command});
+            json!({"role": "assistant", "content": null, "tool_calls": [{
+                "id": "c1", "type": "function",
+                "function": {"name": "shell", "arguments": args.to_string()}
+            }]})
+        };
+        message
+    })
+    .await;
+    url
 }
 
 async fn live() -> Live {
-    let (mut runtime, _alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
-    llm.abort();
-    let conn = platform
-        .create_llm_connection(&crate::platform::LlmConnectionSpec {
-            name: "obedient".into(),
-            api_url: obedient_llm().await,
-            api_key: None,
-            model_name: "m".into(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
-        })
-        .await
-        .unwrap();
-    platform.set_default_llm(conn).await.unwrap();
+    let (mut runtime, _, chat_id, platform, chat) = fixture("Готово").await;
+    use_llm(&platform, "obedient", obedient_llm().await).await;
     let bob = user_id(&chat, "bob").await;
     platform.create_agent(&spec(bob)).await.unwrap();
     admin_agent(&runtime, chat_id, "ops").await;
-    let asker = chat
-        .insert_user("asker", "human", false, None, None)
-        .await
-        .unwrap();
+    let asker = human(&chat, "asker").await;
 
     // Номер станции — имя её пода: случайный, чтобы не совпасть со станциями
     // стенда и соседними тестами.
     let ws = 1_000_000 + (uuid::Uuid::new_v4().as_u128() % 1_000_000_000) as i64;
     let row = stations::ready_station(&chat, "live").await;
-    let pool = crate::db::open(&file.to_string_lossy()).await.unwrap();
     sqlx::query("UPDATE workstations SET id = ? WHERE id = ?")
         .bind(ws)
         .bind(row)
-        .execute(&pool)
+        .execute(chat.pool())
         .await
         .unwrap();
-    pool.close().await;
 
     // Без своего kubeconfig стенда поды ушли бы в текущий контекст kubectl — а
     // это может быть любой кластер, в том числе рабочий.
@@ -158,7 +134,6 @@ async fn live() -> Live {
         chat_id,
         ws,
         asker,
-        file,
         _pod: pod,
     }
 }
@@ -167,7 +142,7 @@ impl Live {
     /// Попросить агента выполнить команду на станции; ответ — то, что увидела
     /// модель: вывод команды или отказ.
     async fn run(&self, agent: &str, command: &str) -> String {
-        let task = serde_json::json!([st(self.ws), command]);
+        let task = json!([st(self.ws), command]);
         let body = format!("@{agent} RUN {task}");
         let msg = say(&self.chat, self.chat_id, self.asker, &body).await;
         assert!(self.runtime.handle_message(msg.id).await, "{agent} молчит");
@@ -183,7 +158,7 @@ impl Live {
 
     async fn admin_tool(&self, name: &str, agent: &str, folder: &str) -> String {
         let ops = user_id(&self.chat, "ops").await;
-        let args = serde_json::json!({"station": st(self.ws), "agent": agent, "folder": folder});
+        let args = json!({"station": st(self.ws), "agent": agent, "folder": folder});
         tool(&self.runtime, ops, self.chat_id, true, name, args).await
     }
 
@@ -213,9 +188,7 @@ impl Live {
             .await
     }
 
-    async fn finish(self) {
-        cleanup(&self.file).await;
-    }
+    async fn finish(self) {}
 }
 
 /// Фоновый процесс агента, который переживёт его команду.
@@ -432,7 +405,6 @@ async fn ordinary_agent_does_not_see_core_access_given_to_command_of_another_age
     assert!(out.contains("AGA_TOKEN="), "своего доступа нет: {out}");
     assert!(!out.contains(&token), "{out}");
     running.abort();
-    cleanup(&live.file).await;
 }
 
 #[tokio::test]

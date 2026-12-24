@@ -5,6 +5,7 @@
 use super::*;
 use axum::body::Body;
 use http::{Request, StatusCode};
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 mod agents;
@@ -29,17 +30,11 @@ mod workstations;
 
 use fixtures::*;
 
-async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
-    let path = crate::testing::temp_dir().join(format!("aga_srv_test_{}.db", uuid::Uuid::new_v4()));
-    let platform = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let trace_store = crate::trace::TraceStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let chat_store = crate::chat::ChatStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
+async fn test_state(sso: bool) -> AppState {
+    let path = crate::testing::temp_db();
+    let platform = crate::platform::PlatformStore::new(&path).await.unwrap();
+    let trace_store = crate::trace::TraceStore::new(&path).await.unwrap();
+    let chat_store = crate::chat::ChatStore::new(&path).await.unwrap();
     let config = Config {
         auth: crate::config::AuthConfig { local: false },
         sso: None,
@@ -60,7 +55,7 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
     } else {
         None
     }));
-    let state = AppState {
+    AppState {
         config,
         platform,
         trace_store,
@@ -70,17 +65,12 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         sso_verifier,
         local_auth: None,
         front_url: "http://dev.localhost".into(),
-        git: crate::git_host::GitHost::new(
-            crate::testing::temp_dir().join(format!("aga_srv_git_{}", uuid::Uuid::new_v4())),
-        ),
-        files: crate::blobs::Blobs::Fs(
-            crate::testing::temp_dir().join(format!("aga_srv_files_{}", uuid::Uuid::new_v4())),
-        ),
+        git: crate::git_host::GitHost::new(crate::testing::temp_path("git")),
+        files: crate::blobs::Blobs::Fs(crate::testing::temp_path("files")),
         apps_zone: crate::apps::Zone::parse("http://app.localhost").unwrap(),
         // Приложения «станции» в тестах слушают на этой машине.
         station_host: |_, _| "127.0.0.1".to_string(),
-    };
-    (state, path)
+    }
 }
 
 fn auth_headers(sub: &str, roles: &[&str]) -> HeaderMap {
@@ -94,16 +84,28 @@ fn auth_headers(sub: &str, roles: &[&str]) -> HeaderMap {
     headers
 }
 
-async fn get(uri: &str, headers: &HeaderMap, state: AppState) -> (StatusCode, String) {
-    let router = create_router(state);
-    let mut builder = Request::builder().method("GET").uri(uri);
+/// Запрос с токеном из `headers` и телом JSON; возвращает код и тело ответа.
+async fn send(
+    method: &str,
+    uri: &str,
+    headers: &HeaderMap,
+    state: &AppState,
+    body: Option<Value>,
+) -> (StatusCode, String) {
+    let mut request = Request::builder().method(method).uri(uri);
     if let Some(auth) = headers.get("authorization") {
-        builder = builder.header("authorization", auth);
+        request = request.header("authorization", auth);
     }
-    let resp = router
-        .oneshot(builder.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    if body.is_some() {
+        request = request.header("content-type", "application/json");
+    }
+    let body = body.map_or(Body::empty(), |b| Body::from(b.to_string()));
+    ask(state, request.body(body).unwrap()).await
+}
+
+/// Ответ роутера на готовый запрос: код и тело.
+async fn ask(state: &AppState, request: Request<Body>) -> (StatusCode, String) {
+    let resp = create_router(state.clone()).oneshot(request).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
@@ -111,78 +113,63 @@ async fn get(uri: &str, headers: &HeaderMap, state: AppState) -> (StatusCode, St
     (status, String::from_utf8_lossy(&bytes).to_string())
 }
 
-async fn delete_json(uri: &str, headers: &HeaderMap, state: AppState) -> (StatusCode, String) {
-    let router = create_router(state);
-    let mut builder = Request::builder().method("DELETE").uri(uri);
-    if let Some(auth) = headers.get("authorization") {
-        builder = builder.header("authorization", auth);
-    }
-    let resp = router
-        .oneshot(builder.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, String::from_utf8_lossy(&bytes).to_string())
+async fn get(uri: &str, headers: &HeaderMap, state: &AppState) -> (StatusCode, String) {
+    send("GET", uri, headers, state, None).await
+}
+
+async fn delete_json(uri: &str, headers: &HeaderMap, state: &AppState) -> (StatusCode, String) {
+    send("DELETE", uri, headers, state, None).await
 }
 
 async fn post_json(
     uri: &str,
     headers: &HeaderMap,
-    state: AppState,
-    body: serde_json::Value,
+    state: &AppState,
+    body: Value,
 ) -> (StatusCode, String) {
-    let router = create_router(state);
-    let mut builder = Request::builder().method("POST").uri(uri);
-    builder = builder.header("content-type", "application/json");
-    if let Some(auth) = headers.get("authorization") {
-        builder = builder.header("authorization", auth);
-    }
-    let resp = router
-        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, String::from_utf8_lossy(&bytes).to_string())
+    send("POST", uri, headers, state, Some(body)).await
 }
 
-async fn cleanup(path: &std::path::Path) {
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(path);
+/// POST, который создаёт запись; возвращает её id.
+async fn create(uri: &str, headers: &HeaderMap, state: &AppState, body: Value) -> i64 {
+    let (status, body) = post_json(uri, headers, state, body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    parse(&body)["id"].as_i64().unwrap()
+}
+
+/// PUT файла: байты как есть.
+async fn put_bytes(
+    uri: &str,
+    headers: &HeaderMap,
+    state: &AppState,
+    bytes: &[u8],
+) -> (StatusCode, String) {
+    let mut request = Request::builder().method("PUT").uri(uri);
+    request.headers_mut().unwrap().extend(headers.clone());
+    ask(state, request.body(Body::from(bytes.to_vec())).unwrap()).await
 }
 
 async fn patch_json(
     uri: &str,
     headers: &HeaderMap,
-    state: AppState,
-    body: serde_json::Value,
+    state: &AppState,
+    body: Value,
 ) -> (StatusCode, String) {
-    let router = create_router(state);
-    let mut builder = Request::builder().method("PATCH").uri(uri);
-    builder = builder.header("content-type", "application/json");
-    if let Some(auth) = headers.get("authorization") {
-        builder = builder.header("authorization", auth);
-    }
-    let resp = router
-        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, String::from_utf8_lossy(&bytes).to_string())
+    send("PATCH", uri, headers, state, Some(body)).await
+}
+
+async fn put_json(
+    uri: &str,
+    headers: &HeaderMap,
+    state: &AppState,
+    body: Value,
+) -> (StatusCode, String) {
+    send("PUT", uri, headers, state, Some(body)).await
 }
 
 /// Агент пользователя `user_id` в теле запроса `/agents`.
-fn agent_json(user_id: i64) -> serde_json::Value {
-    serde_json::json!({
+fn agent_json(user_id: i64) -> Value {
+    json!({
         "user_id": user_id,
         "description": format!("Правила {user_id}"),
         "max_iterations": 3,
@@ -196,16 +183,14 @@ fn agent_json(user_id: i64) -> serde_json::Value {
 /// админ (`root`, он становится её членом) и добавляет пользователя. Имя
 /// уникально. Возвращает id команды.
 async fn create_team(headers: &HeaderMap, state: &AppState) -> i64 {
-    let admin = auth_headers("root", &["admin"]);
-    let (status, body) = post_json(
+    let admin = admin();
+    let team = create(
         "/teams",
         &admin,
-        state.clone(),
-        serde_json::json!({"name": format!("team-{}", uuid::Uuid::new_v4())}),
+        state,
+        json!({"name": format!("team-{}", uuid::Uuid::new_v4())}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let team = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
     let user = user_id(state, headers).await;
     if user != user_id(state, &admin).await {
         join_team(state, team, user).await;
@@ -217,9 +202,9 @@ async fn create_team(headers: &HeaderMap, state: &AppState) -> i64 {
 async fn join_team(state: &AppState, team: i64, user: i64) {
     let (status, body) = post_json(
         &format!("/teams/{team}/members"),
-        &auth_headers("root", &["admin"]),
-        state.clone(),
-        serde_json::json!({ "user_id": user }),
+        &admin(),
+        state,
+        json!({ "user_id": user }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -227,30 +212,19 @@ async fn join_team(state: &AppState, team: i64, user: i64) {
 
 /// Глобальный админ заводит бота с именем `name`; возвращает его id.
 async fn create_bot(state: &AppState, name: &str) -> i64 {
-    let (status, body) = post_json(
-        "/users",
-        &auth_headers("root", &["admin"]),
-        state.clone(),
-        serde_json::json!({ "name": name }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    json_get(&body, &["id"]).unwrap().as_i64().unwrap()
+    create("/users", &admin(), state, json!({ "name": name })).await
 }
 
 /// id пользователя по логину (пользователь заводится первым запросом с его
 /// токеном — см. `auth_headers`).
 async fn user_id(state: &AppState, headers: &HeaderMap) -> i64 {
-    let (_, body) = get("/users/me", headers, state.clone()).await;
-    json_get(&body, &["id"]).unwrap().as_i64().unwrap()
+    let (_, body) = get("/users/me", headers, state).await;
+    parse(&body)["id"].as_i64().unwrap()
 }
 
-fn json_get(body: &str, path: &[&str]) -> Option<serde_json::Value> {
-    let mut v = serde_json::from_str::<serde_json::Value>(body).ok()?;
-    for key in path {
-        v = v.get(*key)?.clone();
-    }
-    Some(v)
+/// Тело ответа как JSON.
+fn parse(body: &str) -> Value {
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("не JSON ({e}): {body}"))
 }
 
 /// Чат пользователя `headers` в его собственном новом проекте; возвращает id.
@@ -264,21 +238,21 @@ async fn create_team_chat(headers: &HeaderMap, state: &AppState, team: i64) -> i
     let (status, body) = post_json(
         "/projects",
         headers,
-        state.clone(),
-        serde_json::json!({"name": format!("p-{}", uuid::Uuid::new_v4()), "team_id": team}),
+        state,
+        json!({"name": format!("p-{}", uuid::Uuid::new_v4()), "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let project = json_get(&body, &["id"]).unwrap();
+    let project = parse(&body)["id"].clone();
     let (status, body) = post_json(
         "/sessions",
         headers,
-        state.clone(),
-        serde_json::json!({"project_id": project, "title": "s"}),
+        state,
+        json!({"project_id": project, "title": "s"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    json_get(&body, &["id"]).unwrap().as_i64().unwrap()
+    parse(&body)["id"].as_i64().unwrap()
 }
 
 /// Отправить сообщение в чат и вернуть тело ответа.
@@ -291,8 +265,8 @@ async fn send_chat_message(
     post_json(
         &format!("/chats/{chat_id}/messages"),
         headers,
-        state.clone(),
-        serde_json::json!({"body": body}),
+        state,
+        json!({"body": body}),
     )
     .await
 }

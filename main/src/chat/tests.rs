@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::{chat_store, human, say};
 
 #[test]
 fn parses_commands() {
@@ -24,143 +25,68 @@ fn finds_shortcut_names_once_in_order() {
 
 #[tokio::test]
 async fn chatstore_opens_db() {
-    let path =
-        crate::testing::temp_dir().join(format!("aga_chat_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+    let store = chat_store().await;
     let users = store.list_users().await.unwrap();
     assert!(!users.is_empty());
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn participant_sees_all_sessions() {
-    let path =
-        crate::testing::temp_dir().join(format!("aga_chat_see_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let participant = store
-        .insert_user("bob", "human", false, None, None)
-        .await
-        .unwrap();
-    let alice = store
-        .insert_user("alice", "human", false, None, None)
-        .await
-        .unwrap();
-    let carol = store
-        .insert_user("carol", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let participant = human(&store, "bob").await;
+    let alice = human(&store, "alice").await;
+    let carol = human(&store, "carol").await;
     let c1 = store.open_session(1, Some("s1"), alice).await.unwrap();
     let c2 = store.open_session(1, Some("s2"), carol).await.unwrap();
     let chats = store.list_chats_for_user(participant).await.unwrap();
     assert!(chats.iter().any(|c| c.id == c1.id));
     assert!(chats.iter().any(|c| c.id == c2.id));
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn session_closed_only_by_owner() {
-    let path =
-        crate::testing::temp_dir().join(format!("aga_chat_owner_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let owner = store
-        .insert_user("owner", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let owner = human(&store, "owner").await;
     let chat = store.open_session(1, Some("s"), owner).await.unwrap();
     store.close_session(chat.id, owner).await.unwrap();
     assert_eq!(
         store.get_chat(chat.id).await.unwrap().unwrap().state,
         "CLOSED"
     );
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn participant_cannot_close_foreign_session() {
-    let path = crate::testing::temp_dir()
-        .join(format!("aga_chat_foreign_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let owner = store
-        .insert_user("owner", "human", false, None, None)
-        .await
-        .unwrap();
-    let other = store
-        .insert_user("other", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let owner = human(&store, "owner").await;
+    let other = human(&store, "other").await;
     let chat = store.open_session(1, Some("s"), owner).await.unwrap();
     let err = store.close_session(chat.id, other).await.unwrap_err();
     assert!(matches!(err, SessionError::Forbidden));
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn session_project_is_direct() {
-    let path = crate::testing::temp_dir().join(format!(
-        "aga_chat_sessproj_test_{}.db",
-        uuid::Uuid::new_v4()
-    ));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let user = store
-        .insert_user("bob", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let user = human(&store, "bob").await;
     // Проект чата (и его нитей) достаётся напрямую из sessions.
     let first = store.open_session(1, Some("s1"), user).await.unwrap();
     let second = store.open_session(2, Some("s2"), user).await.unwrap();
     assert_eq!(store.project_id_for_chat(first.id).await.unwrap(), Some(1));
     assert_eq!(store.project_id_for_chat(second.id).await.unwrap(), Some(2));
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
-async fn chat_fixture() -> (ChatStore, std::path::PathBuf, i64) {
-    let path = crate::testing::temp_dir()
-        .join(format!("aga_chat_thread_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let user = store
-        .insert_user("bob", "human", false, None, None)
-        .await
-        .unwrap();
-    (store, path, user)
+async fn chat_fixture() -> (ChatStore, i64) {
+    let store = chat_store().await;
+    let user = human(&store, "bob").await;
+    (store, user)
 }
 
 #[tokio::test]
 async fn thread_starts_from_message_with_title_on_first_message() {
-    let (store, path, user) = chat_fixture().await;
+    let (store, user) = chat_fixture().await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
-    let msg = store
-        .send_message(root.id, user, "задача", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = say(&store, root.id, user, "задача").await;
     let (thread, first) = store
         .start_thread(root.id, msg.id, "Обсуждение", "Что падает?", "", user)
         .await
@@ -176,20 +102,13 @@ async fn thread_starts_from_message_with_title_on_first_message() {
     assert_eq!(first.title.as_deref(), Some("Обсуждение"));
     assert_eq!(first.body, "Что падает?");
     assert_eq!(first.parent_id, Some(msg.id));
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn one_message_spawns_several_threads() {
-    let (store, path, user) = chat_fixture().await;
+    let (store, user) = chat_fixture().await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
-    let msg = store
-        .send_message(root.id, user, "задача", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = say(&store, root.id, user, "задача").await;
     store
         .start_thread(root.id, msg.id, "Разбор демо", "Первое.", "", user)
         .await
@@ -211,21 +130,14 @@ async fn one_message_spawns_several_threads() {
     }
     assert!(titles.contains(&"Разбор демо".to_string()));
     assert!(titles.contains(&"Таймеры".to_string()));
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn threads_not_listed_for_user() {
-    let (store, path, user) = chat_fixture().await;
+    let (store, user) = chat_fixture().await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
     let other = store.open_session(1, Some("g"), user).await.unwrap();
-    let msg = store
-        .send_message(root.id, user, "задача", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = say(&store, root.id, user, "задача").await;
     store
         .start_thread(root.id, msg.id, "Обсуждение", "Что падает?", "", user)
         .await
@@ -237,34 +149,20 @@ async fn threads_not_listed_for_user() {
     assert!(ids.contains(&root.id));
     assert!(ids.contains(&other.id));
     assert_eq!(ids.len(), 2);
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn post_to_parent_puts_copy_with_thread_link() {
-    let (store, path, user) = chat_fixture().await;
-    let other = store
-        .insert_user("alice", "human", false, None, None)
-        .await
-        .unwrap();
+    let (store, user) = chat_fixture().await;
+    let other = human(&store, "alice").await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
-    let msg = store
-        .send_message(root.id, user, "задача", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = say(&store, root.id, user, "задача").await;
     let (thread, _) = store
         .start_thread(root.id, msg.id, "Обсуждение", "Что падает?", "", user)
         .await
         .unwrap()
         .unwrap();
-    let reply = store
-        .send_message(thread.id, other, "Гоняю run-tests.", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let reply = say(&store, thread.id, other, "Гоняю run-tests.").await;
     let copy = store.post_to_parent(reply.id).await.unwrap().unwrap();
     // Копия в ленте родителя со ссылкой на сообщение-источник нити;
     // оригинал остаётся в нити.
@@ -274,30 +172,19 @@ async fn post_to_parent_puts_copy_with_thread_link() {
     assert_eq!(copy.thread_of_id, Some(msg.id));
     assert!(store.get_message(reply.id).await.unwrap().is_some());
     assert_eq!(store.list_messages(thread.id).await.unwrap().len(), 2);
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn nested_thread_spawns_from_message_inside_thread() {
-    let (store, path, user) = chat_fixture().await;
+    let (store, user) = chat_fixture().await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
-    let msg = store
-        .send_message(root.id, user, "задача", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = say(&store, root.id, user, "задача").await;
     let (thread, _) = store
         .start_thread(root.id, msg.id, "Первая", "тело", "", user)
         .await
         .unwrap()
         .unwrap();
-    let tmsg = store
-        .send_message(thread.id, user, "внутри", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let tmsg = say(&store, thread.id, user, "внутри").await;
     // Вложенная нить: начинается от сообщения внутри нити, родитель — нить.
     let (nested, _) = store
         .start_thread(thread.id, tmsg.id, "Вторая", "глубже", "", user)
@@ -308,21 +195,14 @@ async fn nested_thread_spawns_from_message_inside_thread() {
     assert_eq!(nested.level, 2);
     assert_eq!(nested.start_message_id, Some(tmsg.id));
     assert_eq!(nested.root_id, root.id);
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn thread_depth_limited_to_max_level() {
-    let (store, path, user) = chat_fixture().await;
+    let (store, user) = chat_fixture().await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
     let mut parent = root.clone();
-    let mut origin = store
-        .send_message(root.id, user, "start", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut origin = say(&store, root.id, user, "start").await;
     // Допустимо до max_chat_level() уровней вложенности.
     for _ in 0..crate::chat::max_chat_level() {
         let (thread, _) = store
@@ -331,11 +211,7 @@ async fn thread_depth_limited_to_max_level() {
             .unwrap()
             .unwrap();
         parent = thread;
-        origin = store
-            .send_message(parent.id, user, "сообщение", "", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        origin = say(&store, parent.id, user, "сообщение").await;
     }
     // Следующий уровень за пределом не создаётся.
     assert!(store
@@ -343,29 +219,14 @@ async fn thread_depth_limited_to_max_level() {
         .await
         .unwrap()
         .is_none());
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
 async fn thread_accepts_at_most_max_messages_root_chat_unlimited() {
-    let path =
-        crate::testing::temp_dir().join(format!("aga_chat_limit_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let alice = store
-        .insert_user("alice", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let alice = human(&store, "alice").await;
     let chat = store.open_session(1, Some("s"), alice).await.unwrap();
-    let source = store
-        .send_message(chat.id, alice, "тема", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let source = say(&store, chat.id, alice, "тема").await;
     let (thread, _) = store
         .start_thread(chat.id, source.id, "нить", "первое", "", alice)
         .await
@@ -392,15 +253,8 @@ async fn thread_accepts_at_most_max_messages_root_chat_unlimited() {
         .is_none());
     // Корневой чат не ограничен.
     for _ in 0..max_thread_messages() {
-        store
-            .send_message(chat.id, alice, "x", "", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        say(&store, chat.id, alice, "x").await;
     }
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -423,65 +277,45 @@ fn mentions_are_words_starting_with_at() {
 
 // === Станции: папки и окружение ===
 
-async fn station_fixture() -> (ChatStore, std::path::PathBuf, i64, i64, i64) {
-    let path = crate::testing::temp_dir()
-        .join(format!("aga_chat_station_test_{}.db", uuid::Uuid::new_v4()));
-    let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-        .await
-        .unwrap();
-    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-    let alice = store
-        .insert_user("alice", "human", false, None, None)
-        .await
-        .unwrap();
-    let bob = store
-        .insert_user("bob", "human", false, None, None)
-        .await
-        .unwrap();
+async fn station_fixture() -> (ChatStore, i64, i64, i64) {
+    let store = chat_store().await;
+    let alice = human(&store, "alice").await;
+    let bob = human(&store, "bob").await;
     let ws = store.create_workstation("w1").await.unwrap();
     store.set_workstation_state(ws.id, "ready").await.unwrap();
-    (store, path, ws.id, alice, bob)
-}
-
-fn cleanup_db(path: &std::path::Path) {
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-    let _ = std::fs::remove_file(path);
+    (store, ws.id, alice, bob)
 }
 
 #[tokio::test]
 async fn station_has_no_holder() {
-    let (store, path, ws, _alice, _bob) = station_fixture().await;
+    let (store, ws, _, _) = station_fixture().await;
     let json = serde_json::to_value(store.get_workstation(ws).await.unwrap().unwrap()).unwrap();
     assert!(json.get("holder_id").is_none(), "{json}");
     assert!(json.get("holder_name").is_none(), "{json}");
-    cleanup_db(&path);
 }
 
 #[tokio::test]
 async fn station_has_no_full_access_guests() {
-    let (store, path, ws, _alice, bob) = station_fixture().await;
+    let (store, ws, _, bob) = station_fixture().await;
     // Без выданных папок пользователь на станции не работает — гостей нет.
     assert!(matches!(
         store.station_access(ws, bob).await,
         Err(StationError::NotYours)
     ));
-    cleanup_db(&path);
 }
 
 #[tokio::test]
 async fn station_is_not_tied_to_project_or_chat() {
-    let (store, path, ws, _alice, _bob) = station_fixture().await;
+    let (store, ws, _, _) = station_fixture().await;
     let json = serde_json::to_value(store.get_workstation(ws).await.unwrap().unwrap()).unwrap();
     for field in ["project_id", "project_name", "taken_chat_id"] {
         assert!(json.get(field).is_none(), "{field}: {json}");
     }
-    cleanup_db(&path);
 }
 
 #[tokio::test]
 async fn admin_agent_grants_ordinary_agent_folder_access() {
-    let (store, path, ws, _alice, bob) = station_fixture().await;
+    let (store, ws, _, bob) = station_fixture().await;
     let folder = store.grant_folder(ws, bob, "/work/project").await.unwrap();
     assert_eq!(folder, "/work/project");
     assert_eq!(
@@ -491,12 +325,11 @@ async fn admin_agent_grants_ordinary_agent_folder_access() {
             folders: vec!["/work/project".into()]
         }
     );
-    cleanup_db(&path);
 }
 
 #[tokio::test]
 async fn ordinary_agent_can_receive_several_folders_on_station() {
-    let (store, path, ws, _alice, bob) = station_fixture().await;
+    let (store, ws, _, bob) = station_fixture().await;
     store.grant_folder(ws, bob, "/work/project").await.unwrap();
     store.grant_folder(ws, bob, "/var/log/app").await.unwrap();
     assert_eq!(
@@ -506,35 +339,32 @@ async fn ordinary_agent_can_receive_several_folders_on_station() {
             folders: vec!["/var/log/app".into(), "/work/project".into()]
         }
     );
-    cleanup_db(&path);
 }
 
 #[tokio::test]
 async fn admin_agent_revokes_granted_folder_access() {
-    let (store, path, ws, _alice, bob) = station_fixture().await;
+    let (store, ws, _, bob) = station_fixture().await;
     store.grant_folder(ws, bob, "/work/project").await.unwrap();
     assert!(store.revoke_folder(ws, bob, "/work/project").await.unwrap());
     assert!(matches!(
         store.station_access(ws, bob).await,
         Err(StationError::NotYours)
     ));
-    cleanup_db(&path);
 }
 
 #[tokio::test]
 async fn folder_can_be_anywhere_on_station() {
-    let (store, path, ws, _alice, bob) = station_fixture().await;
+    let (store, ws, _, bob) = station_fixture().await;
     store.grant_folder(ws, bob, "/var/log/app").await.unwrap();
     assert!(matches!(
         store.grant_folder(ws, bob, "relative").await,
         Err(StationError::BadFolder(_))
     ));
-    cleanup_db(&path);
 }
 
 #[tokio::test]
 async fn station_environment_and_secrets_are_stored_per_station() {
-    let (store, path, ws, alice, _bob) = station_fixture().await;
+    let (store, ws, alice, _) = station_fixture().await;
     store
         .set_station_env(ws, 1, "MODE", "dev", false, alice)
         .await
@@ -554,19 +384,6 @@ async fn station_environment_and_secrets_are_stored_per_station() {
         store.station_secret_values(ws).await.unwrap(),
         vec!["secret-value".to_string()]
     );
-    cleanup_db(&path);
-}
-
-/// Хранилище во временной БД и путь к ней.
-async fn overview_store() -> (ChatStore, std::path::PathBuf) {
-    let path = crate::testing::temp_dir().join(format!("aga_overview_{}.db", uuid::Uuid::new_v4()));
-    (ChatStore::new(path.to_str().unwrap()).await.unwrap(), path)
-}
-
-fn drop_db(path: &std::path::Path) {
-    for suffix in ["-wal", "-shm", ""] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
 }
 
 #[test]
@@ -592,17 +409,10 @@ fn chat_title_comes_from_first_line_without_leading_mentions() {
 
 #[tokio::test]
 async fn message_time_is_when_it_was_written_not_when_it_was_read() {
-    let (store, path) = overview_store().await;
-    let alice = store
-        .insert_user("alice", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let alice = human(&store, "alice").await;
     let chat = store.open_session(1, Some("c"), alice).await.unwrap();
-    let msg = store
-        .send_message(chat.id, alice, "старое", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = say(&store, chat.id, alice, "старое").await;
     sqlx::query("UPDATE messages SET created_at = '2026-01-02 03:04:05' WHERE id = ?")
         .bind(msg.id)
         .execute(&store.pool)
@@ -610,25 +420,17 @@ async fn message_time_is_when_it_was_written_not_when_it_was_read() {
         .unwrap();
     let msg = store.get_message(msg.id).await.unwrap().unwrap();
     assert_eq!(msg.created_at.to_rfc3339(), "2026-01-02T03:04:05+00:00");
-    drop_db(&path);
 }
 
 #[tokio::test]
 async fn untitled_chat_is_named_after_first_message_and_keeps_the_name() {
-    let (store, path) = overview_store().await;
-    let alice = store
-        .insert_user("alice", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let alice = human(&store, "alice").await;
     let untitled = store.open_session(1, None, alice).await.unwrap();
     let titled = store.open_session(1, Some("Своё"), alice).await.unwrap();
     for chat in [untitled.id, titled.id] {
         for body in ["@bob почини тесты", "и ещё одно"] {
-            store
-                .send_message(chat, alice, body, "", None, None)
-                .await
-                .unwrap()
-                .unwrap();
+            say(&store, chat, alice, body).await;
         }
     }
     let title = |id| {
@@ -637,26 +439,15 @@ async fn untitled_chat_is_named_after_first_message_and_keeps_the_name() {
     };
     assert_eq!(title(untitled.id).await, "почини тесты");
     assert_eq!(title(titled.id).await, "Своё");
-    drop_db(&path);
 }
 
 #[tokio::test]
 async fn overview_counts_threads_in_the_root_and_skips_steps() {
-    let (store, path) = overview_store().await;
-    let alice = store
-        .insert_user("alice", "human", false, None, None)
-        .await
-        .unwrap();
-    let bob = store
-        .insert_user("bob", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let alice = human(&store, "alice").await;
+    let bob = human(&store, "bob").await;
     let chat = store.open_session(1, Some("c"), alice).await.unwrap();
-    let first = store
-        .send_message(chat.id, bob, "привет", "", None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let first = say(&store, chat.id, bob, "привет").await;
     let (thread, _) = store
         .start_thread(chat.id, first.id, "Нить", "в нити", "", bob)
         .await
@@ -697,20 +488,13 @@ async fn overview_counts_threads_in_the_root_and_skips_steps() {
         .unwrap()
         .unwrap();
     assert_eq!(unread(bob).await, 1);
-    drop_db(&path);
 }
 
 #[tokio::test]
 async fn chat_not_opened_by_an_outsider_has_no_unread() {
-    let (store, path) = overview_store().await;
-    let alice = store
-        .insert_user("alice", "human", false, None, None)
-        .await
-        .unwrap();
-    let ivan = store
-        .insert_user("ivan", "human", false, None, None)
-        .await
-        .unwrap();
+    let store = chat_store().await;
+    let alice = human(&store, "alice").await;
+    let ivan = human(&store, "ivan").await;
     let chat = store.open_session(1, Some("c"), alice).await.unwrap();
     let send = || store.send_message(chat.id, alice, "текст", "", None, None);
     let seen = send().await.unwrap().unwrap();
@@ -719,5 +503,4 @@ async fn chat_not_opened_by_an_outsider_has_no_unread() {
     store.mark_read(chat.id, ivan, seen.id).await.unwrap();
     send().await.unwrap().unwrap();
     assert_eq!(store.unread_counts(ivan).await.unwrap()[&chat.id], 1);
-    drop_db(&path);
 }

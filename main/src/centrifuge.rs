@@ -279,6 +279,7 @@ impl CentrifugeClient {
 mod tests {
     use super::*;
     use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+    use serde_json::Value;
 
     fn config() -> CentrifugeConfig {
         CentrifugeConfig {
@@ -293,7 +294,7 @@ mod tests {
     fn connection_jwt_has_sub_and_common_channel() {
         let client = CentrifugeClient::from_config(&config());
         let token = client.connection_jwt(42).unwrap();
-        let data = decode::<serde_json::Value>(
+        let data = decode::<Value>(
             &token,
             &DecodingKey::from_secret(b"secret"),
             &Validation::new(Algorithm::HS256),
@@ -311,7 +312,7 @@ mod tests {
         let token = client
             .subscriber_jwt(&["user:5".to_string(), "user:9".to_string()])
             .unwrap();
-        let data = decode::<serde_json::Value>(
+        let data = decode::<Value>(
             &token,
             &DecodingKey::from_secret(b"secret"),
             &Validation::new(Algorithm::HS256),
@@ -326,8 +327,7 @@ mod tests {
 
     #[test]
     fn sse_connect_request_carries_token_as_json() {
-        let req: serde_json::Value =
-            serde_json::from_str(&sse_connect_request("abc.def.ghi")).unwrap();
+        let req: Value = serde_json::from_str(&sse_connect_request("abc.def.ghi")).unwrap();
         assert_eq!(req["token"], "abc.def.ghi");
     }
 
@@ -397,7 +397,7 @@ mod tests {
             axum::routing::post(move |req: axum::extract::Request| {
                 let sink = sink.clone();
                 async move {
-                    let body: serde_json::Value = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    let body: Value = axum::body::to_bytes(req.into_body(), usize::MAX)
                         .await
                         .ok()
                         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -405,22 +405,18 @@ mod tests {
                     if let Some(channel) = body["params"]["channel"].as_str() {
                         sink.lock().unwrap().push(channel.to_string());
                     }
-                    axum::Json(serde_json::json!({ "result": {} }))
+                    axum::Json(json!({ "result": {} }))
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = CentrifugeClient::from_config(&CentrifugeConfig {
-            api_url: format!("http://{addr}"),
+            api_url: crate::testing::serve(app).await,
             api_key: "key".into(),
             secret: "secret".into(),
             channel: "common".into(),
         });
         client.publish_message(42, 7, 5).await;
         let channels = recorded.lock().unwrap().clone();
-        server.abort();
         assert!(channels.contains(&"common".to_string()), "{channels:?}");
         assert!(channels.contains(&"chat:42".to_string()), "{channels:?}");
         assert!(channels.contains(&"user:5".to_string()), "{channels:?}");
@@ -431,7 +427,7 @@ mod tests {
         // Публикация без конфига — no-op: вета не должно быть даже при вызове.
         let client = CentrifugeClient::disabled();
         client.publish_message(1, 2, 3).await;
-        client.publish("any", serde_json::json!({})).await;
+        client.publish("any", json!({})).await;
         assert_eq!(client.channel(), "common");
     }
 }

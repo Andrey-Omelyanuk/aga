@@ -192,22 +192,8 @@ fn message_size(m: &Message) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    async fn stores() -> (ChatStore, std::path::PathBuf) {
-        let path =
-            crate::testing::temp_dir().join(format!("aga_ctx_test_{}.db", uuid::Uuid::new_v4()));
-        let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-            .await
-            .unwrap();
-        let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
-        (store, path)
-    }
-
-    fn cleanup(path: &std::path::Path) {
-        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-        let _ = std::fs::remove_file(path);
-    }
+    use crate::testing::{chat_store, human, say};
+    use serde_json::json;
 
     fn roles(ctx: &[Message]) -> Vec<&str> {
         ctx.iter().map(|m| m.role.as_str()).collect()
@@ -215,19 +201,10 @@ mod tests {
 
     #[tokio::test]
     async fn own_messages_are_assistant_others_are_named_users() {
-        let (store, path) = stores().await;
-        let alice = store
-            .insert_user("alice", "human", false, None, None)
-            .await
-            .unwrap();
-        let bob = store
-            .insert_user("bob", "human", false, None, None)
-            .await
-            .unwrap();
-        let carol = store
-            .insert_user("carol", "human", false, None, None)
-            .await
-            .unwrap();
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bob = human(&store, "bob").await;
+        let carol = human(&store, "carol").await;
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let send = |author: i64, body: &'static str| {
             let store = store.clone();
@@ -256,24 +233,16 @@ mod tests {
         // Сообщение-триггер — последнее и помечено; скрытая часть не входит.
         assert_eq!(ctx[3].content, "alice → тебе: @bob готово?");
         assert!(ctx.iter().all(|m| !m.content.contains("заметка")));
-        cleanup(&path);
     }
 
     #[tokio::test]
     async fn own_steps_become_tool_calls_old_ones_without_output() {
-        let (store, path) = stores().await;
-        let alice = store
-            .insert_user("alice", "human", false, None, None)
-            .await
-            .unwrap();
-        let bot = store
-            .insert_user("bot", "human", false, None, None)
-            .await
-            .unwrap();
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         for i in 0..(STEPS_WITH_OUTPUT + 1) {
-            let call =
-                serde_json::json!({"name": "shell", "arguments": {"command": format!("ls {i}")}});
+            let call = json!({"name": "shell", "arguments": {"command": format!("ls {i}")}});
             store
                 .send_step(
                     chat.id,
@@ -287,7 +256,7 @@ mod tests {
                 .unwrap();
         }
         // Чужой шаг — просто сообщение участника, без вывода.
-        let foreign = serde_json::json!({"name": "shell", "arguments": {"command": "pwd"}});
+        let foreign = json!({"name": "shell", "arguments": {"command": "pwd"}});
         store
             .send_step(
                 chat.id,
@@ -299,11 +268,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let trigger = store
-            .send_message(chat.id, alice, "@bot дальше", "", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let trigger = say(&store, chat.id, alice, "@bot дальше").await;
 
         let ctx = build_context(&store, chat.id, bot, trigger.id, true)
             .await
@@ -327,26 +292,15 @@ mod tests {
         assert_eq!(ctx[0].content, "```bash\nls 0\n```");
         assert_eq!(ctx[1].role, "user");
         assert_eq!(ctx[1].content, "$ ls 0\n(вывод опущен)");
-        cleanup(&path);
     }
 
     #[tokio::test]
     async fn thread_context_starts_with_source_message_and_title() {
-        let (store, path) = stores().await;
-        let alice = store
-            .insert_user("alice", "human", false, None, None)
-            .await
-            .unwrap();
-        let bot = store
-            .insert_user("bot", "human", false, None, None)
-            .await
-            .unwrap();
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
-        let source = store
-            .send_message(chat.id, alice, "Нужен новый API", "", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let source = say(&store, chat.id, alice, "Нужен новый API").await;
         let (thread, first) = store
             .start_thread(
                 chat.id,
@@ -359,11 +313,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let trigger = store
-            .send_message(thread.id, alice, "id и сумма", "", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let trigger = say(&store, thread.id, alice, "id и сумма").await;
         let ctx = build_context(&store, thread.id, bot, trigger.id, true)
             .await
             .unwrap();
@@ -375,20 +325,13 @@ mod tests {
         assert_eq!(ctx[1].content, "«API заказов»\n@alice какие поля?");
         assert_eq!(ctx[2].content, "alice → тебе: id и сумма");
         let _ = first;
-        cleanup(&path);
     }
 
     #[tokio::test]
     async fn budget_keeps_newest_messages_and_marks_cut() {
-        let (store, path) = stores().await;
-        let alice = store
-            .insert_user("alice", "human", false, None, None)
-            .await
-            .unwrap();
-        let bot = store
-            .insert_user("bot", "human", false, None, None)
-            .await
-            .unwrap();
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let big = "x".repeat(BUDGET_CHARS / 3);
         for i in 0..5 {
@@ -397,11 +340,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let trigger = store
-            .send_message(chat.id, alice, "@bot итог?", "", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let trigger = say(&store, chat.id, alice, "@bot итог?").await;
         let ctx = build_context(&store, chat.id, bot, trigger.id, true)
             .await
             .unwrap();
@@ -411,31 +350,20 @@ mod tests {
         assert!(ctx[ctx.len() - 2].content.starts_with("alice: 4"));
         assert!(!ctx.iter().any(|m| m.content.starts_with("alice: 0")));
         assert_eq!(ctx.last().unwrap().content, "alice → тебе: @bot итог?");
-        cleanup(&path);
     }
 
     #[tokio::test]
     async fn own_station_step_comes_back_with_its_station() {
-        let (store, path) = stores().await;
-        let alice = store
-            .insert_user("alice", "human", false, None, None)
-            .await
-            .unwrap();
-        let bot = store
-            .insert_user("bot", "human", false, None, None)
-            .await
-            .unwrap();
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
-        let call = serde_json::json!({"name": "shell", "arguments": {"command": "make", "station": "ws-3"}});
+        let call = json!({"name": "shell", "arguments": {"command": "make", "station": "ws-3"}});
         store
             .send_step(chat.id, bot, "ws-3$ make", "ok", &call.to_string(), "agent")
             .await
             .unwrap();
-        let trigger = store
-            .send_message(chat.id, alice, "@bot дальше", "", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let trigger = say(&store, chat.id, alice, "@bot дальше").await;
         // Нативный режим: станция — в аргументах вызова.
         let ctx = build_context(&store, chat.id, bot, trigger.id, true)
             .await
@@ -450,6 +378,5 @@ mod tests {
             .unwrap();
         assert_eq!(ctx[0].content, "```sh ws-3\nmake\n```");
         assert_eq!(ctx[1].content, "$ make\nok");
-        cleanup(&path);
     }
 }

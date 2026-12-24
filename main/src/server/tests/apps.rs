@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Приложение: на любой запрос отвечает тем, что получил, — своим именем,
 /// методом, путём, заголовками и телом. Возвращает порт.
-async fn app(name: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
+async fn app(name: &'static str) -> u16 {
     let echo = move |request: axum::extract::Request| async move {
         let (parts, body) = request.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
@@ -27,11 +27,8 @@ async fn app(name: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
             ),
         )
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let router = axum::Router::new().fallback(echo);
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (port, handle)
+    let url = crate::testing::serve(axum::Router::new().fallback(echo)).await;
+    url.rsplit(':').next().unwrap().parse().unwrap()
 }
 
 /// Порт, на котором никто не слушает.
@@ -56,80 +53,61 @@ async fn open(state: &AppState, host: &str, path: &str) -> (StatusCode, String) 
     ask(state, request.body(Body::empty()).unwrap()).await
 }
 
-async fn ask(state: &AppState, request: Request<Body>) -> (StatusCode, String) {
-    let resp = create_router(state.clone()).oneshot(request).await.unwrap();
-    let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, String::from_utf8_lossy(&bytes).to_string())
-}
-
 #[tokio::test]
 async fn link_opens_without_login_to_aga() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (port, server) = app("shop").await;
+    let port = app("shop").await;
     publish(&state, project, "shop-demo", port).await;
     // Вход включён: API без токена закрыт, а приложение открывается.
     assert_eq!(open(&state, "api.localhost", "/projects").await.0, 401);
     let (status, body) = open(&state, "shop-demo.app.localhost", "/cart?id=1").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.starts_with("shop\nGET /cart?id=1\n"), "{body}");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn unpublished_app_does_not_open_from_outside_station() {
-    let (state, file) = test_state(true).await;
-    let (_, server) = app("shop").await;
+    let state = test_state(true).await;
+    app("shop").await;
     let (status, body) = open(&state, "shop.app.localhost", "/").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("Здесь ничего не опубликовано"), "{body}");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn several_versions_of_project_open_at_once_each_by_its_link() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (v1, first) = app("first").await;
-    let (v2, second) = app("second").await;
+    let v1 = app("first").await;
+    let v2 = app("second").await;
     publish(&state, project, "shop-v1", v1).await;
     publish(&state, project, "shop-v2", v2).await;
     let (_, body) = open(&state, "shop-v1.app.localhost", "/").await;
     assert!(body.starts_with("first\n"), "{body}");
     let (_, body) = open(&state, "shop-v2.app.localhost", "/").await;
     assert!(body.starts_with("second\n"), "{body}");
-    first.abort();
-    second.abort();
-    cleanup(&file).await;
 }
 
 /// Перевод имени — `on_request_name_moves_to_another_version_and_link_stays`
 /// (рантайм); здесь — что прежняя ссылка открывает уже новую версию.
 #[tokio::test]
 async fn moved_name_opens_new_version_by_the_same_link() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (v1, first) = app("first").await;
-    let (v2, second) = app("second").await;
+    let v1 = app("first").await;
+    let v2 = app("second").await;
     publish(&state, project, "shop", v1).await;
     assert_eq!(publish(&state, project, "shop", v2).await, Published::Moved);
     let (_, body) = open(&state, "shop.app.localhost", "/").await;
     assert!(body.starts_with("second\n"), "{body}");
-    first.abort();
-    second.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn form_sent_by_link_reaches_app_whole() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (port, server) = app("shop").await;
+    let port = app("shop").await;
     publish(&state, project, "shop", port).await;
     // Больше предела тела у ручек API (2 МБ у axum).
     let form = "x".repeat(3 * 1024 * 1024);
@@ -153,8 +131,6 @@ async fn form_sent_by_link_reaches_app_whole() {
     // Заголовки одного соединения дальше ядра не уходят.
     assert!(!head.contains("x-hop"), "{head}");
     assert!(sent == form, "тело: {} байт", sent.len());
-    server.abort();
-    cleanup(&file).await;
 }
 
 /// Приложение, которое переходит на WebSocket и возвращает байты заглавными.
@@ -195,10 +171,10 @@ async fn read_head(socket: &mut tokio::net::TcpStream) -> String {
 
 #[tokio::test]
 async fn app_websocket_works_by_link() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     publish(&state, project, "shop", upgrading_app().await).await;
-    let (url, core) = serve(&state).await;
+    let url = serve(&state).await;
     let mut socket = tokio::net::TcpStream::connect(url.trim_start_matches("http://"))
         .await
         .unwrap();
@@ -219,15 +195,13 @@ async fn app_websocket_works_by_link() {
         socket.read_exact(&mut reply).await.unwrap();
         assert_eq!(String::from_utf8(reply).unwrap(), word.to_uppercase());
     }
-    core.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn aga_api_is_unavailable_at_publication_address() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (port, server) = app("shop").await;
+    let port = app("shop").await;
     publish(&state, project, "shop", port).await;
     let api = [
         "/healthz",
@@ -260,26 +234,22 @@ async fn aga_api_is_unavailable_at_publication_address() {
     }
     let (status, _) = ask(&state, request.body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn after_unpublish_link_does_not_open() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (port, server) = app("shop").await;
+    let port = app("shop").await;
     publish(&state, project, "shop", port).await;
     assert_eq!(open(&state, "shop.app.localhost", "/").await.0, 200);
     assert!(state.platform.unpublish("shop").await.unwrap());
     assert_eq!(open(&state, "shop.app.localhost", "/").await.0, 404);
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn link_to_stopped_app_says_it_does_not_respond() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     publish(&state, project, "shop", silent_port().await).await;
     let (status, body) = open(&state, "shop.app.localhost", "/").await;
@@ -288,46 +258,43 @@ async fn link_to_stopped_app_says_it_does_not_respond() {
         body.contains("Приложение «shop» опубликовано, но сейчас не отвечает"),
         "{body}"
     );
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn publications_made_before_project_freeze_keep_opening() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (port, server) = app("shop").await;
+    let port = app("shop").await;
     publish(&state, project, "shop", port).await;
     let (status, body) = post_json(
         &format!("/projects/{project}/frozen"),
         &admin(),
-        state.clone(),
-        serde_json::json!({ "frozen": true }),
+        &state,
+        json!({ "frozen": true }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(open(&state, "shop.app.localhost", "/").await.0, 200);
-    server.abort();
-    cleanup(&file).await;
 }
 
 /// Публикации проекта, как их видит участник вне его команды.
-async fn project_page(state: &AppState, project: i64) -> serde_json::Value {
-    let carol = auth_headers("carol", &["participant"]);
-    let (status, body) = get(&format!("/projects/{project}/apps"), &carol, state.clone()).await;
+async fn project_page(state: &AppState, project: i64) -> Value {
+    let carol = participant("carol");
+    let (status, body) = get(&format!("/projects/{project}/apps"), &carol, state).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).unwrap()
 }
 
 #[tokio::test]
 async fn any_participant_sees_project_publications_with_links() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (port, server) = app("shop").await;
+    let port = app("shop").await;
     publish(&state, project, "shop-demo", port).await;
     publish(&state, project + 1, "other", port).await;
     assert_eq!(
         project_page(&state, project).await,
-        serde_json::json!([{
+        json!([{
             "name": "shop-demo",
             "url": "http://shop-demo.app.localhost",
             "workstation_id": 1,
@@ -335,24 +302,22 @@ async fn any_participant_sees_project_publications_with_links() {
             "responds": true
         }])
     );
-    let (status, _) = get("/projects/999/apps", &alice(), state.clone()).await;
+    let (status, _) = get("/projects/999/apps", &alice(), &state).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = get(
         &format!("/projects/{project}/apps"),
         &HeaderMap::new(),
-        state.clone(),
+        &state,
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn project_page_shows_which_publications_do_not_respond() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let (port, server) = app("shop").await;
+    let port = app("shop").await;
     publish(&state, project, "live", port).await;
     publish(&state, project, "stopped", silent_port().await).await;
     let page = project_page(&state, project).await;
@@ -368,24 +333,22 @@ async fn project_page_shows_which_publications_do_not_respond() {
         })
         .collect();
     assert_eq!(responds, [("live", true), ("stopped", false)]);
-    server.abort();
-    cleanup(&file).await;
 }
 
 /// Стенд с внешним доменом публикаций.
-async fn external_state() -> (AppState, std::path::PathBuf) {
-    let (mut state, file) = test_state(true).await;
+async fn external_state() -> AppState {
+    let mut state = test_state(true).await;
     state.apps_zone = crate::apps::Zone::parse("https://apps.example.com").unwrap();
-    (state, file)
+    state
 }
 
 /// DNS и доставку трафика до стенда настраивает внешний админ; дальше запрос
 /// приходит с хостом внешнего домена — по нему и открывается приложение.
 #[tokio::test]
 async fn with_external_domain_link_opens_from_another_computer() {
-    let (state, file) = external_state().await;
+    let state = external_state().await;
     let (project, _) = project_with_session(&state).await;
-    let (port, server) = app("shop").await;
+    let port = app("shop").await;
     publish(&state, project, "shop", port).await;
     let page = project_page(&state, project).await;
     assert_eq!(page[0]["url"], "https://shop.apps.example.com");
@@ -393,13 +356,11 @@ async fn with_external_domain_link_opens_from_another_computer() {
     assert_eq!(status, StatusCode::OK, "{body}");
     // TLS сняли до стенда — приложение знает, что снаружи https.
     assert!(body.contains("x-forwarded-proto: https"), "{body}");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn aga_does_not_open_at_external_domain_of_publications() {
-    let (state, file) = external_state().await;
+    let state = external_state().await;
     for host in ["api", "dev", "auth", "pub-sub", "aga"] {
         for path in ["/", "/healthz", "/auth/config", "/projects"] {
             let host = format!("{host}.apps.example.com");
@@ -411,5 +372,4 @@ async fn aga_does_not_open_at_external_domain_of_publications() {
     assert_eq!(open(&state, "apps.example.com", "/healthz").await.0, 404);
     // По своему адресу ядро отвечает как раньше.
     assert_eq!(open(&state, "api.localhost", "/healthz").await.0, 200);
-    cleanup(&file).await;
 }

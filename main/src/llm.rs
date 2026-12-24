@@ -335,6 +335,7 @@ impl LlmClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     fn llm_config(model: &str, api_url: Option<&str>) -> LlmConfig {
         LlmConfig {
@@ -349,15 +350,10 @@ mod tests {
 
     /// Мок LLM-эндпоинта: записывает путь, Authorization и тело запроса,
     /// отвечает фиксированным сообщением `reply`.
-    type RecordedCalls =
-        std::sync::Arc<tokio::sync::Mutex<Vec<(String, Option<String>, serde_json::Value)>>>;
-    async fn mock_llm_server(
-        reply: serde_json::Value,
-    ) -> (String, tokio::task::JoinHandle<()>, RecordedCalls) {
+    type RecordedCalls = std::sync::Arc<tokio::sync::Mutex<Vec<(String, Option<String>, Value)>>>;
+    async fn mock_llm_server(reply: Value) -> (String, RecordedCalls) {
         use std::sync::Arc;
         use tokio::sync::Mutex;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let recorded: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
         let recorded2 = recorded.clone();
         let app = axum::Router::new().route(
@@ -372,26 +368,24 @@ mod tests {
                         .and_then(|h| h.to_str().ok())
                         .map(|s| s.to_string());
                     let uri = req.uri().path().to_string();
-                    let body: serde_json::Value = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    let body: Value = axum::body::to_bytes(req.into_body(), usize::MAX)
                         .await
                         .ok()
                         .and_then(|b| serde_json::from_slice(&b).ok())
                         .unwrap_or_default();
                     recorded.lock().await.push((uri, auth, body));
-                    axum::Json(serde_json::json!({ "choices": [{ "message": reply }] }))
+                    axum::Json(json!({ "choices": [{ "message": reply }] }))
                 }
             }),
         );
-        let handle = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        (format!("http://{addr}/v1"), handle, recorded)
+        let url = crate::testing::serve(app).await;
+        (format!("{url}/v1"), recorded)
     }
 
     #[tokio::test]
     async fn chat_uses_config_url_key_and_model() {
-        let (api_url, server, recorded) =
-            mock_llm_server(serde_json::json!({"role": "assistant", "content": "ok"})).await;
+        let (api_url, recorded) =
+            mock_llm_server(json!({"role": "assistant", "content": "ok"})).await;
         let client = LlmClient::new();
         let mut cfg = llm_config("qwen3:0.6b", Some(&api_url));
         cfg.api_key = Some("conn-key".to_string());
@@ -411,13 +405,12 @@ mod tests {
         assert!(rec[0].2.get("tools").is_none());
         // Параметры генерации по умолчанию.
         assert_eq!(rec[0].2["max_tokens"], DEFAULT_MAX_TOKENS);
-        server.abort();
     }
 
     #[tokio::test]
     async fn chat_uses_connection_max_tokens_and_temperature() {
-        let (api_url, server, recorded) =
-            mock_llm_server(serde_json::json!({"role": "assistant", "content": "ok"})).await;
+        let (api_url, recorded) =
+            mock_llm_server(json!({"role": "assistant", "content": "ok"})).await;
         let mut cfg = llm_config("m", Some(&api_url));
         cfg.max_tokens = Some(8192);
         cfg.temperature = 0.2;
@@ -428,7 +421,6 @@ mod tests {
         let rec = recorded.lock().await;
         assert_eq!(rec[0].2["max_tokens"], 8192);
         assert!((rec[0].2["temperature"].as_f64().unwrap() - 0.2).abs() < 1e-6);
-        server.abort();
     }
 
     /// Мок, который сначала отвечает `failures` раз кодом `status`, потом —
@@ -436,16 +428,10 @@ mod tests {
     async fn flaky_llm_server(
         status: u16,
         failures: usize,
-    ) -> (
-        String,
-        std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        tokio::task::JoinHandle<()>,
-    ) {
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
         let calls = Arc::new(AtomicUsize::new(0));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let counter = calls.clone();
         let app = axum::Router::new().route(
             "/v1/chat/completions",
@@ -456,12 +442,12 @@ mod tests {
                     if n < failures {
                         return (
                             axum::http::StatusCode::from_u16(status).unwrap(),
-                            axum::Json(serde_json::json!({"error": "busy"})),
+                            axum::Json(json!({"error": "busy"})),
                         );
                     }
                     (
                         axum::http::StatusCode::OK,
-                        axum::Json(serde_json::json!({
+                        axum::Json(json!({
                             "choices": [{"message": {"role": "assistant", "content": "ok"}}],
                             "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}
                         })),
@@ -469,15 +455,15 @@ mod tests {
                 }
             }),
         );
-        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (format!("http://{addr}/v1"), calls, handle)
+        let url = crate::testing::serve(app).await;
+        (format!("{url}/v1"), calls)
     }
 
     #[tokio::test]
     async fn rate_limited_and_server_errors_are_retried() {
         use std::sync::atomic::Ordering;
         for status in [429, 503] {
-            let (api_url, calls, server) = flaky_llm_server(status, 2).await;
+            let (api_url, calls) = flaky_llm_server(status, 2).await;
             let reply = LlmClient::new()
                 .with_retry_base(Duration::from_millis(5))
                 .chat(
@@ -497,7 +483,6 @@ mod tests {
                     total_tokens: 15
                 })
             );
-            server.abort();
         }
     }
 
@@ -505,7 +490,7 @@ mod tests {
     async fn retries_are_bounded_and_client_errors_are_not_retried() {
         use std::sync::atomic::Ordering;
         // 503 дольше, чем попыток: ошибка после ATTEMPTS запросов.
-        let (api_url, calls, server) = flaky_llm_server(503, 10).await;
+        let (api_url, calls) = flaky_llm_server(503, 10).await;
         let err = LlmClient::new()
             .with_retry_base(Duration::from_millis(5))
             .chat(
@@ -517,9 +502,8 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("503"), "{err}");
         assert_eq!(calls.load(Ordering::SeqCst), ATTEMPTS as usize);
-        server.abort();
         // 400 — ошибка запроса, повтор не поможет.
-        let (api_url, calls, server) = flaky_llm_server(400, 10).await;
+        let (api_url, calls) = flaky_llm_server(400, 10).await;
         assert!(LlmClient::new()
             .with_retry_base(Duration::from_millis(5))
             .chat(
@@ -530,7 +514,6 @@ mod tests {
             .await
             .is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        server.abort();
     }
 
     #[test]
@@ -545,7 +528,7 @@ mod tests {
     #[tokio::test]
     async fn chat_sends_tools_and_parses_tool_calls() {
         // Ollama отдаёт arguments объектом, OpenAI — строкой: оба читаются строкой.
-        let (api_url, server, recorded) = mock_llm_server(serde_json::json!({
+        let (api_url, recorded) = mock_llm_server(json!({
             "role": "assistant",
             "content": null,
             "tool_calls": [
@@ -558,7 +541,7 @@ mod tests {
         .await;
         let client = LlmClient::new();
         let cfg = llm_config("m", Some(&api_url));
-        let tools = vec![serde_json::json!({"type": "function", "function": {"name": "shell"}})];
+        let tools = vec![json!({"type": "function", "function": {"name": "shell"}})];
         let resp = client
             .chat(&cfg, &[Message::user("hi")], &tools)
             .await
@@ -567,12 +550,10 @@ mod tests {
         assert_eq!(resp.content, "");
         assert_eq!(resp.tool_calls.len(), 2);
         assert_eq!(resp.tool_calls[0].function.arguments, r#"{"command":"ls"}"#);
-        let args: serde_json::Value =
-            serde_json::from_str(&resp.tool_calls[1].function.arguments).unwrap();
+        let args: Value = serde_json::from_str(&resp.tool_calls[1].function.arguments).unwrap();
         assert_eq!(args["command"], "pwd");
         let rec = recorded.lock().await;
         assert_eq!(rec[0].2["tools"][0]["function"]["name"], "shell");
-        server.abort();
     }
 
     #[test]
@@ -594,7 +575,7 @@ mod tests {
 
     #[tokio::test]
     async fn reasoning_is_returned_to_the_model_as_received() {
-        let (api_url, server, recorded) = mock_llm_server(serde_json::json!({
+        let (api_url, recorded) = mock_llm_server(json!({
             "role": "assistant",
             "content": null,
             "reasoning_content": "сначала посмотрю файлы",
@@ -623,7 +604,6 @@ mod tests {
         // У остальных сообщений поля нет — чужие провайдеры его не видят.
         assert!(sent[0].get("reasoning_content").is_none());
         assert!(sent[2].get("reasoning_content").is_none());
-        server.abort();
     }
 
     #[test]

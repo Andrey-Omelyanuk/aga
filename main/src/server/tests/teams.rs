@@ -6,34 +6,24 @@ async fn add_member(state: &AppState, headers: &HeaderMap, team: i64, user: i64)
     post_json(
         &format!("/teams/{team}/members"),
         headers,
-        state.clone(),
-        serde_json::json!({ "user_id": user }),
+        state,
+        json!({ "user_id": user }),
     )
     .await
     .0
 }
 
 async fn remove_member(state: &AppState, headers: &HeaderMap, team: i64, user: i64) -> StatusCode {
-    delete_json(
-        &format!("/teams/{team}/members/{user}"),
-        headers,
-        state.clone(),
-    )
-    .await
-    .0
+    delete_json(&format!("/teams/{team}/members/{user}"), headers, state)
+        .await
+        .0
 }
 
 /// id членов команды из `GET /teams/:id`.
 async fn member_ids(state: &AppState, team: i64) -> Vec<i64> {
-    let (status, body) = get(
-        &format!("/teams/{team}"),
-        &auth_headers("root", &["admin"]),
-        state.clone(),
-    )
-    .await;
+    let (status, body) = get(&format!("/teams/{team}"), &admin(), state).await;
     assert_eq!(status, StatusCode::OK);
-    json_get(&body, &["members"])
-        .unwrap()
+    parse(&body)["members"]
         .as_array()
         .unwrap()
         .iter()
@@ -42,81 +32,55 @@ async fn member_ids(state: &AppState, team: i64) -> Vec<i64> {
 }
 
 /// История команды: (действие, кого, кто) по порядку.
-async fn history(state: &AppState, headers: &HeaderMap, team: i64) -> Vec<serde_json::Value> {
-    let (status, body) = get(&format!("/teams/{team}/history"), headers, state.clone()).await;
+async fn history(state: &AppState, headers: &HeaderMap, team: i64) -> Vec<Value> {
+    let (status, body) = get(&format!("/teams/{team}/history"), headers, state).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).unwrap()
 }
 
 #[tokio::test]
 async fn participant_cannot_create_team() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let (status, _) = post_json(
-        "/teams",
-        &alice,
-        state.clone(),
-        serde_json::json!({"name": "core"}),
-    )
-    .await;
+    let state = test_state(true).await;
+    let alice = alice();
+    let (status, _) = post_json("/teams", &alice, &state, json!({"name": "core"})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, body) = get("/teams", &alice, state.clone()).await;
+    let (_, body) = get("/teams", &alice, &state).await;
     assert_eq!(body, "[]");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn admin_creates_team_and_becomes_its_member() {
-    let (state, file) = test_state(true).await;
-    let admin = auth_headers("root", &["admin"]);
+    let state = test_state(true).await;
+    let admin = admin();
     let admin_id = user_id(&state, &admin).await;
-    let (status, body) = post_json(
-        "/teams",
-        &admin,
-        state.clone(),
-        serde_json::json!({"name": "core"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let team = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let team = create("/teams", &admin, &state, json!({"name": "core"})).await;
     assert_eq!(member_ids(&state, team).await, vec![admin_id]);
     // Пустое имя — 400, занятое — 409.
     for (name, expected) in [
         (" ", StatusCode::BAD_REQUEST),
         ("core", StatusCode::CONFLICT),
     ] {
-        let (status, _) = post_json(
-            "/teams",
-            &admin,
-            state.clone(),
-            serde_json::json!({ "name": name }),
-        )
-        .await;
+        let (status, _) = post_json("/teams", &admin, &state, json!({ "name": name })).await;
         assert_eq!(status, expected, "{name:?}");
     }
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn admin_renames_team() {
-    let (state, file) = test_state(true).await;
-    let admin = auth_headers("root", &["admin"]);
-    let alice = auth_headers("alice", &["participant"]);
+    let state = test_state(true).await;
+    let admin = admin();
+    let alice = alice();
     let team = create_team(&alice, &state).await;
     let other = create_team(&alice, &state).await;
-    let (_, other_body) = get(&format!("/teams/{other}"), &admin, state.clone()).await;
-    let other_name = json_get(&other_body, &["name"])
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string();
+    let (_, other_body) = get(&format!("/teams/{other}"), &admin, &state).await;
+    let other_name = parse(&other_body)["name"].as_str().unwrap().to_string();
 
     // Участник не переименовывает (даже свою команду) — 403.
     let (status, _) = patch_json(
         &format!("/teams/{team}"),
         &alice,
-        state.clone(),
-        serde_json::json!({ "name": "renamed" }),
+        &state,
+        json!({ "name": "renamed" }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -129,8 +93,8 @@ async fn admin_renames_team() {
         let (status, _) = patch_json(
             &format!("/teams/{team}"),
             &admin,
-            state.clone(),
-            serde_json::json!({ "name": name }),
+            &state,
+            json!({ "name": name }),
         )
         .await;
         assert_eq!(status, expected, "{name:?}");
@@ -140,56 +104,48 @@ async fn admin_renames_team() {
     let (status, body) = patch_json(
         &format!("/teams/{team}"),
         &admin,
-        state.clone(),
-        serde_json::json!({ "name": "  renamed  " }),
+        &state,
+        json!({ "name": "  renamed  " }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json_get(&body, &["name"]).unwrap(), "renamed");
-    let (_, body) = get(&format!("/teams/{team}"), &admin, state.clone()).await;
-    assert_eq!(json_get(&body, &["name"]).unwrap(), "renamed");
+    assert_eq!(parse(&body)["name"], "renamed");
+    let (_, body) = get(&format!("/teams/{team}"), &admin, &state).await;
+    assert_eq!(parse(&body)["name"], "renamed");
 
     // Нет команды — 404.
-    let (status, _) = patch_json(
-        "/teams/999",
-        &admin,
-        state.clone(),
-        serde_json::json!({ "name": "x" }),
-    )
-    .await;
+    let (status, _) = patch_json("/teams/999", &admin, &state, json!({ "name": "x" })).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn team_members_have_no_roles_only_membership() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let state = test_state(true).await;
+    let alice = alice();
     let alice_id = user_id(&state, &alice).await;
     let team = create_team(&alice, &state).await;
-    let (_, body) = get(&format!("/teams/{team}"), &alice, state.clone()).await;
-    let members = json_get(&body, &["members"]).unwrap();
+    let (_, body) = get(&format!("/teams/{team}"), &alice, &state).await;
+    let members = parse(&body)["members"].clone();
     for m in members.as_array().unwrap() {
         assert!(m.get("role").is_none(), "{m}");
     }
     // Ролей менять нечего: прежней ручки смены роли нет.
     let (status, _) = patch_json(
         &format!("/teams/{team}/members/{alice_id}"),
-        &auth_headers("root", &["admin"]),
-        state.clone(),
-        serde_json::json!({"role": "admin"}),
+        &admin(),
+        &state,
+        json!({"role": "admin"}),
     )
     .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn participant_cannot_change_team_members_even_own_team() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let state = test_state(true).await;
+    let alice = alice();
     let alice_id = user_id(&state, &alice).await;
-    let bob = auth_headers("bob", &["participant"]);
+    let bob = participant("bob");
     let bob_id = user_id(&state, &bob).await;
     let team = create_team(&alice, &state).await;
     let before = member_ids(&state, team).await;
@@ -208,15 +164,14 @@ async fn participant_cannot_change_team_members_even_own_team() {
         StatusCode::FORBIDDEN
     );
     assert_eq!(member_ids(&state, team).await, before);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn global_admin_changes_any_team() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let admin = auth_headers("root", &["admin"]);
-    let bob = auth_headers("bob", &["participant"]);
+    let state = test_state(true).await;
+    let alice = alice();
+    let admin = admin();
+    let bob = participant("bob");
     let bob_id = user_id(&state, &bob).await;
     let team = create_team(&alice, &state).await;
     assert_eq!(
@@ -243,19 +198,18 @@ async fn global_admin_changes_any_team() {
         remove_member(&state, &admin, team, bob_id).await,
         StatusCode::NOT_FOUND
     );
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn team_history_shows_who_added_whom_and_when() {
-    let (state, file) = test_state(true).await;
-    let admin = auth_headers("root", &["admin"]);
+    let state = test_state(true).await;
+    let admin = admin();
     let admin_id = user_id(&state, &admin).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let alice_id = user_id(&state, &alice).await;
     let team = create_team(&alice, &state).await;
     // Историю видит любой участник, не только член команды.
-    let carol = auth_headers("carol", &["participant"]);
+    let carol = participant("carol");
     let entries = history(&state, &carol, team).await;
     let added: Vec<(i64, i64, &str, &str)> = entries
         .iter()
@@ -279,17 +233,16 @@ async fn team_history_shows_who_added_whom_and_when() {
         ]
     );
     // Нет команды — 404.
-    let (status, _) = get("/teams/999/history", &carol, state.clone()).await;
+    let (status, _) = get("/teams/999/history", &carol, &state).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn team_history_shows_who_removed_whom_and_when() {
-    let (state, file) = test_state(true).await;
-    let admin = auth_headers("root", &["admin"]);
+    let state = test_state(true).await;
+    let admin = admin();
     let admin_id = user_id(&state, &admin).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let alice_id = user_id(&state, &alice).await;
     let team = create_team(&alice, &state).await;
     assert_eq!(
@@ -307,29 +260,28 @@ async fn team_history_shows_who_removed_whom_and_when() {
     // Неудачная правка в историю не попадает.
     remove_member(&state, &admin, team, alice_id).await;
     assert_eq!(history(&state, &alice, team).await.len(), entries.len());
-    cleanup(&file).await;
 }
 
 /// Данные страницы команд: команды с составом (имена) и проектами.
 #[tokio::test]
 async fn teams_list_shows_members_and_projects() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let bob = auth_headers("bob", &["participant"]);
+    let state = test_state(true).await;
+    let alice = alice();
+    let bob = participant("bob");
     let bob_id = user_id(&state, &bob).await;
     let team = create_team(&alice, &state).await;
     join_team(&state, team, bob_id).await;
     let (status, _) = post_json(
         "/projects",
         &alice,
-        state.clone(),
-        serde_json::json!({"name": "t", "team_id": team}),
+        &state,
+        json!({"name": "t", "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, body) = get("/teams", &bob, state.clone()).await;
+    let (status, body) = get("/teams", &bob, &state).await;
     assert_eq!(status, StatusCode::OK);
-    let teams: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let teams = parse(&body);
     let t = &teams[0];
     assert_eq!(t["id"], team);
     let mut members: Vec<&str> = t["members"]
@@ -341,5 +293,4 @@ async fn teams_list_shows_members_and_projects() {
     members.sort();
     assert_eq!(members, vec!["alice", "bob", "root"]);
     assert_eq!(t["projects"][0]["name"], "t");
-    cleanup(&file).await;
 }

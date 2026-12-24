@@ -9,8 +9,23 @@ pub(super) fn admin() -> HeaderMap {
     auth_headers("root", &["admin"])
 }
 
+pub(super) fn participant(name: &str) -> HeaderMap {
+    auth_headers(name, &["participant"])
+}
+
 pub(super) fn alice() -> HeaderMap {
-    auth_headers("alice", &["participant"])
+    participant("alice")
+}
+
+/// Пустой внешний репозиторий в папке `dir`; возвращает его путь.
+pub(super) fn external_repo(dir: &std::path::Path) -> String {
+    let path = dir.join("external.git");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(&path)
+        .status();
+    assert!(init.unwrap().success());
+    path.to_string_lossy().to_string()
 }
 
 /// Проект alice (без git), её сессия по нему. (проект, чат сессии)
@@ -19,32 +34,21 @@ pub(super) async fn project_with_session(state: &AppState) -> (i64, i64) {
     let (status, body) = post_json(
         "/projects",
         &alice(),
-        state.clone(),
-        serde_json::json!({"name": "app", "team_id": team}),
+        state,
+        json!({"name": "app", "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let project = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
-    let (status, body) = post_json(
-        "/sessions",
-        &alice(),
-        state.clone(),
-        serde_json::json!({"project_id": project}),
-    )
-    .await;
+    let project = parse(&body)["id"].as_i64().unwrap();
+    let (status, body) =
+        post_json("/sessions", &alice(), state, json!({"project_id": project})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    (project, json_get(&body, &["id"]).unwrap().as_i64().unwrap())
+    (project, parse(&body)["id"].as_i64().unwrap())
 }
 
 /// Ядро на случайном порту.
-pub(super) async fn serve(state: &AppState) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = crate::server::create_router(state.clone());
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (url, handle)
+pub(super) async fn serve(state: &AppState) -> String {
+    crate::testing::serve(create_router(state.clone())).await
 }
 
 /// Окружение git, не зависящее от настроек машины, где идут тесты.

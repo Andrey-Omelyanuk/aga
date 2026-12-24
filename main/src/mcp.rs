@@ -434,7 +434,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn stdio_server_lists_and_calls_tools() {
-        let dir = crate::testing::temp_dir().join(format!("aga_mcp_{}", uuid::Uuid::new_v4()));
+        let dir = crate::testing::temp_path("mcp");
         std::fs::create_dir_all(&dir).unwrap();
         let cwd = dir.to_str().unwrap().to_string();
         let mut client = McpClient::connect(&stdio_server(FAKE_STDIO_SERVER), |c| {
@@ -475,10 +475,8 @@ pub(crate) mod tests {
     /// Streamable HTTP MCP-сервер: initialize выдаёт сессию; tools/list
     /// отвечает JSON, tools/call — SSE-потоком (с уведомлением перед ответом).
     /// Записывает (метод, Mcp-Session-Id, Authorization).
-    pub(crate) async fn http_server() -> (String, tokio::task::JoinHandle<()>, Seen) {
+    pub(crate) async fn http_server() -> (String, Seen) {
         use axum::response::IntoResponse;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let seen: Seen = Default::default();
         let seen2 = seen.clone();
         let app = axum::Router::new().route(
@@ -519,13 +517,13 @@ pub(crate) mod tests {
                 },
             ),
         );
-        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (format!("http://{addr}/mcp"), handle, seen)
+        let url = crate::testing::serve(app).await;
+        (format!("{url}/mcp"), seen)
     }
 
     #[tokio::test]
     async fn http_server_keeps_session_and_reads_sse_result() {
-        let (url, server, seen) = http_server().await;
+        let (url, seen) = http_server().await;
         let cfg = McpServer {
             id: 1,
             name: "h".into(),
@@ -558,7 +556,6 @@ pub(crate) mod tests {
         assert_eq!(seen[0].1, None);
         assert!(seen[1..].iter().all(|s| s.1.as_deref() == Some("sess-1")));
         assert!(seen.iter().all(|s| s.2.as_deref() == Some("Bearer k")));
-        server.abort();
     }
 
     #[test]

@@ -64,4 +64,9 @@ impl ChatStore {
         let c: i64 = row.get("c");
         Ok(c > 0)
     }
+
+    #[cfg(test)]
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
 }

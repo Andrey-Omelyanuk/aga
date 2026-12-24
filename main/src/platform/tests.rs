@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::llm_spec;
 use uuid::Uuid;
 
 /// Команда для проектов теста (имя уникально).
@@ -15,15 +16,15 @@ async fn team(store: &PlatformStore) -> i64 {
         .unwrap()
 }
 
-fn temp_db_path() -> (String, std::path::PathBuf) {
-    let path = crate::testing::temp_dir().join(format!("aga_trace_test_{}.db", Uuid::new_v4()));
-    (path.to_string_lossy().into_owned(), path)
+async fn store() -> PlatformStore {
+    PlatformStore::new(&crate::testing::temp_db())
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
 async fn participant_sees_all_projects() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     store
         .create_project("one", team(&store).await)
         .await
@@ -34,15 +35,11 @@ async fn participant_sees_all_projects() {
         .unwrap();
     let projects = store.get_all_projects().await.unwrap();
     assert_eq!(projects.len(), 2);
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn created_project_visible_to_all_participants() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let id = store
         .create_project("new", team(&store).await)
         .await
@@ -51,24 +48,16 @@ async fn created_project_visible_to_all_participants() {
     // виден сразу всем участникам.
     let projects = store.get_all_projects().await.unwrap();
     assert!(projects.iter().any(|p| p.id == id));
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn each_agent_keeps_own_rules_and_llm() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let conn = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "conn".to_string(),
-            api_url: "http://llm/v1".to_string(),
             api_key: Some("key".to_string()),
             model_name: "qwen3:0.6b".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("conn", "http://llm/v1")
         })
         .await
         .unwrap();
@@ -99,24 +88,16 @@ async fn each_agent_keeps_own_rules_and_llm() {
     assert_eq!(dev.llm_id, Some(conn));
     assert_eq!(deploy.max_iterations, 9);
     assert!(deploy.llm_id.is_none());
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn updated_connection_changes_url_and_key_for_agents() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let conn = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "conn".to_string(),
-            api_url: "http://old/v1".to_string(),
             api_key: Some("old-key".to_string()),
             model_name: "qwen3:0.6b".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("conn", "http://old/v1")
         })
         .await
         .unwrap();
@@ -142,13 +123,9 @@ async fn updated_connection_changes_url_and_key_for_agents() {
         .update_llm_connection(
             conn,
             &LlmConnectionSpec {
-                name: "conn".to_string(),
-                api_url: "http://new/v1".to_string(),
                 api_key: Some("new-key".to_string()),
                 model_name: "qwen3:1b".to_string(),
-                native_tools: true,
-                max_tokens: None,
-                temperature: None,
+                ..llm_spec("conn", "http://new/v1")
             },
         )
         .await
@@ -159,24 +136,16 @@ async fn updated_connection_changes_url_and_key_for_agents() {
     assert_eq!(cfg.api_url.as_deref(), Some("http://new/v1"));
     assert_eq!(cfg.api_key.as_deref(), Some("new-key"));
     assert_eq!(cfg.model.as_deref(), Some("qwen3:1b"));
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn deleted_default_connection_clears_default_and_agent_has_no_llm() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let conn = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "conn".to_string(),
-            api_url: "http://conn/v1".to_string(),
             api_key: Some("key".to_string()),
             model_name: "qwen3:0.6b".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("conn", "http://conn/v1")
         })
         .await
         .unwrap();
@@ -207,24 +176,16 @@ async fn deleted_default_connection_clears_default_and_agent_has_no_llm() {
     let cfg = store.llm_config_for(dev).await.unwrap();
     assert!(cfg.api_url.is_none());
     assert!(cfg.api_key.is_none());
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn agent_without_connection_uses_default_llm() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let conn = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "conn".to_string(),
-            api_url: "http://default/v1".to_string(),
             api_key: Some("default-key".to_string()),
             model_name: "qwen3:0.6b".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("conn", "http://default/v1")
         })
         .await
         .unwrap();
@@ -247,37 +208,24 @@ async fn agent_without_connection_uses_default_llm() {
     assert_eq!(cfg.api_url.as_deref(), Some("http://default/v1"));
     assert_eq!(cfg.api_key.as_deref(), Some("default-key"));
     assert_eq!(cfg.model.as_deref(), Some("qwen3:0.6b"));
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn own_connection_wins_over_default() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let default = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "default".to_string(),
-            api_url: "http://default/v1".to_string(),
-            api_key: None,
             model_name: "default-model".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("default", "http://default/v1")
         })
         .await
         .unwrap();
     store.set_default_llm(default).await.unwrap();
     let own = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "own".to_string(),
-            api_url: "http://own/v1".to_string(),
             api_key: Some("own-key".to_string()),
             model_name: "own-model".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("own", "http://own/v1")
         })
         .await
         .unwrap();
@@ -299,36 +247,22 @@ async fn own_connection_wins_over_default() {
     assert_eq!(cfg.api_url.as_deref(), Some("http://own/v1"));
     assert_eq!(cfg.api_key.as_deref(), Some("own-key"));
     assert_eq!(cfg.model.as_deref(), Some("own-model"));
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn setting_default_moves_it_and_clearing_removes_it() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let a = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "a".to_string(),
-            api_url: "http://a/v1".to_string(),
-            api_key: None,
             model_name: "a-model".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("a", "http://a/v1")
         })
         .await
         .unwrap();
     let b = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "b".to_string(),
-            api_url: "http://b/v1".to_string(),
-            api_key: None,
             model_name: "b-model".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("b", "http://b/v1")
         })
         .await
         .unwrap();
@@ -341,24 +275,16 @@ async fn setting_default_moves_it_and_clearing_removes_it() {
     // Снять выбор: ни одна не дефолтная.
     store.clear_default_llm().await.unwrap();
     assert!(store.default_llm_connection().await.unwrap().is_none());
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn connection_keeps_model_and_default_flag() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let conn = store
         .create_llm_connection(&LlmConnectionSpec {
-            name: "conn".to_string(),
-            api_url: "http://llm/v1".to_string(),
             api_key: Some("key".to_string()),
             model_name: "qwen3:0.6b".to_string(),
-            native_tools: true,
-            max_tokens: None,
-            temperature: None,
+            ..llm_spec("conn", "http://llm/v1")
         })
         .await
         .unwrap();
@@ -367,9 +293,6 @@ async fn connection_keeps_model_and_default_flag() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].model_name, "qwen3:0.6b");
     assert!(listed[0].is_default);
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 fn cap(name: &str) -> String {
@@ -378,8 +301,7 @@ fn cap(name: &str) -> String {
 
 #[tokio::test]
 async fn tools_are_plain_list_capabilities_have_single_content() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let skill = store
         .create_capability(CapabilityKind::Skill, "review", "v1", 1, "alice")
         .await
@@ -404,15 +326,11 @@ async fn tools_are_plain_list_capabilities_have_single_content() {
     let skill_item = store.get_capability(skill).await.unwrap().unwrap();
     assert_eq!(skill_item.content, "v1");
     assert!(!skill_item.deleted);
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn agent_uses_only_assigned_skills() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     store
         .create_capability(
             CapabilityKind::Skill,
@@ -451,15 +369,11 @@ async fn agent_uses_only_assigned_skills() {
     // В промпте только данные агенту скиллы.
     assert!(prompt.contains("Описание review"));
     assert!(!prompt.contains("polish"));
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn agent_always_uses_latest_capability_content() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let skill = store
         .create_capability(CapabilityKind::Skill, "review", "Формат диффов", 1, "alice")
         .await
@@ -498,15 +412,11 @@ async fn agent_always_uses_latest_capability_content() {
         .await
         .unwrap()
         .contains("Прогон тестов и правки"));
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn capability_actions_written_to_history_with_author() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let skill = store
         .create_capability(CapabilityKind::Skill, "review", "v1", 7, "alice")
         .await
@@ -535,15 +445,11 @@ async fn capability_actions_written_to_history_with_author() {
     // содержимое не меняют.
     let contents: Vec<&str> = history.iter().map(|h| h.content.as_str()).collect();
     assert_eq!(contents, vec!["v1", "v2", "v2", "v2"]);
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn capability_name_taken_includes_active_and_deleted_but_not_self() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let skill = store
         .create_capability(CapabilityKind::Skill, "review", "v1", 1, "alice")
         .await
@@ -575,15 +481,11 @@ async fn capability_name_taken_includes_active_and_deleted_but_not_self() {
         .capability_name_taken(CapabilityKind::Skill, "gone", skill)
         .await
         .unwrap());
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn capability_renamed_and_deleted_with_history() {
-    let (path, file) = temp_db_path();
-    let store = PlatformStore::new(&path).await.unwrap();
+    let store = store().await;
     let skill = store
         .create_capability(CapabilityKind::Skill, "review", "v1", 1, "alice")
         .await
@@ -632,7 +534,4 @@ async fn capability_renamed_and_deleted_with_history() {
     assert_eq!(store.capability_history(skill).await.unwrap().len(), 3);
     // Повторное удаление — false.
     assert!(!store.delete_capability(skill, 1, "alice").await.unwrap());
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }

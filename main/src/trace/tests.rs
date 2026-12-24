@@ -1,15 +1,12 @@
 use super::*;
 
-fn temp_db_path() -> (String, std::path::PathBuf) {
-    let path =
-        crate::testing::temp_dir().join(format!("aga_trace_test_{}.db", uuid::Uuid::new_v4()));
-    (path.to_string_lossy().into_owned(), path)
+async fn store() -> TraceStore {
+    TraceStore::new(&crate::testing::temp_db()).await.unwrap()
 }
 
 #[tokio::test]
 async fn human_request_links_to_question_message_and_resolves() {
-    let (path, file) = temp_db_path();
-    let store = TraceStore::new(&path).await.unwrap();
+    let store = store().await;
     store.create_task("t1", "dev").await.unwrap();
     let id = store
         .create_human_request("t1", "Какой порт?")
@@ -47,16 +44,11 @@ async fn human_request_links_to_question_message_and_resolves() {
         .is_none());
     // Повторный ответ ничего не меняет.
     assert!(!store.answer_human_request(&id, "ещё").await.unwrap());
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn running_tasks_of_previous_process_become_interrupted() {
-    let file =
-        crate::testing::temp_dir().join(format!("aga_trace_int_{}.db", uuid::Uuid::new_v4()));
-    let store = TraceStore::new(&file.to_string_lossy()).await.unwrap();
+    let store = store().await;
     store.create_task("t-run", "dev").await.unwrap();
     store.create_task("t-wait", "dev").await.unwrap();
     store.wait_human_task("t-wait").await.unwrap();
@@ -68,18 +60,14 @@ async fn running_tasks_of_previous_process_become_interrupted() {
         store.task_statuses().await.unwrap(),
         vec!["interrupted", "waiting_human", "completed"]
     );
-    let _ = std::fs::remove_file(&file);
 }
 
 #[tokio::test]
 async fn task_accumulates_llm_token_usage() {
-    let file =
-        crate::testing::temp_dir().join(format!("aga_trace_use_{}.db", uuid::Uuid::new_v4()));
-    let store = TraceStore::new(&file.to_string_lossy()).await.unwrap();
+    let store = store().await;
     store.create_task("t", "dev").await.unwrap();
     store.add_task_usage("t", 100, 20).await.unwrap();
     store.add_task_usage("t", 50, 5).await.unwrap();
     let trace = store.get_trace("t").await.unwrap().unwrap();
     assert_eq!((trace.prompt_tokens, trace.completion_tokens), (150, 25));
-    let _ = std::fs::remove_file(&file);
 }

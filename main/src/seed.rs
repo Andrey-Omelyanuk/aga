@@ -509,7 +509,7 @@ mod tests {
 
     #[tokio::test]
     async fn reseed_keeps_opencode_key_entered_by_admin() {
-        let dir = crate::testing::temp_dir().join(format!("aga-seed-{}", uuid::Uuid::new_v4()));
+        let dir = crate::testing::temp_path("aga-seed");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("trace.db").display().to_string();
 
@@ -548,7 +548,5 @@ mod tests {
             let expected = (c.api_url == OPENCODE_GO_URL).then_some("go-key");
             assert_eq!(c.api_key.as_deref(), expected, "{}", c.name);
         }
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

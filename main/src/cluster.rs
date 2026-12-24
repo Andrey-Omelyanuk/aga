@@ -52,6 +52,7 @@ impl Cluster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn cluster() -> Cluster {
         Cluster {
@@ -166,7 +167,7 @@ mod tests {
         assert_eq!(from.len(), 1, "{from:?}");
         assert_eq!(
             serde_json::to_value(&from[0]).unwrap(),
-            serde_json::json!({"podSelector": {"matchLabels": {"app": "aga-core"}}})
+            json!({"podSelector": {"matchLabels": {"app": "aga-core"}}})
         );
     }
 

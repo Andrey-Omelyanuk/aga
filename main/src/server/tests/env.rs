@@ -3,30 +3,6 @@
 
 use super::*;
 
-pub(super) async fn put_json(
-    uri: &str,
-    headers: &HeaderMap,
-    state: &AppState,
-    body: serde_json::Value,
-) -> (StatusCode, String) {
-    let mut req = Request::builder()
-        .method("PUT")
-        .uri(uri)
-        .header("content-type", "application/json");
-    for (k, v) in headers {
-        req = req.header(k, v);
-    }
-    let resp = create_router(state.clone())
-        .oneshot(req.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, String::from_utf8_lossy(&bytes).to_string())
-}
-
 async fn set_var(
     state: &AppState,
     headers: &HeaderMap,
@@ -38,7 +14,7 @@ async fn set_var(
         &format!("/projects/{project}/env/{name}"),
         headers,
         state,
-        serde_json::json!({ "value": value }),
+        json!({ "value": value }),
     )
     .await
     .0
@@ -55,25 +31,25 @@ async fn set_secret(
         &format!("/projects/{project}/secrets/{name}"),
         headers,
         state,
-        serde_json::json!({ "value": value }),
+        json!({ "value": value }),
     )
     .await
     .0
 }
 
-async fn vars(state: &AppState, headers: &HeaderMap, project: i64) -> Vec<serde_json::Value> {
-    let (status, body) = get(&format!("/projects/{project}/env"), headers, state.clone()).await;
+async fn vars(state: &AppState, headers: &HeaderMap, project: i64) -> Vec<Value> {
+    let (status, body) = get(&format!("/projects/{project}/env"), headers, state).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     brief(&body)
 }
 
 /// Список переменных без автора и даты правки: имя, значение, вид.
-fn brief(body: &str) -> Vec<serde_json::Value> {
-    serde_json::from_str::<Vec<serde_json::Value>>(body)
+fn brief(body: &str) -> Vec<Value> {
+    serde_json::from_str::<Vec<Value>>(body)
         .unwrap()
         .into_iter()
         .map(|v| {
-            serde_json::json!({
+            json!({
                 "name": v["name"], "value": v["value"], "is_secret": v["is_secret"]
             })
         })
@@ -82,7 +58,7 @@ fn brief(body: &str) -> Vec<serde_json::Value> {
 
 #[tokio::test]
 async fn team_member_sets_project_variable() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     assert_eq!(
         set_var(&state, &alice(), project, "API_URL", "https://api").await,
@@ -90,39 +66,36 @@ async fn team_member_sets_project_variable() {
     );
     assert_eq!(
         vars(&state, &alice(), project).await,
-        vec![serde_json::json!({"name": "API_URL", "value": "https://api", "is_secret": false})]
+        vec![json!({"name": "API_URL", "value": "https://api", "is_secret": false})]
     );
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn participant_outside_project_team_does_not_set_project_variable() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let carol = auth_headers("carol", &["participant"]);
+    let carol = participant("carol");
     assert_eq!(
         set_var(&state, &carol, project, "API_URL", "x").await,
         StatusCode::FORBIDDEN
     );
     assert!(vars(&state, &carol, project).await.is_empty());
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn project_variables_are_visible_to_any_participant() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     set_var(&state, &alice(), project, "MODE", "dev").await;
-    let carol = auth_headers("carol", &["participant"]);
+    let carol = participant("carol");
     let list = vars(&state, &carol, project).await;
     assert_eq!(list[0]["name"], "MODE");
     assert_eq!(list[0]["value"], "dev");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn admin_sets_project_secret() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     assert_eq!(
         set_secret(&state, &admin(), project, "DB_PASSWORD", "pa55").await,
@@ -132,12 +105,11 @@ async fn admin_sets_project_secret() {
         state.platform.project_env(project).await.unwrap(),
         vec![("DB_PASSWORD".to_string(), "pa55".to_string())]
     );
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn participant_does_not_set_project_secret_even_team_member() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     assert_eq!(
         set_secret(&state, &alice(), project, "DB_PASSWORD", "x").await,
@@ -153,35 +125,33 @@ async fn participant_does_not_set_project_secret_even_team_member() {
         state.platform.project_env(project).await.unwrap(),
         vec![("TOKEN".to_string(), "t0ken-value".to_string())]
     );
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn human_admin_sees_project_secret_values() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     set_secret(&state, &admin(), project, "DB_PASSWORD", "pa55-word").await;
     // Админ видит значение секрета.
-    let (_, body) = get(&format!("/projects/{project}/env"), &admin(), state.clone()).await;
+    let (_, body) = get(&format!("/projects/{project}/env"), &admin(), &state).await;
     assert_eq!(
         brief(&body),
-        vec![serde_json::json!({"name": "DB_PASSWORD", "value": "pa55-word", "is_secret": true})]
+        vec![json!({"name": "DB_PASSWORD", "value": "pa55-word", "is_secret": true})]
     );
     // Остальным — только имя.
-    for headers in [alice(), auth_headers("carol", &["participant"])] {
-        let (_, body) = get(&format!("/projects/{project}/env"), &headers, state.clone()).await;
+    for headers in [alice(), participant("carol")] {
+        let (_, body) = get(&format!("/projects/{project}/env"), &headers, &state).await;
         assert!(!body.contains("pa55-word"), "{body}");
         assert_eq!(
             brief(&body),
-            vec![serde_json::json!({"name": "DB_PASSWORD", "value": null, "is_secret": true})]
+            vec![json!({"name": "DB_PASSWORD", "value": null, "is_secret": true})]
         );
     }
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn variable_with_bad_or_reserved_name_is_not_set() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     for bad in ["1ABC", "A-B", "AGA_TOKEN", "GIT_CONFIG_COUNT"] {
         assert_eq!(
@@ -190,7 +160,6 @@ async fn variable_with_bad_or_reserved_name_is_not_set() {
             "{bad}"
         );
     }
-    cleanup(&file).await;
 }
 
 // === Агент-админ узнаёт об изменениях ===
@@ -229,7 +198,7 @@ async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
 
 #[tokio::test]
 async fn admin_agent_gets_notification_when_project_variables_change() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     let _ = admin_agent(&state, "ops", project).await;
     set_var(&state, &alice(), project, "MODE", "dev").await;
@@ -247,13 +216,12 @@ async fn admin_agent_gets_notification_when_project_variables_change() {
         "{}",
         last.body
     );
-    cleanup(&file).await;
 }
 
 /// Первый чат проекта закрыт — уведомление приходит в следующий открытый.
 #[tokio::test]
 async fn admin_agent_notification_skips_closed_chat() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, closed) = project_with_session(&state).await;
     let _ = admin_agent(&state, "ops", project).await;
     let alice_id = user_id(&state, &alice()).await;
@@ -277,12 +245,11 @@ async fn admin_agent_notification_skips_closed_chat() {
     let store = &state.chat_store;
     assert_eq!(bodies(store.list_messages(closed).await.unwrap()), 0);
     assert_eq!(bodies(store.list_messages(open.id).await.unwrap()), 1);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn admin_agent_gets_notification_when_project_secrets_change() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     let _ = admin_agent(&state, "ops", project).await;
     set_secret(&state, &admin(), project, "TOKEN", "secret-value").await;
@@ -300,17 +267,16 @@ async fn admin_agent_gets_notification_when_project_secrets_change() {
         last.body
     );
     assert!(!last.body.contains("secret-value"), "{}", last.body);
-    cleanup(&file).await;
 }
 
 // === Станция: CLI `aga env` ===
 
 #[tokio::test]
 async fn agent_of_team_member_sets_project_variable() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     let alice_id = user_id(&state, &alice()).await;
-    let (core, server) = serve(&state).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
         &core,
@@ -325,16 +291,14 @@ async fn agent_of_team_member_sets_project_variable() {
         state.platform.project_env(project).await.unwrap(),
         vec![("API_URL".to_string(), "https://api".to_string())]
     );
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn agent_of_user_outside_project_team_does_not_set_project_variable() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let carol = user_id(&state, &auth_headers("carol", &["participant"])).await;
-    let (core, server) = serve(&state).await;
+    let carol = user_id(&state, &participant("carol")).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(&state, &core, carol, chat, "aga env set API_URL x").await;
     assert!(!ok, "{out}");
     assert!(out.contains("только член его команды"), "{out}");
@@ -344,17 +308,15 @@ async fn agent_of_user_outside_project_team_does_not_set_project_variable() {
         .await
         .unwrap()
         .is_empty());
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn agents_have_no_tool_to_set_secret() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     set_secret(&state, &admin(), project, "TOKEN", "t0ken-value").await;
     let alice_id = user_id(&state, &alice()).await;
-    let (core, server) = serve(&state).await;
+    let core = serve(&state).await;
     // Секрет агент видит только именем и не может ни задать, ни затереть.
     let (ok, out) = on_station(&state, &core, alice_id, chat, "aga env ls").await;
     assert!(ok, "{out}");
@@ -394,8 +356,6 @@ async fn agents_have_no_tool_to_set_secret() {
             .is_none(),
         "{apply}"
     );
-    server.abort();
-    cleanup(&file).await;
 }
 
 // === Удаление переменных и секретов ===
@@ -410,18 +370,18 @@ async fn delete_env(
     delete_json(
         &format!("/projects/{project}/{kind}/{name}"),
         headers,
-        state.clone(),
+        state,
     )
     .await
 }
 
 #[tokio::test]
 async fn team_member_deletes_variable_but_not_secret() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     set_var(&state, &alice(), project, "TYPO", "x").await;
     set_secret(&state, &admin(), project, "TOKEN", "t0ken-value").await;
-    let carol = auth_headers("carol", &["participant"]);
+    let carol = participant("carol");
     let (status, _) = delete_env(&state, &carol, project, "env", "TYPO").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = delete_env(&state, &alice(), project, "secrets", "TOKEN").await;
@@ -436,23 +396,21 @@ async fn team_member_deletes_variable_but_not_secret() {
     assert_eq!(left[0]["name"], "TOKEN");
     let (status, _) = delete_env(&state, &alice(), project, "env", "TYPO").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn admin_deletes_secret() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     set_secret(&state, &admin(), project, "TOKEN", "t0ken-value").await;
     let (status, body) = delete_env(&state, &admin(), project, "secrets", "TOKEN").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(vars(&state, &admin(), project).await.is_empty());
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn frozen_project_keeps_its_variables() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     set_var(&state, &alice(), project, "MODE", "dev").await;
     state
@@ -463,44 +421,39 @@ async fn frozen_project_keeps_its_variables() {
     let (status, _) = delete_env(&state, &admin(), project, "env", "MODE").await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(vars(&state, &alice(), project).await.len(), 1);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn agent_of_team_member_deletes_project_variable() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     set_var(&state, &alice(), project, "TYPO", "x").await;
     let alice_id = user_id(&state, &alice()).await;
-    let (core, server) = serve(&state).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(&state, &core, alice_id, chat, "aga env rm TYPO").await;
     assert!(ok, "{out}");
     assert!(vars(&state, &alice(), project).await.is_empty());
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn multiline_value_is_stored_as_is() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     let pem = "-----BEGIN KEY-----\nabc\n-----END KEY-----";
     set_secret(&state, &admin(), project, "KEY", pem).await;
     assert_eq!(vars(&state, &admin(), project).await[0]["value"], pem);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn variable_shows_who_changed_it_last() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     set_var(&state, &admin(), project, "MODE", "dev").await;
     set_var(&state, &alice(), project, "MODE", "prod").await;
-    let (_, body) = get(&format!("/projects/{project}/env"), &alice(), state.clone()).await;
-    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let (_, body) = get(&format!("/projects/{project}/env"), &alice(), &state).await;
+    let list = parse(&body);
     assert_eq!(list[0]["updated_by"], "alice");
     assert!(list[0]["updated_at"].is_string());
-    cleanup(&file).await;
 }
 
 // === Дойдёт ли новость до агента-админа ===
@@ -510,20 +463,16 @@ async fn notice(state: &AppState, headers: &HeaderMap, project: i64) -> String {
         &format!("/projects/{project}/env/MODE"),
         headers,
         state,
-        serde_json::json!({ "value": "dev" }),
+        json!({ "value": "dev" }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    json_get(&body, &["notice"])
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string()
+    parse(&body)["notice"].as_str().unwrap().to_string()
 }
 
 #[tokio::test]
 async fn author_learns_whether_admin_agent_will_react() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     assert_eq!(notice(&state, &alice(), project).await, "no_agent");
     let (_, agent) = admin_agent(&state, "ops", project).await;
@@ -544,12 +493,11 @@ async fn author_learns_whether_admin_agent_will_react() {
         .await
         .unwrap();
     assert_eq!(notice(&state, &alice(), project).await, "no_chat");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn own_admin_agent_is_not_called_by_its_users_change() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     let alice_id = user_id(&state, &alice()).await;
     let agent = state
@@ -568,14 +516,13 @@ async fn own_admin_agent_is_not_called_by_its_users_change() {
     state.platform.set_agent_admin(agent, true).await.unwrap();
     assert_eq!(notice(&state, &alice(), project).await, "no_agent");
     assert_eq!(notice(&state, &admin(), project).await, "sent");
-    cleanup(&file).await;
 }
 
 // === Что сейчас на станциях ===
 
 #[tokio::test]
 async fn station_status_shows_stale_missing_deleted_and_foreign_variables() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     let me = user_id(&state, &alice()).await;
     let chat = &state.chat_store;
@@ -603,18 +550,13 @@ async fn station_status_shows_stale_missing_deleted_and_foreign_variables() {
     ] {
         set_var(&state, &alice(), project, name, value).await;
     }
-    let carol = auth_headers("carol", &["participant"]);
-    let (status, body) = get(
-        &format!("/projects/{project}/env-stations"),
-        &carol,
-        state.clone(),
-    )
-    .await;
+    let carol = participant("carol");
+    let (status, body) = get(&format!("/projects/{project}/env-stations"), &carol, &state).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     // Станции без переменных этого проекта нет, значений в ответе — тоже.
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!([{ "workstation_id": ws, "vars": [
+        parse(&body),
+        json!([{ "workstation_id": ws, "vars": [
             {"name": "CHANGED", "state": "stale"},
             {"name": "NEW", "state": "missing"},
             {"name": "SAME", "state": "current"},
@@ -622,14 +564,13 @@ async fn station_status_shows_stale_missing_deleted_and_foreign_variables() {
             {"name": "GONE", "state": "deleted"},
         ]}])
     );
-    cleanup(&file).await;
 }
 
 /// Переменная передана до того, как станция стала помнить проект, и проект
 /// определить не удалось: это видно, но проект на станции не считается.
 #[tokio::test]
 async fn station_status_shows_variable_of_unknown_project() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     let me = user_id(&state, &alice()).await;
     let chat = &state.chat_store;
@@ -639,11 +580,8 @@ async fn station_status_shows_variable_of_unknown_project() {
             .await
             .unwrap();
     }
-    let db = sqlx::SqlitePool::connect(&format!("sqlite:{}", file.display()))
-        .await
-        .unwrap();
     sqlx::query("UPDATE workstation_env SET project_id = NULL")
-        .execute(&db)
+        .execute(chat.pool())
         .await
         .unwrap();
     for (name, value) in [("SAME", "1"), ("OTHER", "2"), ("NEW", "1")] {
@@ -652,15 +590,14 @@ async fn station_status_shows_variable_of_unknown_project() {
     let (_, body) = get(
         &format!("/projects/{project}/env-stations"),
         &alice(),
-        state.clone(),
+        &state,
     )
     .await;
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!([{ "workstation_id": ws, "vars": [
+        parse(&body),
+        json!([{ "workstation_id": ws, "vars": [
             {"name": "OTHER", "state": "unknown_project"},
             {"name": "SAME", "state": "current"},
         ]}])
     );
-    cleanup(&file).await;
 }

@@ -392,6 +392,7 @@ pub(crate) fn test_sign_token_as(sub: &str, username: Option<&str>, roles: &[&st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::chat_store;
 
     // Тестовый RSA-ключ: подпись токена (приватный) и JWKS (публичный).
 
@@ -439,21 +440,9 @@ mod tests {
         assert!(v.verify(&tampered).is_err());
     }
 
-    async fn chat_store() -> (crate::chat::ChatStore, std::path::PathBuf) {
-        let path =
-            crate::testing::temp_dir().join(format!("aga_auth_test_{}.db", uuid::Uuid::new_v4()));
-        let _ = crate::platform::PlatformStore::new(path.to_str().unwrap())
-            .await
-            .unwrap();
-        let store = crate::chat::ChatStore::new(path.to_str().unwrap())
-            .await
-            .unwrap();
-        (store, path)
-    }
-
     #[tokio::test]
     async fn participant_resolves_from_valid_token() {
-        let (store, file) = chat_store().await;
+        let store = chat_store().await;
         let v = verifier();
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -468,14 +457,11 @@ mod tests {
         let user = store.get_user(id).await.unwrap().unwrap();
         assert_eq!(user.kind, "human");
         assert!(!user.is_super_user);
-        let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-        let _ = std::fs::remove_file(&file);
     }
 
     #[tokio::test]
     async fn invalid_token_rejected() {
-        let (store, file) = chat_store().await;
+        let store = chat_store().await;
         let v = verifier();
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -488,20 +474,14 @@ mod tests {
                 .unwrap_err(),
             StatusCode::UNAUTHORIZED
         );
-        let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-        let _ = std::fs::remove_file(&file);
     }
 
     #[tokio::test]
     async fn anonymous_superuser_without_sso() {
-        let (store, file) = chat_store().await;
+        let store = chat_store().await;
         let headers = HeaderMap::new();
         let id = resolve_user(&headers, &store, None, None).await.unwrap();
         assert!(store.is_super_user(id).await.unwrap());
-        let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
@@ -514,7 +494,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_token_resolves_user_without_sso() {
-        let (store, file) = chat_store().await;
+        let store = chat_store().await;
         let id = store
             .insert_local_user("local", false, &hash_password("pw"))
             .await
@@ -541,14 +521,11 @@ mod tests {
         );
         assert!(check_token(&headers, None, Some(&local)).is_ok());
         assert!(check_token(&HeaderMap::new(), None, Some(&local)).is_err());
-        let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-        let _ = std::fs::remove_file(&file);
     }
 
     #[tokio::test]
     async fn admin_role_maps_to_super_user() {
-        let (store, file) = chat_store().await;
+        let store = chat_store().await;
         let v = verifier();
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -561,8 +538,5 @@ mod tests {
             .await
             .unwrap();
         assert!(store.is_super_user(id).await.unwrap());
-        let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-        let _ = std::fs::remove_file(&file);
     }
 }

@@ -5,15 +5,13 @@ use super::*;
 
 /// Мок Keycloak: token-эндпоинт (client credentials) и список пользователей
 /// realm, который отдаётся только с выданным токеном.
-async fn mock_keycloak() -> (String, String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+async fn mock_keycloak() -> (String, String) {
     let app = axum::Router::new()
         .route(
             "/token",
             axum::routing::post(|body: String| async move {
                 assert!(body.contains("grant_type=client_credentials"), "{body}");
-                axum::Json(serde_json::json!({ "access_token": "svc-token" }))
+                axum::Json(json!({ "access_token": "svc-token" }))
             }),
         )
         .route(
@@ -26,24 +24,20 @@ async fn mock_keycloak() -> (String, String, tokio::task::JoinHandle<()>) {
                 if auth != "Bearer svc-token" {
                     return Err(StatusCode::UNAUTHORIZED);
                 }
-                Ok(axum::Json(serde_json::json!([
+                Ok(axum::Json(json!([
                     {"id": "kc-alice", "username": "alice"},
                     {"id": "kc-coder", "username": "coder"}
                 ])))
             }),
         );
-    let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (
-        format!("http://{addr}/token"),
-        format!("http://{addr}/users"),
-        handle,
-    )
+    let url = crate::testing::serve(app).await;
+    (format!("{url}/token"), format!("{url}/users"))
 }
 
 #[tokio::test]
 async fn keycloak_user_is_visible_even_if_never_logged_in() {
-    let (mut state, file) = test_state(true).await;
-    let (token_url, users_url, _kc) = mock_keycloak().await;
+    let mut state = test_state(true).await;
+    let (token_url, users_url) = mock_keycloak().await;
     state.config.sso = Some(crate::config::SsoConfig {
         enabled: true,
         jwks_url: Some("http://unused/certs".into()),
@@ -56,10 +50,10 @@ async fn keycloak_user_is_visible_even_if_never_logged_in() {
     });
     // Вошла только alice (sub совпадает с id в Keycloak); coder не входил
     // ни разу.
-    let alice = auth_headers("kc-alice", &["participant"]);
-    let (status, body) = get("/users", &alice, state.clone()).await;
+    let alice = participant("kc-alice");
+    let (status, body) = get("/users", &alice, &state).await;
     assert_eq!(status, StatusCode::OK);
-    let users: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let users: Vec<Value> = serde_json::from_str(&body).unwrap();
     let coder = users
         .iter()
         .find(|u| u["name"] == "coder")
@@ -74,10 +68,9 @@ async fn keycloak_user_is_visible_even_if_never_logged_in() {
         1
     );
     // Повторный запрос пользователей не множит.
-    let (_, body) = get("/users", &alice, state.clone()).await;
-    let again: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let (_, body) = get("/users", &alice, &state).await;
+    let again: Vec<Value> = serde_json::from_str(&body).unwrap();
     assert_eq!(again.len(), users.len());
-    cleanup(&file).await;
 }
 
 /// Вход учёткой Keycloak `sub` с логином `username`.
@@ -96,13 +89,8 @@ fn login_as(sub: &str, username: &str, roles: &[&str]) -> HeaderMap {
 }
 
 /// Пользователь из `GET /users/:id`.
-async fn user(state: &AppState, id: i64) -> serde_json::Value {
-    let (status, body) = get(
-        &format!("/users/{id}"),
-        &auth_headers("root", &["admin"]),
-        state.clone(),
-    )
-    .await;
+async fn user(state: &AppState, id: i64) -> Value {
+    let (status, body) = get(&format!("/users/{id}"), &admin(), state).await;
     assert_eq!(status, StatusCode::OK);
     serde_json::from_str(&body).unwrap()
 }
@@ -116,67 +104,47 @@ async fn set_active(
     post_json(
         &format!("/users/{id}/active"),
         headers,
-        state.clone(),
-        serde_json::json!({ "active": active }),
+        state,
+        json!({ "active": active }),
     )
     .await
 }
 
 #[tokio::test]
 async fn admin_creates_bot() {
-    let (state, file) = test_state(true).await;
-    let admin = auth_headers("root", &["admin"]);
-    let (status, body) = post_json(
-        "/users",
-        &admin,
-        state.clone(),
-        serde_json::json!({"name": "helper"}),
-    )
-    .await;
+    let state = test_state(true).await;
+    let admin = admin();
+    let (status, body) = post_json("/users", &admin, &state, json!({"name": "helper"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let bot: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let bot = parse(&body);
     assert_eq!(bot["name"], "helper");
     assert_eq!(bot["kind"], "bot");
     assert_eq!(bot["active"], true);
     // Своей учётки в Keycloak у бота нет.
     assert!(bot["sso_subject"].is_null());
-    let (_, list) = get("/users", &admin, state.clone()).await;
+    let (_, list) = get("/users", &admin, &state).await;
     assert!(list.contains("\"helper\""));
     // Имя пустое или с пробелом (`@имя` не набрать) — 400.
     for name in ["", "  ", "two words"] {
-        let (status, _) = post_json(
-            "/users",
-            &admin,
-            state.clone(),
-            serde_json::json!({ "name": name }),
-        )
-        .await;
+        let (status, _) = post_json("/users", &admin, &state, json!({ "name": name })).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
     }
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn participant_cannot_create_bot() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let (status, _) = post_json(
-        "/users",
-        &alice,
-        state.clone(),
-        serde_json::json!({"name": "helper"}),
-    )
-    .await;
+    let state = test_state(true).await;
+    let alice = alice();
+    let (status, _) = post_json("/users", &alice, &state, json!({"name": "helper"})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, list) = get("/users", &alice, state.clone()).await;
+    let (_, list) = get("/users", &alice, &state).await;
     assert!(!list.contains("\"helper\""));
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn bot_with_name_taken_by_another_user_is_not_created() {
-    let (mut state, file) = test_state(true).await;
-    let (token_url, users_url, _kc) = mock_keycloak().await;
+    let mut state = test_state(true).await;
+    let (token_url, users_url) = mock_keycloak().await;
     state.config.sso = Some(crate::config::SsoConfig {
         enabled: true,
         jwks_url: Some("http://unused/certs".into()),
@@ -187,54 +155,46 @@ async fn bot_with_name_taken_by_another_user_is_not_created() {
         client_secret: Some("aga-secret".into()),
         users_url: Some(users_url),
     });
-    let admin = auth_headers("root", &["admin"]);
+    let admin = admin();
     create_bot(&state, "helper").await;
     // Вошедший человек, ещё не входивший пользователь realm (coder) и
     // другой бот — имя занято.
     for name in ["root", "coder", "helper"] {
-        let (status, _) = post_json(
-            "/users",
-            &admin,
-            state.clone(),
-            serde_json::json!({ "name": name }),
-        )
-        .await;
+        let (status, _) = post_json("/users", &admin, &state, json!({ "name": name })).await;
         assert_eq!(status, StatusCode::CONFLICT, "{name}");
     }
-    let (_, body) = get("/users", &admin, state.clone()).await;
-    let users: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let (_, body) = get("/users", &admin, &state).await;
+    let users: Vec<Value> = serde_json::from_str(&body).unwrap();
     for name in ["root", "coder", "helper"] {
         assert_eq!(users.iter().filter(|u| u["name"] == name).count(), 1);
     }
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn keycloak_person_with_bot_login_signs_in_as_that_bot() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let bot = create_bot(&state, "helper").await;
     // Человек с логином helper (своя учётка Keycloak, sub — её id) входит
     // под ботом — второго пользователя с тем же именем нет.
     let person = login_as("kc-helper", "helper", &["participant"]);
-    let (status, body) = get("/users/me", &person, state.clone()).await;
+    let (status, body) = get("/users/me", &person, &state).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_get(&body, &["id"]).unwrap(), bot);
+    assert_eq!(parse(&body)["id"], bot);
     // По виду пользователя интерфейс предупреждает: это пользователь бота.
-    assert_eq!(json_get(&body, &["kind"]).unwrap(), "bot");
+    assert_eq!(parse(&body)["kind"], "bot");
     // Следующий вход той же учёткой — тот же бот.
-    let (_, again) = get("/users/me", &person, state.clone()).await;
-    assert_eq!(json_get(&again, &["id"]).unwrap(), bot);
-    let (_, list) = get("/users", &person, state.clone()).await;
-    let users: Vec<serde_json::Value> = serde_json::from_str(&list).unwrap();
+    let (_, again) = get("/users/me", &person, &state).await;
+    assert_eq!(parse(&again)["id"], bot);
+    let (_, list) = get("/users", &person, &state).await;
+    let users: Vec<Value> = serde_json::from_str(&list).unwrap();
     assert_eq!(users.iter().filter(|u| u["name"] == "helper").count(), 1);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn admin_deactivates_user() {
-    let (state, file) = test_state(true).await;
-    let admin = auth_headers("root", &["admin"]);
-    let alice = user_id(&state, &auth_headers("alice", &["participant"])).await;
+    let state = test_state(true).await;
+    let admin = admin();
+    let alice = user_id(&state, &alice()).await;
     let bot = create_bot(&state, "helper").await;
     for id in [alice, bot] {
         let (status, body) = set_active(&state, &admin, id, false).await;
@@ -246,69 +206,63 @@ async fn admin_deactivates_user() {
     }
     let (status, _) = set_active(&state, &admin, 999, false).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn participant_cannot_deactivate_user() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let bob = user_id(&state, &auth_headers("bob", &["participant"])).await;
+    let state = test_state(true).await;
+    let alice = alice();
+    let bob = user_id(&state, &participant("bob")).await;
     let bot = create_bot(&state, "helper").await;
     for id in [bob, bot] {
         let (status, _) = set_active(&state, &alice, id, false).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(user(&state, id).await["active"], true);
     }
-    cleanup(&file).await;
 }
 
 /// Чат проекта, где alice и bob — в команде; bob деактивирован. (id чата, первое сообщение)
 async fn chat_with_deactivated_bob(state: &AppState) -> (i64, i64) {
-    let alice = auth_headers("alice", &["participant"]);
-    let bob = auth_headers("bob", &["participant"]);
+    let alice = alice();
+    let bob = participant("bob");
     let bob_id = user_id(state, &bob).await;
     let team = create_team(&alice, state).await;
     join_team(state, team, bob_id).await;
     let chat = create_team_chat(&alice, state, team).await;
     let (_, body) = send_chat_message(chat, "привет", &alice, state).await;
-    let first = json_get(&body, &["message", "id"])
-        .unwrap()
-        .as_i64()
-        .unwrap();
-    let (status, _) = set_active(state, &auth_headers("root", &["admin"]), bob_id, false).await;
+    let first = parse(&body)["message"]["id"].as_i64().unwrap();
+    let (status, _) = set_active(state, &admin(), bob_id, false).await;
     assert_eq!(status, StatusCode::OK);
     (chat, first)
 }
 
 #[tokio::test]
 async fn deactivated_user_signs_in_and_reads_chats() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (chat, _) = chat_with_deactivated_bob(&state).await;
-    let bob = auth_headers("bob", &["participant"]);
-    let (status, body) = get("/users/me", &bob, state.clone()).await;
+    let bob = participant("bob");
+    let (status, body) = get("/users/me", &bob, &state).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_get(&body, &["active"]).unwrap(), false);
-    let (status, body) = get(&format!("/chats/{chat}"), &bob, state.clone()).await;
+    assert_eq!(parse(&body)["active"], false);
+    let (status, body) = get(&format!("/chats/{chat}"), &bob, &state).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("привет"));
-    let (status, _) = get("/chats", &bob, state.clone()).await;
+    let (status, _) = get("/chats", &bob, &state).await;
     assert_eq!(status, StatusCode::OK);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn deactivated_user_cannot_write_in_chats() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (chat, first) = chat_with_deactivated_bob(&state).await;
-    let bob = auth_headers("bob", &["participant"]);
+    let bob = participant("bob");
     let (status, _) = send_chat_message(chat, "я тут", &bob, &state).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = post_json(
         &format!("/messages/{first}/thread"),
         &bob,
-        state.clone(),
-        serde_json::json!({"title": "нить", "body": "текст"}),
+        &state,
+        json!({"title": "нить", "body": "текст"}),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -316,91 +270,78 @@ async fn deactivated_user_cannot_write_in_chats() {
     let team = create_team(&bob, &state).await;
     let (status, body) = post_json(
         "/projects",
-        &auth_headers("root", &["admin"]),
-        state.clone(),
-        serde_json::json!({"name": "d", "team_id": team}),
+        &admin(),
+        &state,
+        json!({"name": "d", "team_id": team}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let project = json_get(&body, &["id"]).unwrap();
-    let (status, _) = post_json(
-        "/sessions",
-        &bob,
-        state.clone(),
-        serde_json::json!({ "project_id": project }),
-    )
-    .await;
+    let project = parse(&body)["id"].clone();
+    let (status, _) = post_json("/sessions", &bob, &state, json!({ "project_id": project })).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // Глобальный админ, деактивированный, тоже никуда не пишет.
-    let admin = auth_headers("root", &["admin"]);
+    let admin = admin();
     let admin_id = user_id(&state, &admin).await;
     let other_admin = auth_headers("boss", &["admin"]);
     set_active(&state, &other_admin, admin_id, false).await;
     let (status, _) = send_chat_message(chat, "сверху", &admin, &state).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn deactivated_user_cannot_change_catalog_or_own_agent() {
-    let (state, file) = test_state(true).await;
-    let bob = auth_headers("bob", &["participant"]);
+    let state = test_state(true).await;
+    let bob = participant("bob");
     let bob_id = user_id(&state, &bob).await;
-    let create = |uri: &'static str, body: serde_json::Value| {
+    let create = |uri: &'static str, body: Value| {
         let (state, bob) = (state.clone(), bob.clone());
         async move {
-            let (status, body) = post_json(uri, &bob, state, body).await;
+            let (status, body) = post_json(uri, &bob, &state, body).await;
             assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-            json_get(&body, &["id"]).unwrap().as_i64().unwrap()
+            parse(&body)["id"].as_i64().unwrap()
         }
     };
-    let item = serde_json::json!({"name": "review", "content": "v1"});
+    let item = json!({"name": "review", "content": "v1"});
     let skill = create("/skills", item.clone()).await;
     let shortcut = create("/shortcuts", item).await;
     let agent = create("/agents", agent_json(bob_id)).await;
-    let admin = auth_headers("root", &["admin"]);
+    let admin = admin();
     let (status, _) = set_active(&state, &admin, bob_id, false).await;
     assert_eq!(status, StatusCode::OK);
 
-    let new = serde_json::json!({"name": "new", "content": "x"});
-    let edit = serde_json::json!({"content": "v2"});
+    let new = json!({"name": "new", "content": "x"});
+    let edit = json!({"content": "v2"});
     for (what, (status, _)) in [
         (
             "новый скилл",
-            post_json("/skills", &bob, state.clone(), new.clone()).await,
+            post_json("/skills", &bob, &state, new.clone()).await,
         ),
         (
             "новое сокращение",
-            post_json("/shortcuts", &bob, state.clone(), new).await,
+            post_json("/shortcuts", &bob, &state, new).await,
         ),
         (
             "правка скилла",
-            patch_json(
-                &format!("/skills/{skill}"),
-                &bob,
-                state.clone(),
-                edit.clone(),
-            )
-            .await,
+            patch_json(&format!("/skills/{skill}"), &bob, &state, edit.clone()).await,
         ),
         (
             "правка сокращения",
-            patch_json(&format!("/shortcuts/{shortcut}"), &bob, state.clone(), edit).await,
+            patch_json(&format!("/shortcuts/{shortcut}"), &bob, &state, edit).await,
         ),
         (
             "удаление скилла",
-            delete_json(&format!("/skills/{skill}"), &bob, state.clone()).await,
+            delete_json(&format!("/skills/{skill}"), &bob, &state).await,
         ),
         (
             "удаление сокращения",
-            delete_json(&format!("/shortcuts/{shortcut}"), &bob, state.clone()).await,
+            delete_json(&format!("/shortcuts/{shortcut}"), &bob, &state).await,
         ),
         (
             "настройка агента",
             patch_json(
                 &format!("/agents/{agent}"),
                 &bob,
-                state.clone(),
+                &state,
                 agent_json(bob_id),
             )
             .await,
@@ -410,8 +351,8 @@ async fn deactivated_user_cannot_change_catalog_or_own_agent() {
             post_json(
                 &format!("/agents/{agent}/enabled"),
                 &bob,
-                state.clone(),
-                serde_json::json!({"enabled": true}),
+                &state,
+                json!({"enabled": true}),
             )
             .await,
         ),
@@ -419,8 +360,7 @@ async fn deactivated_user_cannot_change_catalog_or_own_agent() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
     }
     // Читает по-прежнему.
-    let (status, body) = get(&format!("/skills/{skill}"), &bob, state.clone()).await;
+    let (status, body) = get(&format!("/skills/{skill}"), &bob, &state).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_get(&body, &["content"]).unwrap(), "v1");
-    cleanup(&file).await;
+    assert_eq!(parse(&body)["content"], "v1");
 }

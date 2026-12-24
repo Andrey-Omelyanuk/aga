@@ -6,28 +6,6 @@ use super::*;
 use crate::chat::StationAccess;
 use crate::scope::{station_command, CoreAccess};
 
-/// PUT с телом-байтами.
-async fn put_bytes(
-    uri: &str,
-    headers: &HeaderMap,
-    state: &AppState,
-    bytes: &[u8],
-) -> (StatusCode, String) {
-    let mut req = Request::builder().method("PUT").uri(uri);
-    for (k, v) in headers {
-        req = req.header(k, v);
-    }
-    let resp = create_router(state.clone())
-        .oneshot(req.body(Body::from(bytes.to_vec())).unwrap())
-        .await
-        .unwrap();
-    let status = resp.status();
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, String::from_utf8_lossy(&body).to_string())
-}
-
 /// GET без входа: (статус, байты).
 async fn get_raw(uri: &str, state: &AppState) -> (StatusCode, Vec<u8>) {
     let resp = create_router(state.clone())
@@ -41,21 +19,17 @@ async fn get_raw(uri: &str, state: &AppState) -> (StatusCode, Vec<u8>) {
     (status, body.to_vec())
 }
 
-fn entries(body: &str) -> Vec<serde_json::Value> {
-    json_get(body, &["entries"])
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .clone()
+fn entries(body: &str) -> Vec<Value> {
+    parse(body)["entries"].as_array().unwrap().clone()
 }
 
 // === Люди: по правам ===
 
 #[tokio::test]
 async fn team_member_uploads_file_to_project_files() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let (status, body) = put_bytes(
         &format!("/files/project/{project}?path=docs/a.txt"),
         &alice,
@@ -64,16 +38,15 @@ async fn team_member_uploads_file_to_project_files() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json_get(&body, &["path"]).unwrap(), "docs/a.txt");
-    assert_eq!(json_get(&body, &["size"]).unwrap(), 5);
-    cleanup(&file).await;
+    assert_eq!(parse(&body)["path"], "docs/a.txt");
+    assert_eq!(parse(&body)["size"], 5);
 }
 
 #[tokio::test]
 async fn participant_outside_project_team_does_not_upload_to_project_files() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let carol = auth_headers("carol", &["participant"]);
+    let carol = participant("carol");
     let (status, _) = put_bytes(
         &format!("/files/project/{project}?path=a.txt"),
         &carol,
@@ -82,16 +55,15 @@ async fn participant_outside_project_team_does_not_upload_to_project_files() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, body) = get(&format!("/files/project/{project}"), &carol, state.clone()).await;
+    let (_, body) = get(&format!("/files/project/{project}"), &carol, &state).await;
     assert!(entries(&body).is_empty(), "{body}");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn any_participant_sees_project_files_and_downloads_them() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     put_bytes(
         &format!("/files/project/{project}?path=docs/a.txt"),
         &alice,
@@ -99,11 +71,11 @@ async fn any_participant_sees_project_files_and_downloads_them() {
         b"hello",
     )
     .await;
-    let carol = auth_headers("carol", &["participant"]);
+    let carol = participant("carol");
     let (status, body) = get(
         &format!("/files/project/{project}?path=docs"),
         &carol,
-        state.clone(),
+        &state,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -112,16 +84,15 @@ async fn any_participant_sees_project_files_and_downloads_them() {
     let (status, bytes) = get_raw(list[0]["address"].as_str().unwrap(), &state).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes, b"hello");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn project_without_git_repo_has_project_files() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = auth_headers("alice", &["participant"]);
-    let (_, body) = get(&format!("/projects/{project}"), &alice, state.clone()).await;
-    assert_eq!(json_get(&body, &["has_git"]).unwrap(), false);
+    let alice = alice();
+    let (_, body) = get(&format!("/projects/{project}"), &alice, &state).await;
+    assert_eq!(parse(&body)["has_git"], false);
     let (status, _) = put_bytes(
         &format!("/files/project/{project}?path=a.txt"),
         &alice,
@@ -130,34 +101,30 @@ async fn project_without_git_repo_has_project_files() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, body) = get(&format!("/files/project/{project}"), &alice, state.clone()).await;
+    let (_, body) = get(&format!("/files/project/{project}"), &alice, &state).await;
     assert_eq!(entries(&body).len(), 1);
-    cleanup(&file).await;
 }
 
 /// Сообщение alice в чате: id сообщения.
 async fn alice_says(state: &AppState, chat: i64, text: &str) -> i64 {
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let (status, body) = post_json(
         &format!("/chats/{chat}/messages"),
         &alice,
-        state.clone(),
-        serde_json::json!({ "body": text }),
+        state,
+        json!({ "body": text }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    json_get(&body, &["message", "id"])
-        .unwrap()
-        .as_i64()
-        .unwrap()
+    parse(&body)["message"]["id"].as_i64().unwrap()
 }
 
 #[tokio::test]
 async fn person_attaches_file_to_message() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
     let message = alice_says(&state, chat, "отчёт").await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let (status, body) = put_bytes(
         &format!("/messages/{message}/files?name=report.txt"),
         &alice,
@@ -166,16 +133,15 @@ async fn person_attaches_file_to_message() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json_get(&body, &["name"]).unwrap(), "report.txt");
-    cleanup(&file).await;
+    assert_eq!(parse(&body)["name"], "report.txt");
 }
 
 #[tokio::test]
 async fn attached_file_shows_at_message_and_downloads() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
     let message = alice_says(&state, chat, "отчёт").await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     put_bytes(
         &format!("/messages/{message}/files?name=report.txt"),
         &alice,
@@ -183,9 +149,9 @@ async fn attached_file_shows_at_message_and_downloads() {
         b"report",
     )
     .await;
-    let bob = auth_headers("bob", &["participant"]);
-    let (_, body) = get(&format!("/chats/{chat}"), &bob, state.clone()).await;
-    let messages = json_get(&body, &["messages"]).unwrap();
+    let bob = participant("bob");
+    let (_, body) = get(&format!("/chats/{chat}"), &bob, &state).await;
+    let messages = parse(&body)["messages"].clone();
     let msg = messages
         .as_array()
         .unwrap()
@@ -196,24 +162,23 @@ async fn attached_file_shows_at_message_and_downloads() {
     let (status, bytes) = get_raw(msg["files"][0]["address"].as_str().unwrap(), &state).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes, b"report");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn file_attached_in_thread_shows_among_files_of_its_root_chat() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
     let message = alice_says(&state, chat, "обсудим").await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let (status, body) = post_json(
         &format!("/messages/{message}/thread"),
         &alice,
-        state.clone(),
-        serde_json::json!({"title": "нить", "body": "в нити"}),
+        &state,
+        json!({"title": "нить", "body": "в нити"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let thread = json_get(&body, &["chat", "id"]).unwrap().as_i64().unwrap();
+    let thread = parse(&body)["chat"]["id"].as_i64().unwrap();
     let in_thread = alice_says(&state, thread, "файл в нити").await;
     put_bytes(
         &format!("/messages/{in_thread}/files?name=t.txt"),
@@ -222,19 +187,18 @@ async fn file_attached_in_thread_shows_among_files_of_its_root_chat() {
         b"t",
     )
     .await;
-    let (_, body) = get(&format!("/files/chat/{chat}"), &alice, state.clone()).await;
+    let (_, body) = get(&format!("/files/chat/{chat}"), &alice, &state).await;
     let names: Vec<_> = entries(&body).iter().map(|e| e["name"].clone()).collect();
-    assert_eq!(names, vec![serde_json::json!("t.txt")]);
-    cleanup(&file).await;
+    assert_eq!(names, vec![json!("t.txt")]);
 }
 
 #[tokio::test]
 async fn participant_who_cannot_write_to_chat_does_not_attach_file_to_it() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
     let message = alice_says(&state, chat, "отчёт").await;
     // Чужое сообщение — нет; деактивированный автор — тоже нет.
-    let carol = auth_headers("carol", &["participant"]);
+    let carol = participant("carol");
     let (status, _) = put_bytes(
         &format!("/messages/{message}/files?name=x"),
         &carol,
@@ -243,13 +207,13 @@ async fn participant_who_cannot_write_to_chat_does_not_attach_file_to_it() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let alice_id = user_id(&state, &alice).await;
     post_json(
         &format!("/users/{alice_id}/active"),
         &admin(),
-        state.clone(),
-        serde_json::json!({"active": false}),
+        &state,
+        json!({"active": false}),
     )
     .await;
     let (status, _) = put_bytes(
@@ -260,13 +224,12 @@ async fn participant_who_cannot_write_to_chat_does_not_attach_file_to_it() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn user_uploads_file_to_own_personal_files() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let state = test_state(true).await;
+    let alice = alice();
     let me = user_id(&state, &alice).await;
     let (status, body) = put_bytes(
         &format!("/files/user/{me}?path=notes.md"),
@@ -276,15 +239,14 @@ async fn user_uploads_file_to_own_personal_files() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (_, body) = get(&format!("/files/user/{me}"), &alice, state.clone()).await;
+    let (_, body) = get(&format!("/files/user/{me}"), &alice, &state).await;
     assert_eq!(entries(&body)[0]["name"], "notes.md");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn personal_files_of_user_are_not_visible_to_other_users() {
-    let (state, file) = test_state(true).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let state = test_state(true).await;
+    let alice = alice();
     let me = user_id(&state, &alice).await;
     put_bytes(
         &format!("/files/user/{me}?path=notes.md"),
@@ -293,36 +255,34 @@ async fn personal_files_of_user_are_not_visible_to_other_users() {
         b"# me",
     )
     .await;
-    let bob = auth_headers("bob", &["participant"]);
-    let (status, _) = get(&format!("/files/user/{me}"), &bob, state.clone()).await;
+    let bob = participant("bob");
+    let (status, _) = get(&format!("/files/user/{me}"), &bob, &state).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = put_bytes(&format!("/files/user/{me}?path=x"), &bob, &state, b"x").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn upload_under_existing_name_overwrites_file() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let uri = format!("/files/project/{project}?path=a.txt");
     let (_, first) = put_bytes(&uri, &alice, &state, b"one").await;
     let (_, second) = put_bytes(&uri, &alice, &state, b"two!").await;
-    let address = json_get(&second, &["address"]).unwrap();
-    assert_eq!(json_get(&first, &["address"]).unwrap(), address);
+    let address = parse(&second)["address"].clone();
+    assert_eq!(parse(&first)["address"], address);
     let (_, bytes) = get_raw(address.as_str().unwrap(), &state).await;
     assert_eq!(bytes, b"two!");
-    let (_, body) = get(&format!("/files/project/{project}"), &alice, state.clone()).await;
+    let (_, body) = get(&format!("/files/project/{project}"), &alice, &state).await;
     assert_eq!(entries(&body).len(), 1);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn file_cannot_be_deleted() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     put_bytes(
         &format!("/files/project/{project}?path=a.txt"),
         &alice,
@@ -333,13 +293,12 @@ async fn file_cannot_be_deleted() {
     let (status, _) = delete_json(
         &format!("/files/project/{project}?path=a.txt"),
         &admin(),
-        state.clone(),
+        &state,
     )
     .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-    let (_, body) = get(&format!("/files/project/{project}"), &alice, state.clone()).await;
+    let (_, body) = get(&format!("/files/project/{project}"), &alice, &state).await;
     assert_eq!(entries(&body).len(), 1);
-    cleanup(&file).await;
 }
 
 // === Адрес с секретной частью ===
@@ -347,7 +306,7 @@ async fn file_cannot_be_deleted() {
 /// Файл проекта `docs/a.txt`: (адрес файла, адрес папки docs).
 async fn addressed_file(state: &AppState) -> (String, String) {
     let (project, _) = project_with_session(state).await;
-    let alice = auth_headers("alice", &["participant"]);
+    let alice = alice();
     let (_, body) = put_bytes(
         &format!("/files/project/{project}?path=docs/a.txt"),
         &alice,
@@ -355,49 +314,39 @@ async fn addressed_file(state: &AppState) -> (String, String) {
         b"hello",
     )
     .await;
-    let file_address = json_get(&body, &["address"])
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string();
+    let file_address = parse(&body)["address"].as_str().unwrap().to_string();
     let (_, body) = get(
         &format!("/files/project/{project}?path=docs"),
         &alice,
-        state.clone(),
+        state,
     )
     .await;
-    let dir_address = json_get(&body, &["address"])
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string();
+    let dir_address = parse(&body)["address"].as_str().unwrap().to_string();
     (file_address, dir_address)
 }
 
 #[tokio::test]
 async fn file_in_interface_has_address_with_secret_part() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (address, dir) = addressed_file(&state).await;
     let re =
         regex::Regex::new(r"^/f/p\d+~[0-9a-f]{32}/docs~[0-9a-f]{32}/a\.txt~[0-9a-f]{32}$").unwrap();
     assert!(re.is_match(&address), "{address}");
     assert!(address.starts_with(&format!("{dir}/")), "{address} {dir}");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn file_downloads_by_address_with_secret_part_without_login() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (address, _) = addressed_file(&state).await;
     let (status, bytes) = get_raw(&address, &state).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes, b"hello");
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn folder_address_with_secret_part_shows_its_contents() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (address, dir) = addressed_file(&state).await;
     let (status, bytes) = get_raw(&dir, &state).await;
     assert_eq!(status, StatusCode::OK);
@@ -405,12 +354,11 @@ async fn folder_address_with_secret_part_shows_its_contents() {
     let list = entries(&body);
     assert_eq!(list[0]["name"], "a.txt");
     assert_eq!(list[0]["address"], address);
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn address_with_wrong_secret_part_opens_nothing() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (address, dir) = addressed_file(&state).await;
     // Неверный секрет файла, папки или области — ничего нет.
     let bad_file = format!("{}0000", &address[..address.len() - 4]);
@@ -425,17 +373,16 @@ async fn address_with_wrong_secret_part_opens_nothing() {
         let (status, _) = get_raw(&bad, &state).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{bad}");
     }
-    cleanup(&file).await;
 }
 
 // === Станция: CLI `aga` ===
 
 #[tokio::test]
 async fn agent_on_station_uploads_file_to_project_files_with_aga() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let alice = user_id(&state, &auth_headers("alice", &["participant"])).await;
-    let (core, server) = serve(&state).await;
+    let alice = user_id(&state, &alice()).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
         &core,
@@ -447,20 +394,18 @@ async fn agent_on_station_uploads_file_to_project_files_with_aga() {
     assert!(ok, "{out}");
     let (_, body) = get(
         &format!("/files/project/{project}?path=docs"),
-        &auth_headers("bob", &["participant"]),
-        state.clone(),
+        &participant("bob"),
+        &state,
     )
     .await;
     assert_eq!(entries(&body)[0]["name"], "plan.md");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn agent_on_station_downloads_project_file_with_aga() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let alice_h = auth_headers("alice", &["participant"]);
+    let alice_h = alice();
     put_bytes(
         &format!("/files/project/{project}?path=docs/a.txt"),
         &alice_h,
@@ -469,7 +414,7 @@ async fn agent_on_station_downloads_project_file_with_aga() {
     )
     .await;
     let alice = user_id(&state, &alice_h).await;
-    let (core, server) = serve(&state).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
         &core,
@@ -480,15 +425,13 @@ async fn agent_on_station_downloads_project_file_with_aga() {
     .await;
     assert!(ok, "{out}");
     assert!(out.contains("from core"), "{out}");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn on_station_agent_addresses_files_by_paths_without_secret_part() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let alice_h = auth_headers("alice", &["participant"]);
+    let alice_h = alice();
     put_bytes(
         &format!("/files/project/{project}?path=docs/a.txt"),
         &alice_h,
@@ -497,7 +440,7 @@ async fn on_station_agent_addresses_files_by_paths_without_secret_part() {
     )
     .await;
     let alice = user_id(&state, &alice_h).await;
-    let (core, server) = serve(&state).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
         &core,
@@ -509,16 +452,14 @@ async fn on_station_agent_addresses_files_by_paths_without_secret_part() {
     assert!(ok, "{out}");
     assert_eq!(out, "docs/\na.txt\t1\n");
     assert!(!out.contains('~'), "{out}");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn agent_attaches_file_from_station_to_its_message() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
-    let alice = user_id(&state, &auth_headers("alice", &["participant"])).await;
-    let (core, server) = serve(&state).await;
+    let alice = user_id(&state, &alice()).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
         &core,
@@ -531,13 +472,8 @@ async fn agent_attaches_file_from_station_to_its_message() {
     let messages = state.chat_store.list_messages(chat).await.unwrap();
     let last = messages.last().unwrap();
     assert_eq!((last.author_id, last.origin.as_str()), (alice, "agent"));
-    let (_, body) = get(
-        &format!("/chats/{chat}"),
-        &auth_headers("bob", &["participant"]),
-        state.clone(),
-    )
-    .await;
-    let detail = json_get(&body, &["messages"]).unwrap();
+    let (_, body) = get(&format!("/chats/{chat}"), &participant("bob"), &state).await;
+    let detail = parse(&body)["messages"].clone();
     let msg = detail
         .as_array()
         .unwrap()
@@ -545,15 +481,13 @@ async fn agent_attaches_file_from_station_to_its_message() {
         .find(|m| m["id"] == last.id)
         .unwrap();
     assert_eq!(msg["files"][0]["name"], "report.txt");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn agent_reads_and_writes_personal_files_of_its_user() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
-    let alice_h = auth_headers("alice", &["participant"]);
+    let alice_h = alice();
     let alice = user_id(&state, &alice_h).await;
     put_bytes(
         &format!("/files/user/{alice}?path=todo.md"),
@@ -562,7 +496,7 @@ async fn agent_reads_and_writes_personal_files_of_its_user() {
         b"- buy milk",
     )
     .await;
-    let (core, server) = serve(&state).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
         &core,
@@ -573,22 +507,15 @@ async fn agent_reads_and_writes_personal_files_of_its_user() {
     .await;
     assert!(ok, "{out}");
     assert!(out.contains("- buy milk"), "{out}");
-    let (_, body) = get(
-        &format!("/files/user/{alice}?path=notes"),
-        &alice_h,
-        state.clone(),
-    )
-    .await;
+    let (_, body) = get(&format!("/files/user/{alice}?path=notes"), &alice_h, &state).await;
     assert_eq!(entries(&body)[0]["name"], "n.md");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn agent_does_not_see_personal_files_of_other_users() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
-    let alice_h = auth_headers("alice", &["participant"]);
+    let alice_h = alice();
     let alice = user_id(&state, &alice_h).await;
     put_bytes(
         &format!("/files/user/{alice}?path=secret.md"),
@@ -597,8 +524,8 @@ async fn agent_does_not_see_personal_files_of_other_users() {
         b"alice only",
     )
     .await;
-    let bob = user_id(&state, &auth_headers("bob", &["participant"])).await;
-    let (core, server) = serve(&state).await;
+    let bob = user_id(&state, &participant("bob")).await;
+    let core = serve(&state).await;
     // `me` агента bob — личные файлы bob: файлов alice там нет.
     let (ok, out) = on_station(&state, &core, bob, chat, "aga files ls me:").await;
     assert!(ok, "{out}");
@@ -606,16 +533,14 @@ async fn agent_does_not_see_personal_files_of_other_users() {
     let (ok, out) = on_station(&state, &core, bob, chat, "aga files get me:secret.md -").await;
     assert!(!ok, "{out}");
     assert!(!out.contains("alice only"), "{out}");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn agent_of_user_outside_project_team_does_not_write_to_project_files() {
-    let (state, file) = test_state(true).await;
+    let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let carol = user_id(&state, &auth_headers("carol", &["participant"])).await;
-    let (core, server) = serve(&state).await;
+    let carol = user_id(&state, &participant("carol")).await;
+    let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
         &core,
@@ -629,15 +554,8 @@ async fn agent_of_user_outside_project_team_does_not_write_to_project_files() {
         out.contains("запись запрещена: @carol не в команде проекта"),
         "{out}"
     );
-    let (_, body) = get(
-        &format!("/files/project/{project}"),
-        &auth_headers("alice", &["participant"]),
-        state.clone(),
-    )
-    .await;
+    let (_, body) = get(&format!("/files/project/{project}"), &alice(), &state).await;
     assert!(entries(&body).is_empty(), "{body}");
-    server.abort();
-    cleanup(&file).await;
 }
 
 #[test]

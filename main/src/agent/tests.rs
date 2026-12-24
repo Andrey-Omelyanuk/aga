@@ -2,8 +2,9 @@ use super::output::MODEL_OUTPUT_MAX_CHARS;
 use super::*;
 use crate::chat::StationAccess;
 use crate::config::LlmConfig;
+use crate::testing::mock_llm;
 use crate::trace::TraceStore;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 fn role(api_url: Option<String>, native: bool) -> RoleConfig {
@@ -22,64 +23,21 @@ fn role(api_url: Option<String>, native: bool) -> RoleConfig {
     }
 }
 
-async fn store() -> (TraceStore, std::path::PathBuf) {
-    let file =
-        crate::testing::temp_dir().join(format!("aga_agent_test_{}.db", uuid::Uuid::new_v4()));
-    let store = TraceStore::new(&file.to_string_lossy()).await.unwrap();
-    (store, file)
-}
-
-/// Мок LLM с последовательностью ответов (после исчерпания — последний).
-/// Строка — ответ текстом, объект — сообщение ассистента целиком (с
-/// tool_calls). Тела запросов записываются.
-type Bodies = Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
-async fn mock_llm_seq(
-    answers: Vec<serde_json::Value>,
-) -> (String, tokio::task::JoinHandle<()>, Bodies) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let idx = Arc::new(AtomicUsize::new(0));
-    let bodies: Bodies = Arc::default();
-    let bodies2 = bodies.clone();
-    let app = axum::Router::new().route(
-        "/v1/chat/completions",
-        axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-            let answers = answers.clone();
-            let idx = Arc::clone(&idx);
-            bodies2.lock().unwrap().push(body);
-            async move {
-                let i = idx.fetch_add(1, Ordering::SeqCst).min(answers.len() - 1);
-                let message = match &answers[i] {
-                    serde_json::Value::String(text) => {
-                        serde_json::json!({"role": "assistant", "content": text})
-                    }
-                    other => other.clone(),
-                };
-                axum::Json(serde_json::json!({ "choices": [{ "message": message }] }))
-            }
-        }),
-    );
-    let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}/v1"), handle, bodies)
+async fn store() -> TraceStore {
+    TraceStore::new(&crate::testing::temp_db()).await.unwrap()
 }
 
 fn task() -> Vec<Message> {
     vec![Message::user("задача")]
 }
 
-fn shell_call(id: &str, command: &str) -> serde_json::Value {
-    serde_json::json!({
+fn shell_call(id: &str, command: &str) -> Value {
+    json!({
         "role": "assistant",
         "content": "",
         "tool_calls": [{"id": id, "type": "function",
-            "function": {"name": "shell", "arguments": serde_json::json!({"command": command}).to_string()}}]
+            "function": {"name": "shell", "arguments": json!({"command": command}).to_string()}}]
     })
-}
-
-async fn cleanup(file: &std::path::PathBuf) {
-    let _ = std::fs::remove_file(file);
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
 }
 
 #[test]
@@ -100,8 +58,8 @@ fn station_files_are_read_as_station_user_not_root() {
 
 #[tokio::test]
 async fn chat_name_tells_the_model_who_it_is() {
-    let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
-    let (store, file) = store().await;
+    let (url, bodies) = mock_llm(vec![json!("Готово")]).await;
+    let store = store().await;
     let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh)
         .with_chat_name("@alice");
     agent.run("t-name", task(), None).await.unwrap();
@@ -114,18 +72,12 @@ async fn chat_name_tells_the_model_who_it_is() {
         system.contains("В чате ты — @alice. Сообщение с @alice — задача тебе: выполни её сам"),
         "{system}"
     );
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn native_tool_call_runs_command_and_returns_output_to_model() {
-    let (url, llm, bodies) = mock_llm_seq(vec![
-        shell_call("c1", "echo hi | cat"),
-        serde_json::json!("Готово"),
-    ])
-    .await;
-    let (store, file) = store().await;
+    let (url, bodies) = mock_llm(vec![shell_call("c1", "echo hi | cat"), json!("Готово")]).await;
+    let store = store().await;
     let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let outcome = agent.run("t-native", task(), Some(tx)).await.unwrap();
@@ -139,7 +91,7 @@ async fn native_tool_call_runs_command_and_returns_output_to_model() {
     // Вызов JSON-ом — по нему следующий запуск восстановит этот шаг.
     assert_eq!(
         step.tool_call,
-        Some(serde_json::json!({"name": "shell", "arguments": {"command": "echo hi | cat"}}))
+        Some(json!({"name": "shell", "arguments": {"command": "echo hi | cat"}}))
     );
     // Модели ушли описания инструментов, а результат — tool-сообщением на вызов.
     let bodies = bodies.lock().unwrap().clone();
@@ -153,20 +105,14 @@ async fn native_tool_call_runs_command_and_returns_output_to_model() {
     assert_eq!(last["role"], "tool");
     assert_eq!(last["tool_call_id"], "c1");
     assert_eq!(last["content"], "hi\n");
-    llm.abort();
-    cleanup(&file).await;
 }
 
 /// Зависшая команда не держит прогон: по пределу времени процесс
 /// убивается, модель получает пометку и продолжает.
 #[tokio::test]
 async fn hanging_command_is_cut_by_timeout_and_reported_to_model() {
-    let (url, llm, bodies) = mock_llm_seq(vec![
-        shell_call("c1", "sleep 30"),
-        serde_json::json!("Готово"),
-    ])
-    .await;
-    let (store, file) = store().await;
+    let (url, bodies) = mock_llm(vec![shell_call("c1", "sleep 30"), json!("Готово")]).await;
+    let store = store().await;
     let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh)
         .with_command_timeout(Duration::from_millis(300));
     let started = Instant::now();
@@ -192,19 +138,13 @@ async fn hanging_command_is_cut_by_timeout_and_reported_to_model() {
             .contains("команда прервана"),
         "{last}"
     );
-    llm.abort();
-    cleanup(&file).await;
 }
 
 /// Огромный вывод модели уходит обрезанным посередине, в трассе — целиком.
 #[tokio::test]
 async fn long_output_is_truncated_for_model_but_kept_in_trace() {
-    let (url, llm, bodies) = mock_llm_seq(vec![
-        shell_call("c1", "seq 1 20000"),
-        serde_json::json!("Готово"),
-    ])
-    .await;
-    let (store, file) = store().await;
+    let (url, bodies) = mock_llm(vec![shell_call("c1", "seq 1 20000"), json!("Готово")]).await;
+    let store = store().await;
     let agent = Agent::with_executor(
         role(Some(url), true),
         LlmClient::new(),
@@ -231,8 +171,6 @@ async fn long_output_is_truncated_for_model_but_kept_in_trace() {
         .find(|e| e.entry_type == "command_output")
         .unwrap();
     assert!(full.content.contains("\n10000\n"));
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[test]
@@ -245,12 +183,12 @@ fn truncate_middle_keeps_head_and_tail() {
 
 #[tokio::test]
 async fn failed_commands_go_back_to_model() {
-    let (url, llm, bodies) = mock_llm_seq(vec![
+    let (url, bodies) = mock_llm(vec![
         shell_call("c1", "ls /definitely-missing"),
-        serde_json::json!("Понял"),
+        json!("Понял"),
     ])
     .await;
-    let (store, file) = store().await;
+    let store = store().await;
     let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh);
     let outcome = agent.run("t-reject", task(), None).await.unwrap();
     assert!(matches!(outcome, AgentOutcome::Answer(t) if t == "Понял"));
@@ -260,20 +198,18 @@ async fn failed_commands_go_back_to_model() {
         .unwrap()
         .to_string();
     assert!(failed.contains("[exit code"), "{failed}");
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn native_ask_human_returns_question_and_parks_task() {
-    let (url, llm, _) = mock_llm_seq(vec![serde_json::json!({
+    let (url, _) = mock_llm(vec![json!({
         "role": "assistant",
         "content": null,
         "tool_calls": [{"id": "q", "type": "function",
             "function": {"name": "ask_human", "arguments": {"question": "Куда катимся?"}}}]
     })])
     .await;
-    let (store, file) = store().await;
+    let store = store().await;
     let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh);
     let outcome = agent.run("t-nq", task(), None).await.unwrap();
     assert!(
@@ -281,18 +217,16 @@ async fn native_ask_human_returns_question_and_parks_task() {
     );
     let trace = agent.trace_store.get_trace("t-nq").await.unwrap().unwrap();
     assert_eq!(trace.status, "waiting_human");
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn text_mode_runs_whole_bash_block_and_publishes_note() {
-    let (url, llm, bodies) = mock_llm_seq(vec![
-        serde_json::json!("Смотрю.\n```bash\necho a\necho b | cat\n```"),
-        serde_json::json!("Готово"),
+    let (url, bodies) = mock_llm(vec![
+        json!("Смотрю.\n```bash\necho a\necho b | cat\n```"),
+        json!("Готово"),
     ])
     .await;
-    let (store, file) = store().await;
+    let store = store().await;
     let agent = Agent::with_executor(
         role(Some(url), false),
         LlmClient::new(),
@@ -319,17 +253,12 @@ async fn text_mode_runs_whole_bash_block_and_publishes_note() {
         .clone();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"], "$ echo a\necho b | cat\na\nb\n");
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn text_mode_ask_human_returns_question_and_parks_task() {
-    let (url, llm, _) = mock_llm_seq(vec![serde_json::json!(
-        "[ASK_HUMAN] Куда\nкатимся?[/ASK_HUMAN]"
-    )])
-    .await;
-    let (store, file) = store().await;
+    let (url, _) = mock_llm(vec![json!("[ASK_HUMAN] Куда\nкатимся?[/ASK_HUMAN]")]).await;
+    let store = store().await;
     let agent = Agent::with_executor(
         role(Some(url), false),
         LlmClient::new(),
@@ -356,21 +285,17 @@ async fn text_mode_ask_human_returns_question_and_parks_task() {
         .unwrap()
         .unwrap();
     assert_eq!(trace.status, "waiting_human");
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn exhausted_steps_report_unfinished_task() {
-    let (url, llm, _) = mock_llm_seq(vec![shell_call("c", "echo again")]).await;
-    let (store, file) = store().await;
+    let (url, _) = mock_llm(vec![shell_call("c", "echo again")]).await;
+    let store = store().await;
     let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh);
     let outcome = agent.run("t-max", task(), None).await.unwrap();
     assert!(matches!(outcome, AgentOutcome::Answer(t) if t.contains("Лимит шагов (4)")));
     let trace = agent.trace_store.get_trace("t-max").await.unwrap().unwrap();
     assert_eq!(trace.status, "max_iterations_reached");
-    llm.abort();
-    cleanup(&file).await;
 }
 
 fn with_mcp(mut role: RoleConfig, command: &str) -> RoleConfig {
@@ -380,17 +305,17 @@ fn with_mcp(mut role: RoleConfig, command: &str) -> RoleConfig {
 
 #[tokio::test]
 async fn mcp_tools_are_offered_and_called_natively() {
-    let (url, llm, bodies) = mock_llm_seq(vec![
-        serde_json::json!({
+    let (url, bodies) = mock_llm(vec![
+        json!({
             "role": "assistant", "content": "",
             "tool_calls": [{"id": "m1", "type": "function",
                 "function": {"name": "fake__add", "arguments": "{\"a\":2,\"b\":3}"}}]
         }),
-        serde_json::json!("Пять"),
+        json!("Пять"),
     ])
     .await;
-    let (store, file) = store().await;
-    let dir = crate::testing::temp_dir().join(format!("aga_mcp_agent_{}", uuid::Uuid::new_v4()));
+    let store = store().await;
+    let dir = crate::testing::temp_path("aga_mcp_agent");
     std::fs::create_dir_all(&dir).unwrap();
     let cmd = format!(
         "cd '{}' && {}",
@@ -433,15 +358,12 @@ async fn mcp_tools_are_offered_and_called_natively() {
         (last["role"].as_str(), last["content"].as_str()),
         (Some("tool"), Some("5"))
     );
-    llm.abort();
-    cleanup(&file).await;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn unavailable_mcp_server_is_reported_and_run_continues() {
-    let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("ok")]).await;
-    let (store, file) = store().await;
+    let (url, bodies) = mock_llm(vec![json!("ok")]).await;
+    let store = store().await;
     let agent = Agent::with_executor(
         with_mcp(role(Some(url), true), "exit 1"),
         LlmClient::new(),
@@ -456,15 +378,13 @@ async fn unavailable_mcp_server_is_reported_and_run_continues() {
     // Без сервера — только встроенные инструменты.
     let bodies = bodies.lock().unwrap().clone();
     assert_eq!(bodies[0]["tools"].as_array().unwrap().len(), 2);
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn text_mode_does_not_start_mcp_servers() {
-    let (url, llm, _) = mock_llm_seq(vec![serde_json::json!("ok")]).await;
-    let (store, file) = store().await;
-    let marker = crate::testing::temp_dir().join(format!("aga_mcp_text_{}", uuid::Uuid::new_v4()));
+    let (url, _) = mock_llm(vec![json!("ok")]).await;
+    let store = store().await;
+    let marker = crate::testing::temp_path("aga_mcp_text");
     let agent = Agent::with_executor(
         with_mcp(
             role(Some(url), false),
@@ -476,8 +396,6 @@ async fn text_mode_does_not_start_mcp_servers() {
     );
     agent.run("t-mcp-text", task(), None).await.unwrap();
     assert!(!marker.exists());
-    llm.abort();
-    cleanup(&file).await;
 }
 
 // === Агент на станциях: место команды — станция из вызова. ===
@@ -527,11 +445,7 @@ impl Stations for FakeStations {
         })
     }
 
-    fn call(
-        &self,
-        _tool: String,
-        _args: serde_json::Value,
-    ) -> crate::workstation::BoxFuture<String> {
+    fn call(&self, _tool: String, _args: Value) -> crate::workstation::BoxFuture<String> {
         Box::pin(async { "ok".to_string() })
     }
 }
@@ -552,14 +466,14 @@ fn fake_stations(
 
 /// Прогон с командой `echo <секрет>` на станции, где у проекта есть этот
 /// секрет: (шаг в чат, запросы к модели, трасса).
-async fn run_printing_secret() -> (Step, Vec<serde_json::Value>, String) {
+async fn run_printing_secret() -> (Step, Vec<Value>, String) {
     let secret = "s3cr3t-token-42";
-    let (url, llm, bodies) = mock_llm_seq(vec![
+    let (url, bodies) = mock_llm(vec![
         station_shell_call("c1", &format!("echo key={secret}"), Some("ws-1")),
-        serde_json::json!("Готово"),
+        json!("Готово"),
     ])
     .await;
-    let (store, file) = store().await;
+    let store = store().await;
     let root = temp_dir("station_secret");
     let stations = Arc::new(FakeStations {
         asked: Arc::default(),
@@ -579,9 +493,6 @@ async fn run_printing_secret() -> (Step, Vec<serde_json::Value>, String) {
     let step = rx.recv().await.unwrap();
     let trace = serde_json::to_string(&store.get_trace("t-secret").await.unwrap()).unwrap();
     let bodies = bodies.lock().unwrap().clone();
-    let _ = std::fs::remove_dir_all(&root);
-    llm.abort();
-    cleanup(&file).await;
     (step, bodies, trace)
 }
 
@@ -607,7 +518,7 @@ async fn secret_value_is_replaced_with_stars_in_command_output_given_to_model() 
 #[tokio::test]
 async fn secret_value_is_replaced_with_stars_in_trace() {
     let (_, _, trace) = run_printing_secret().await;
-    let trace: serde_json::Value = serde_json::from_str(&trace).unwrap();
+    let trace: Value = serde_json::from_str(&trace).unwrap();
     let outputs: Vec<&str> = trace["entries"]
         .as_array()
         .unwrap()
@@ -691,7 +602,7 @@ fn without_name_in_request_admin_agent_chooses_it_himself() {
         .find(|f| f["name"] == "publish_app")
         .unwrap();
     let required = publish["parameters"]["required"].as_array().unwrap();
-    assert!(required.contains(&serde_json::json!("name")));
+    assert!(required.contains(&json!("name")));
     let hint = publish["parameters"]["properties"]["name"]["description"]
         .as_str()
         .unwrap();
@@ -699,12 +610,12 @@ fn without_name_in_request_admin_agent_chooses_it_himself() {
     assert!(COMMON_PROMPT.contains("не назвали — придумай сам"));
 }
 
-fn station_shell_call(id: &str, command: &str, station: Option<&str>) -> serde_json::Value {
-    let mut args = serde_json::json!({"command": command});
+fn station_shell_call(id: &str, command: &str, station: Option<&str>) -> Value {
+    let mut args = json!({"command": command});
     if let Some(st) = station {
-        args["station"] = serde_json::json!(st);
+        args["station"] = json!(st);
     }
-    serde_json::json!({
+    json!({
         "role": "assistant",
         "content": "",
         "tool_calls": [{"id": id, "type": "function",
@@ -720,12 +631,12 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn agent_runs_command_on_station_named_in_call() {
-    let (url, llm, bodies) = mock_llm_seq(vec![
+    let (url, bodies) = mock_llm(vec![
         station_shell_call("c1", "pwd", Some("ws-2")),
-        serde_json::json!("Готово"),
+        json!("Готово"),
     ])
     .await;
-    let (store, file) = store().await;
+    let store = store().await;
     let root = temp_dir("station_root");
     let (stations, asked) = fake_stations(None, None);
     let agent = Agent::with_stations(role(Some(url), true), LlmClient::new(), store, stations)
@@ -739,33 +650,30 @@ async fn agent_runs_command_on_station_named_in_call() {
     assert_eq!(step.hidden.trim(), root.to_string_lossy());
     assert_eq!(
         step.tool_call.unwrap()["arguments"],
-        serde_json::json!({"command": "pwd", "station": "ws-2"})
+        json!({"command": "pwd", "station": "ws-2"})
     );
     // shell требует станцию, инструменты станций предложены модели.
     let bodies = bodies.lock().unwrap().clone();
     let tools = bodies[0]["tools"].as_array().unwrap();
     assert_eq!(
         tools[0]["function"]["parameters"]["required"],
-        serde_json::json!(["command", "station"])
+        json!(["command", "station"])
     );
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "grant_station_folder"));
-    let _ = std::fs::remove_dir_all(&root);
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn ordinary_agent_without_station_folder_access_is_refused_with_reason() {
     let root = temp_dir("station_refused");
     let marker = root.join("ran");
-    let (url, llm, bodies) = mock_llm_seq(vec![
+    let (url, bodies) = mock_llm(vec![
         station_shell_call("c1", &format!("touch '{}'", marker.display()), Some("ws-3")),
-        serde_json::json!("Понял"),
+        json!("Понял"),
     ])
     .await;
-    let (store, file) = store().await;
+    let store = store().await;
     let (stations, _) = fake_stations(
         Some("ws-3: нет доступа к папкам станции — попроси агента-админа"),
         None,
@@ -786,21 +694,18 @@ async fn ordinary_agent_without_station_folder_access_is_refused_with_reason() {
         last["content"],
         "Команда не выполнена: ws-3: нет доступа к папкам станции — попроси агента-админа"
     );
-    let _ = std::fs::remove_dir_all(&root);
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn script_with_bash_syntax_runs_on_station() {
     // В POSIX sh нет ни массивов, ни `[[ ]]`, ни `${x^^}`.
     let script = r#"x=(один two); [[ ${x[1]} == t* ]] && echo "${#x[@]}-${x[1]^^}""#;
-    let (url, llm, bodies) = mock_llm_seq(vec![
+    let (url, bodies) = mock_llm(vec![
         station_shell_call("c1", script, Some("ws-1")),
-        serde_json::json!("Готово"),
+        json!("Готово"),
     ])
     .await;
-    let (store, file) = store().await;
+    let store = store().await;
     let root = temp_dir("bash");
     let (stations, _) = fake_stations(None, None);
     let agent = Agent::with_stations(role(Some(url), true), LlmClient::new(), store, stations)
@@ -813,19 +718,12 @@ async fn script_with_bash_syntax_runs_on_station() {
         .unwrap()["content"]
         .clone();
     assert_eq!(output, "2-TWO\n");
-    let _ = std::fs::remove_dir_all(&root);
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn command_without_station_is_refused_and_agent_sees_station_is_needed() {
-    let (url, llm, bodies) = mock_llm_seq(vec![
-        station_shell_call("c1", "pwd", None),
-        serde_json::json!("Понял"),
-    ])
-    .await;
-    let (store, file) = store().await;
+    let (url, bodies) = mock_llm(vec![station_shell_call("c1", "pwd", None), json!("Понял")]).await;
+    let store = store().await;
     let (stations, asked) = fake_stations(None, None);
     let agent = Agent::with_stations(role(Some(url), true), LlmClient::new(), store, stations);
     agent.run("t-nostation", task(), None).await.unwrap();
@@ -841,18 +739,16 @@ async fn command_without_station_is_refused_and_agent_sees_station_is_needed() {
         content.starts_with("Команда не выполнена: укажи станцию"),
         "{content}"
     );
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn text_mode_command_goes_to_station_named_in_sh_block() {
-    let (url, llm, _) = mock_llm_seq(vec![
-        serde_json::json!("Смотрю:\n```sh ws-7\npwd\n```"),
-        serde_json::json!("Готово"),
+    let (url, _) = mock_llm(vec![
+        json!("Смотрю:\n```sh ws-7\npwd\n```"),
+        json!("Готово"),
     ])
     .await;
-    let (store, file) = store().await;
+    let store = store().await;
     let root = temp_dir("station_text");
     let (stations, asked) = fake_stations(None, None);
     let agent = Agent::with_stations(role(Some(url), false), LlmClient::new(), store, stations)
@@ -864,15 +760,12 @@ async fn text_mode_command_goes_to_station_named_in_sh_block() {
     let step = rx.recv().await.unwrap();
     assert_eq!(step.body, "ws-7$ pwd");
     assert_eq!(step.hidden.trim(), root.to_string_lossy());
-    let _ = std::fs::remove_dir_all(&root);
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn stdio_mcp_server_of_agent_starts_on_its_station() {
-    let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
-    let (store, file) = store().await;
+    let (url, bodies) = mock_llm(vec![json!("Готово")]).await;
+    let store = store().await;
     let root = temp_dir("mcp_station");
     let (stations, _) = fake_stations(None, None);
     let agent = Agent::with_stations(
@@ -883,20 +776,17 @@ async fn stdio_mcp_server_of_agent_starts_on_its_station() {
     )
     .with_station_root(&root.to_string_lossy());
     agent.run("t-mcp-station", task(), None).await.unwrap();
-    let _ = std::fs::remove_dir_all(&root);
     // Сервер поднят на станции агента — его инструменты предложены модели.
     let bodies = bodies.lock().unwrap().clone();
     let tools = bodies[0]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["function"]["name"] == "fake__add"));
-    llm.abort();
-    cleanup(&file).await;
 }
 
 #[tokio::test]
 async fn without_own_station_stdio_mcp_server_does_not_start_and_agent_sees_why() {
-    let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
-    let (store, file) = store().await;
-    let marker = crate::testing::temp_dir().join(format!("aga_mcp_nost_{}", uuid::Uuid::new_v4()));
+    let (url, bodies) = mock_llm(vec![json!("Готово")]).await;
+    let store = store().await;
+    let marker = crate::testing::temp_path("aga_mcp_nost");
     let (stations, _) = fake_stations(None, Some("своей станции у тебя нет — займи станцию"));
     let agent = Agent::with_stations(
         with_mcp(
@@ -921,6 +811,4 @@ async fn without_own_station_stdio_mcp_server_does_not_start_and_agent_sees_why(
     let bodies = bodies.lock().unwrap().clone();
     let tools = bodies[0]["tools"].as_array().unwrap();
     assert!(!tools.iter().any(|t| t["function"]["name"] == "fake__add"));
-    llm.abort();
-    cleanup(&file).await;
 }
