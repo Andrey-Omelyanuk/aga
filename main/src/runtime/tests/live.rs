@@ -355,6 +355,16 @@ async fn file_of_one_agent_in_shared_folder_is_changed_by_another_agent_granted_
         .run("alice", "echo again >> docs/a.txt && cat docs/a.txt")
         .await;
     assert_eq!(out, "bob\nagain");
+    // То же с git: репозиторий поставил агент-админ, коммитят оба.
+    live.run("ops", "git init -q -b main /work/shop").await;
+    for agent in ["alice", "bob", "alice"] {
+        let commit = format!(
+            "echo {agent} >> log.txt && git add . \\
+             && git -c user.name={agent} -c user.email={agent}@x commit -qm {agent} && git gc -q \\
+             && git log --format=%s | head -1"
+        );
+        assert_eq!(live.run(agent, &commit).await, agent);
+    }
     live.finish().await;
 }
 
