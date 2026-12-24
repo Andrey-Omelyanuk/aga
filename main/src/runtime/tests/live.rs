@@ -210,12 +210,7 @@ async fn new_bot_runs_commands_in_granted_folder_without_tool_setup() {
     let project = live.runtime.platform.get_project(project).await.unwrap();
     live.runtime
         .platform
-        .add_team_member(
-            project.unwrap().team_id.unwrap(),
-            bot.user_id,
-            "novice",
-            by(1),
-        )
+        .add_team_member(project.unwrap().team_ids[0], bot.user_id, "novice", by(1))
         .await
         .unwrap();
     live.run("ops", "mkdir -p /work/shop").await;

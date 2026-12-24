@@ -11,13 +11,21 @@
 //! фильтрует по участнику, `can_read` всегда true. Писать (сообщение, нить,
 //! отправка в родителя, шаринг): деактивированный пользователь —
 //! никуда (и суперпользователь тоже); суперпользователь — всюду; закрытый чат —
-//! никто; чат проекта (сессия и её нити) — член команды проекта, участники чата
-//! там не важны; проект без команды — только суперпользователь.
+//! никто; чат проекта (сессия и её нити) — член любой из команд проекта, участники
+//! чата там не важны.
 //! Чатов без проекта нет. Деактивированный не заводит и чатов, сессий, не
 //! закрывает их (`ActiveUser`, 403). Тем же `access::can_write` рантайм
 //! решает, отвечать ли агенту за пользователя.
+//!
+//! # Бот отвечает только членам своих команд
+//!
+//! У проекта может быть несколько команд, и чужих ботов в его чате можно
+//! позвать по имени. Бот (`kind='bot'`) отвечает, только если состоит с автором
+//! сообщения в одной команде (`agent_answers`) — исключений нет ни для админа,
+//! ни для ботов других команд, ни для ответа на вопрос бота. Агента человека
+//! это не касается: он отвечает всем, кто пишет в чат.
 
-use crate::chat::ChatStore;
+use crate::chat::{ChatStore, USER_BOT};
 use crate::platform::{AgentDef, PlatformStore};
 
 /// Может ли пользователь писать в чат.
@@ -25,9 +33,8 @@ use crate::platform::{AgentDef, PlatformStore};
 /// - Чат замороженного проекта — никто, даже суперпользователь.
 /// - Суперпользователь (глобальный админ, аноним без SSO) — в любой чат.
 /// - Закрытый чат — никто, кроме суперпользователя.
-/// - Чат проекта (сессия и её нити) — член команды проекта;
-///   участники чата здесь не важны: команда решает, кто в проекте работает.
-///   Проект без команды — только суперпользователь.
+/// - Чат проекта (сессия и её нити) — член любой из команд проекта;
+///   участники чата здесь не важны: команды решают, кто в проекте работает.
 pub async fn can_write(
     chat: &ChatStore,
     platform: &PlatformStore,
@@ -62,19 +69,35 @@ pub async fn can_write(
     }
 }
 
-/// Ответит ли агент в чате, если его пользователя там спросят: он включён и
-/// наследует право пользователя писать в чат.
+/// Ответит ли агент в чате, если его пользователя там спросит `asker`: он
+/// включён, наследует право пользователя писать в чат, а бот — ещё и состоит с
+/// `asker` в одной команде.
 pub async fn agent_answers(
     chat: &ChatStore,
     platform: &PlatformStore,
     chat_id: i64,
     agent: &AgentDef,
+    asker: i64,
 ) -> bool {
-    agent.enabled && can_write(chat, platform, chat_id, agent.user_id).await
+    agent.enabled
+        && can_write(chat, platform, chat_id, agent.user_id).await
+        && serves(chat, platform, agent.user_id, asker).await
+}
+
+/// Отвечает ли агент пользователя `user_id` автору `asker`: бот — только членам
+/// своих команд, агент человека — всем.
+async fn serves(chat: &ChatStore, platform: &PlatformStore, user_id: i64, asker: i64) -> bool {
+    match chat.get_user(user_id).await {
+        Ok(Some(user)) if user.kind == USER_BOT => {
+            platform.share_team(user_id, asker).await.unwrap_or(false)
+        }
+        Ok(Some(_)) => true,
+        _ => false,
+    }
 }
 
 /// Пишет ли пользователь в сам проект — файлы, git, переменные: активен и член
-/// команды проекта (или суперпользователь). Заморозку здесь не проверяем:
+/// одной из команд проекта (или суперпользователь). Заморозку здесь не проверяем:
 /// хендлеры отвечают на неё отдельно, с причиной.
 pub async fn can_write_project(
     chat: &ChatStore,
@@ -89,16 +112,10 @@ pub async fn can_write_project(
         || in_project_team(platform, project_id, user_id).await
 }
 
-/// Член ли пользователь команды проекта.
+/// Член ли пользователь хотя бы одной команды проекта.
 pub async fn in_project_team(platform: &PlatformStore, project_id: i64, user_id: i64) -> bool {
-    let Ok(Some(project)) = platform.get_project(project_id).await else {
-        return false;
-    };
-    let Some(team_id) = project.team_id else {
-        return false;
-    };
     platform
-        .is_team_member(team_id, user_id)
+        .in_project_team(project_id, user_id)
         .await
         .unwrap_or(false)
 }

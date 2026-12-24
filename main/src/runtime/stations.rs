@@ -366,7 +366,14 @@ impl RuntimeStations {
         let mut names = Vec::new();
         for agent in self.platform.list_admin_agents().await.unwrap_or_default() {
             if agent.user_id == self.user_id
-                || !agent_answers(&self.chat_store, &self.platform, self.chat_id, &agent).await
+                || !agent_answers(
+                    &self.chat_store,
+                    &self.platform,
+                    self.chat_id,
+                    &agent,
+                    self.user_id,
+                )
+                .await
             {
                 continue;
             }
@@ -381,7 +388,7 @@ impl RuntimeStations {
     async fn whom_to_ask(&self) -> String {
         match self.answering_admins().await.as_slice() {
             [] => "попросить доступ некого: в этом чате не ответит ни один агент-админ \
-                   (нет их, выключены или не в команде проекта) — скажи об этом людям"
+                   (нет их, выключены, не в команде проекта или не в одной команде с тобой) — скажи об этом людям"
                 .to_string(),
             names => format!(
                 "попроси агента-админа выдать доступ к папке: {}",

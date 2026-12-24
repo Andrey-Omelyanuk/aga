@@ -107,6 +107,25 @@ async fn user_id(chat: &ChatStore, name: &str) -> i64 {
     chat.find_user_by_name(name).await.unwrap().unwrap().id
 }
 
+/// Бот с агентом из второй команды проекта этого чата (команда — `<имя>-team`):
+/// писать в чат он может, но alice и bob — не из его команды.
+async fn other_team_bot(
+    platform: &PlatformStore,
+    chat: &ChatStore,
+    chat_id: i64,
+    name: &str,
+) -> i64 {
+    let bot = chat.create_bot(name).await.unwrap();
+    platform.create_agent(&spec(bot)).await.unwrap();
+    let team = platform
+        .create_team(&format!("{name}-team"), by(bot))
+        .await
+        .unwrap();
+    let project = chat.project_id_for_chat(chat_id).await.unwrap().unwrap();
+    assert!(platform.add_project_team(project, team).await.unwrap());
+    bot
+}
+
 #[tokio::test]
 async fn mention_of_bound_user_triggers_agent_answering_as_that_user() {
     let (runtime, alice, chat_id, _, chat) = fixture("Готово").await;
@@ -574,6 +593,99 @@ async fn agent_does_not_answer_where_its_user_cannot_write() {
     let msg = say(&chat, session.id, carol, "@alice глянь").await;
     assert!(!runtime.handle_message(msg.id).await);
     assert_eq!(chat.list_messages(session.id).await.unwrap().len(), 1);
+}
+
+// === Бот отвечает только членам своих команд ===
+
+#[tokio::test]
+async fn bot_answers_members_of_its_team_and_ignores_other_teams_of_project() {
+    let (runtime, _, chat_id, platform, chat) = fixture("Готово").await;
+    let bot = other_team_bot(&platform, &chat, chat_id, "helper").await;
+    let bob = user_id(&chat, "bob").await;
+    let msg = say(&chat, chat_id, bob, "@helper помоги").await;
+    assert!(!runtime.handle_message(msg.id).await);
+    // Тот же bob, но уже в команде бота.
+    let team = platform.list_teams().await.unwrap().pop().unwrap();
+    assert_eq!(team.name, "helper-team");
+    platform
+        .add_team_member(team.id, bob, "bob", by(1))
+        .await
+        .unwrap();
+    let msg = say(&chat, chat_id, bob, "@helper помоги").await;
+    assert!(runtime.handle_message(msg.id).await);
+    let last = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
+    assert_eq!(last.author_id, bot);
+}
+
+#[tokio::test]
+async fn bot_ignores_admin_and_bot_outside_its_teams() {
+    let (runtime, _, chat_id, platform, chat) = fixture("Готово").await;
+    other_team_bot(&platform, &chat, chat_id, "helper").await;
+    let foreign = other_team_bot(&platform, &chat, chat_id, "foreign").await;
+    let root = chat
+        .insert_user("root", "human", true, None, None)
+        .await
+        .unwrap();
+    for author in [root, foreign] {
+        let msg = say(&chat, chat_id, author, "@helper помоги").await;
+        assert!(!runtime.handle_message(msg.id).await, "{author}");
+    }
+}
+
+#[tokio::test]
+async fn in_thread_started_by_bot_only_its_team_triggers_it() {
+    let (runtime, alice, chat_id, platform, chat) = fixture("Готово").await;
+    let bot = other_team_bot(&platform, &chat, chat_id, "helper").await;
+    let source = say(&chat, chat_id, alice, "Нужен отчёт").await;
+    let (thread, _) = chat
+        .start_thread(chat_id, source.id, "Отчёт", "за какой период?", "", bot)
+        .await
+        .unwrap()
+        .unwrap();
+    let msg = say(&chat, thread.id, alice, "за сентябрь").await;
+    assert!(!runtime.handle_message(msg.id).await);
+}
+
+#[tokio::test]
+async fn question_of_bot_stays_open_until_member_of_its_team_answers() {
+    let (runtime, _, chat_id, platform, chat) = fixture_seq(vec![ASK_PORT, "Порт 8080"]).await;
+    let bot = other_team_bot(&platform, &chat, chat_id, "helper").await;
+    let mate = human(&chat, "mate").await;
+    let team = platform.list_teams().await.unwrap().pop().unwrap();
+    platform
+        .add_team_member(team.id, mate, "mate", by(1))
+        .await
+        .unwrap();
+    let msg = say(&chat, chat_id, mate, "@helper подними API").await;
+    assert!(runtime.handle_message(msg.id).await);
+    let q = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
+    let bob = user_id(&chat, "bob").await;
+    for (author, resumes) in [(bob, false), (mate, true)] {
+        let answer = chat
+            .send_message(chat_id, author, "8080", "", Some(q.id), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(runtime.handle_message(answer.id).await, resumes);
+        let pending = runtime
+            .trace_store
+            .pending_for_question_message(q.id)
+            .await
+            .unwrap();
+        assert_eq!(pending.is_none(), resumes);
+    }
+    let last = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
+    assert_eq!((last.author_id, last.body.as_str()), (bot, "Порт 8080"));
+}
+
+#[tokio::test]
+async fn agent_of_human_answers_member_of_another_team_of_project() {
+    let (runtime, alice, chat_id, platform, chat) = fixture("Готово").await;
+    let foreign = other_team_bot(&platform, &chat, chat_id, "foreign").await;
+    let msg = say(&chat, chat_id, foreign, "@alice глянь").await;
+    assert!(runtime.handle_message(msg.id).await);
+    let last = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
+    assert_eq!(last.author_id, alice);
 }
 
 #[tokio::test]

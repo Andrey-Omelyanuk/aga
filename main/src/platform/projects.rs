@@ -1,6 +1,6 @@
 //! # История проекта (`project_history`, `platform::ProjectAction`)
 //!
-//! Создание, имя, команда, заморозка, git, внешний репозиторий, отправка и
+//! Создание, имя, команды, заморозка, git, внешний репозиторий, отправка и
 //! подтягивание, переменные и секреты (имена, без значений), публикации
 //! приложений — кто (имя снимком), когда, что. Пишут хендлеры через
 //! `projects::log` после удавшейся правки, публикации — агент-рантайм;
@@ -9,7 +9,7 @@
 
 use super::*;
 
-const PROJECT_SELECT: &str = "SELECT id, name, team_id, has_git, external_url, external_key, \
+const PROJECT_SELECT: &str = "SELECT id, name, has_git, external_url, external_key, \
      frozen, created_at, updated_at FROM projects";
 
 impl PlatformStore {
@@ -18,12 +18,19 @@ impl PlatformStore {
     /// Создать проект с именем и командой, без git-репозитория. Имя занято —
     /// ошибка уникальности (проверяйте `project_name_taken` заранее).
     pub async fn create_project(&self, name: &str, team_id: i64) -> Result<i64, sqlx::Error> {
-        let result = sqlx::query("INSERT INTO projects (name, team_id) VALUES (?, ?)")
+        let mut tx = self.pool.begin().await?;
+        let id = sqlx::query("INSERT INTO projects (name) VALUES (?)")
             .bind(name)
+            .execute(&mut *tx)
+            .await?
+            .last_insert_rowid();
+        sqlx::query("INSERT INTO project_teams (project_id, team_id) VALUES (?, ?)")
+            .bind(id)
             .bind(team_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(result.last_insert_rowid())
+        tx.commit().await?;
+        Ok(id)
     }
 
     /// Занято ли имя проекта.
@@ -83,20 +90,53 @@ impl PlatformStore {
         .await
     }
 
-    /// Сменить команду проекта. Проекта нет — false.
-    pub async fn set_project_team(
+    /// Добавить проекту команду. Уже есть — false.
+    pub async fn add_project_team(
+        &self,
+        project_id: i64,
+        team_id: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let result =
+            sqlx::query("INSERT OR IGNORE INTO project_teams (project_id, team_id) VALUES (?, ?)")
+                .bind(project_id)
+                .bind(team_id)
+                .execute(&self.pool)
+                .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Убрать команду у проекта. Последнюю не убирает (false): проверка — в том
+    /// же запросе, иначе две одновременные правки оставили бы проект без команд.
+    pub async fn remove_project_team(
         &self,
         project_id: i64,
         team_id: i64,
     ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query(
-            "UPDATE projects SET team_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            "DELETE FROM project_teams WHERE project_id = ?1 AND team_id = ?2 \
+             AND (SELECT COUNT(*) FROM project_teams WHERE project_id = ?1) > 1",
         )
-        .bind(team_id)
         .bind(project_id)
+        .bind(team_id)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Член ли пользователь хотя бы одной команды проекта.
+    pub async fn in_project_team(
+        &self,
+        project_id: i64,
+        user_id: i64,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM project_teams p JOIN team_members m USING (team_id) \
+             WHERE p.project_id = ? AND m.user_id = ?) AS m",
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
     }
 
     /// Отметить, что у проекта есть git-репозиторий в ядре.
@@ -129,17 +169,40 @@ impl PlatformStore {
 
     /// Получить проект по ID
     pub async fn get_project(&self, project_id: i64) -> Result<Option<Project>, sqlx::Error> {
-        sqlx::query_as(&format!("{PROJECT_SELECT} WHERE id = ?"))
+        let project: Option<Project> = sqlx::query_as(&format!("{PROJECT_SELECT} WHERE id = ?"))
             .bind(project_id)
             .fetch_optional(&self.pool)
-            .await
+            .await?;
+        let Some(mut project) = project else {
+            return Ok(None);
+        };
+        project.team_ids = sqlx::query_scalar(
+            "SELECT team_id FROM project_teams WHERE project_id = ? ORDER BY team_id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(Some(project))
     }
 
     /// Получить все проекты
     pub async fn get_all_projects(&self) -> Result<Vec<Project>, sqlx::Error> {
-        sqlx::query_as(&format!("{PROJECT_SELECT} ORDER BY created_at, id"))
-            .fetch_all(&self.pool)
-            .await
+        let mut projects: Vec<Project> =
+            sqlx::query_as(&format!("{PROJECT_SELECT} ORDER BY created_at, id"))
+                .fetch_all(&self.pool)
+                .await?;
+        let links: Vec<(i64, i64)> =
+            sqlx::query_as("SELECT project_id, team_id FROM project_teams ORDER BY team_id")
+                .fetch_all(&self.pool)
+                .await?;
+        for project in &mut projects {
+            project.team_ids = links
+                .iter()
+                .filter(|(id, _)| *id == project.id)
+                .map(|(_, team)| *team)
+                .collect();
+        }
+        Ok(projects)
     }
 
     /// Заморозить или разморозить проект. Удаления проектов нет — их

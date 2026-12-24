@@ -201,7 +201,6 @@ CREATE TABLE IF NOT EXISTS team_history (
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
-    team_id INTEGER REFERENCES teams(id),
     -- git-репозиторий в ядре необязателен, внешний — адрес и ключ.
     has_git INTEGER NOT NULL DEFAULT 0,
     external_url TEXT,
@@ -209,6 +208,13 @@ CREATE TABLE IF NOT EXISTS projects (
     frozen INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Команды проекта: хотя бы одна есть всегда.
+CREATE TABLE IF NOT EXISTS project_teams (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES teams(id),
+    PRIMARY KEY (project_id, team_id)
 );
 
 -- Переменные окружения и секреты проекта (одно пространство имён).

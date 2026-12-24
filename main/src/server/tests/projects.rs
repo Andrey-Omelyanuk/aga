@@ -1,4 +1,4 @@
-//! Проекты и их команда.
+//! Проекты и их команды.
 
 use super::*;
 
@@ -87,10 +87,10 @@ async fn project_is_created_with_team() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, body) = post_project(&state, &alice, "a", Some(team)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(parse(&body)["team_id"], team);
+    assert_eq!(parse(&body)["team_ids"], json!([team]));
     let id = parse(&body)["id"].clone();
     let (_, body) = get(&format!("/projects/{id}"), &alice, &state).await;
-    assert_eq!(parse(&body)["team_id"], team);
+    assert_eq!(parse(&body)["team_ids"], json!([team]));
 }
 
 #[tokio::test]
@@ -121,59 +121,101 @@ async fn one_team_runs_several_projects() {
     assert_eq!(projects.as_array().unwrap().len(), 2);
 }
 
+/// Добавить проекту команду от имени `headers`: (статус, тело).
+async fn add_team(
+    state: &AppState,
+    headers: &HeaderMap,
+    project: i64,
+    team: i64,
+) -> (StatusCode, String) {
+    post_json(
+        &format!("/projects/{project}/teams"),
+        headers,
+        state,
+        json!({ "team_id": team }),
+    )
+    .await
+}
+
+/// Убрать команду у проекта от имени `headers`: (статус, тело).
+async fn remove_team(
+    state: &AppState,
+    headers: &HeaderMap,
+    project: i64,
+    team: i64,
+) -> (StatusCode, String) {
+    delete_json(&format!("/projects/{project}/teams/{team}"), headers, state).await
+}
+
 #[tokio::test]
-async fn participant_cannot_change_project_team() {
+async fn participant_cannot_change_project_teams() {
     let state = test_state(true).await;
     let alice = alice();
     let (team, project) = team_project(&state, &alice, None).await;
     let other = create_team(&alice, &state).await;
     // Член команды проекта (и член новой команды) — всё равно нет.
-    let (status, _) = post_json(
-        &format!("/projects/{project}/team"),
-        &alice,
-        &state,
-        json!({ "team_id": other }),
-    )
-    .await;
+    let (status, _) = add_team(&state, &alice, project, other).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = remove_team(&state, &alice, project, team).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (_, body) = get(&format!("/projects/{project}"), &alice, &state).await;
-    assert_eq!(parse(&body)["team_id"], team);
+    assert_eq!(parse(&body)["team_ids"], json!([team]));
 }
 
 #[tokio::test]
-async fn admin_changes_project_team() {
+async fn admin_adds_and_removes_project_teams() {
     let state = test_state(true).await;
     let alice = alice();
     let admin = admin();
-    let (_, project) = team_project(&state, &alice, None).await;
+    let (team, project) = team_project(&state, &alice, None).await;
     let bob = participant("bob");
     let other = create_team(&bob, &state).await;
     // Неизвестная команда — 400, неизвестный проект — 404.
-    let (status, _) = post_json(
-        &format!("/projects/{project}/team"),
-        &admin,
-        &state,
-        json!({ "team_id": 999 }),
-    )
-    .await;
+    let (status, _) = add_team(&state, &admin, project, 999).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = post_json(
-        "/projects/999/team",
-        &admin,
-        &state,
-        json!({ "team_id": other }),
-    )
-    .await;
+    let (status, _) = add_team(&state, &admin, 999, other).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, body) = post_json(
-        &format!("/projects/{project}/team"),
-        &admin,
-        &state,
-        json!({ "team_id": other }),
-    )
-    .await;
+    // Не команда проекта — 404, последняя — 409 с причиной.
+    let (status, _) = remove_team(&state, &admin, project, other).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = remove_team(&state, &admin, project, team).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("последняя команда"), "{body}");
+
+    let (status, body) = add_team(&state, &admin, project, other).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(parse(&body)["team_id"], other);
+    assert_eq!(parse(&body)["team_ids"], json!([team, other]));
+    // Проект виден у обеих команд, а в списке — обе команды.
+    for id in [team, other] {
+        let (_, body) = get(&format!("/teams/{id}"), &alice, &state).await;
+        assert_eq!(parse(&body)["projects"][0]["id"], project);
+    }
+    let (_, body) = get("/projects", &alice, &state).await;
+    assert_eq!(parse(&body)[0]["team_ids"], json!([team, other]));
+
+    let (status, body) = remove_team(&state, &admin, project, team).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse(&body)["team_ids"], json!([other]));
+}
+
+#[tokio::test]
+async fn members_of_every_project_team_work_in_project() {
+    let state = test_state(true).await;
+    let alice = alice();
+    let bob = participant("bob");
+    let (team, project) = team_project(&state, &alice, None).await;
+    let other = create_team(&bob, &state).await;
+    let (status, _) = open_session(&state, &bob, project).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    add_team(&state, &admin(), project, other).await;
+    for headers in [&alice, &bob] {
+        let (status, body) = open_session(&state, headers, project).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // Команду убрали — её члены в проекте больше не работают.
+    remove_team(&state, &admin(), project, team).await;
+    let (status, _) = open_session(&state, &alice, project).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -327,12 +369,16 @@ async fn project_history_tells_who_changed_what_without_values() {
     let base = format!("/projects/{project}");
     // Та же команда — не правка.
     post_json(
-        &format!("{base}/team"),
+        &format!("{base}/teams"),
         &admin,
         &state,
         json!({ "team_id": team }),
     )
     .await;
+    // Вторую команду добавили и убрали.
+    let second = create("/teams", &admin, &state, json!({"name": "second"})).await;
+    add_team(&state, &admin, project, second).await;
+    remove_team(&state, &admin, project, second).await;
     put_json(
         &format!("{base}/secrets/TOKEN"),
         &admin,
@@ -372,6 +418,8 @@ async fn project_history_tells_who_changed_what_without_values() {
             ("root", "frozen", ""),
             ("root", "secret_deleted", "TOKEN"),
             ("root", "secret_set", "TOKEN"),
+            ("root", "team_removed", "second"),
+            ("root", "team_added", "second"),
             ("root", "renamed", "p → new"),
             ("alice", "created", "p"),
         ]

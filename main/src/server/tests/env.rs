@@ -190,8 +190,7 @@ async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
         .await
         .unwrap()
         .unwrap()
-        .team_id
-        .unwrap();
+        .team_ids[0];
     join_team(state, team, uid).await;
     (uid, id)
 }
@@ -216,6 +215,33 @@ async fn admin_agent_gets_notification_when_project_variables_change() {
         "{}",
         last.body
     );
+}
+
+/// Бот-админ отвечает только членам своих команд: правку автора из другой
+/// команды проекта он не обработает, и ответ об этом предупреждает.
+#[tokio::test]
+async fn author_outside_teams_of_admin_bot_learns_nobody_handles_the_change() {
+    let state = test_state(true).await;
+    let (project, _) = project_with_session(&state).await;
+    let _ = admin_agent(&state, "ops", project).await;
+    let bob = participant("bob");
+    let other = create_team(&bob, &state).await;
+    state
+        .platform
+        .add_project_team(project, other)
+        .await
+        .unwrap();
+    for (headers, notice) in [(alice(), "sent"), (bob, "no_agent")] {
+        let (status, body) = put_json(
+            &format!("/projects/{project}/env/MODE"),
+            &headers,
+            &state,
+            json!({ "value": notice }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parse(&body)["notice"], notice);
+    }
 }
 
 /// Первый чат проекта закрыт — уведомление приходит в следующий открытый.

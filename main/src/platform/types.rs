@@ -5,15 +5,16 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
-/// Проект: имя, команда, git-репозиторий в ядре (необязателен — проект
+/// Проект: имя, команды, git-репозиторий в ядре (необязателен — проект
 /// может состоять только из файлов и чатов) и необязательный внешний
 /// репозиторий, который ведёт админ.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Project {
     pub id: i64,
     pub name: String,
-    /// Команда проекта: её члены открывают сессии и пишут в чатах проекта.
-    pub team_id: Option<i64>,
+    /// Команды проекта: их члены открывают сессии и пишут в чатах проекта.
+    #[sqlx(skip)]
+    pub team_ids: Vec<i64>,
     /// Есть ли у проекта git-репозиторий в ядре (заводит админ).
     pub has_git: bool,
     /// Адрес внешнего репозитория (GitHub и т.п.).
@@ -102,7 +103,8 @@ pub struct TeamMember {
     pub user_id: i64,
 }
 
-/// Команда: её члены. У проекта одна команда, команда ведёт много проектов.
+/// Команда: её члены. Команда ведёт много проектов, у проекта — одна или
+/// несколько команд.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Team {
     pub id: i64,
@@ -157,7 +159,8 @@ pub struct TeamHistoryEntry {
 pub enum ProjectAction {
     Created,
     Renamed,
-    Team,
+    TeamAdded,
+    TeamRemoved,
     Frozen,
     Unfrozen,
     GitCreated,

@@ -110,7 +110,8 @@ erDiagram
     teams ||--o{ team_members : "состав"
     chat_users ||..o{ team_members : "член"
     teams ||--o{ team_history : "история состава"
-    teams |o--o{ projects : "ведёт"
+    teams ||--o{ project_teams : "ведёт"
+    projects ||--|{ project_teams : "команды"
     projects ||..o{ project_env : "переменные и секреты"
     projects ||..o{ project_history : "история правок"
     projects ||..o{ publications : "приложения"
@@ -141,13 +142,17 @@ erDiagram
     projects {
         integer id PK
         text name UK
-        integer team_id FK
         integer has_git "есть репозиторий в ядре"
         text external_url "внешний репозиторий"
         text external_key "ключ к нему, наружу не отдаётся"
         integer frozen "1 — только чтение"
         datetime created_at
         datetime updated_at
+    }
+
+    project_teams {
+        integer project_id PK, FK
+        integer team_id PK, FK
     }
 
     project_env {

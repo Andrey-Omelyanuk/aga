@@ -84,8 +84,10 @@ export const projectApi = {
   /** Кто, когда и что изменил в проекте; последние правки — первыми. */
   history: async (id: number) =>
     (await http.get<ProjectHistoryEntry[]>(`/projects/${id}/history`)).data,
-  /** Сменить команду проекта: только глобальный админ. */
-  setTeam: (id: number, teamId: number) => http.post(`/projects/${id}/team`, { team_id: teamId }),
+  /** Добавить и убрать команду проекта: только глобальный админ; последнюю
+   *  команду ядро не убирает. */
+  addTeam: (id: number, teamId: number) => http.post(`/projects/${id}/teams`, { team_id: teamId }),
+  removeTeam: (id: number, teamId: number) => http.delete(`/projects/${id}/teams/${teamId}`),
   /** Завести проекту git-репозиторий в ядре: только админ. */
   createGit: (id: number) => http.post(`/projects/${id}/git`, {}),
   /** Ветки репозитория в ядре и их последние коммиты. */
@@ -171,7 +173,8 @@ export interface ProjectHistoryEntry {
   action:
     | 'created'
     | 'renamed'
-    | 'team'
+    | 'team_added'
+    | 'team_removed'
     | 'frozen'
     | 'unfrozen'
     | 'git_created'

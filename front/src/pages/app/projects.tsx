@@ -60,7 +60,7 @@ const ProjectsPage = observer(() => {
             onTab={(next) => open(project.id, next)}
             onChanged={() => void reload()}
             isAdmin={me.is_admin}
-            canWrite={me.is_admin || myTeams.some((tm) => tm.id === project.team_id)}
+            canWrite={me.is_admin || myTeams.some((tm) => project.team_ids.includes(tm.id))}
           />
         ) : (
           <EmptyState>

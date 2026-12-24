@@ -7,8 +7,8 @@ const teams = [
   { id: 2, name: 'mobile-team', hasMember: () => false },
 ] as unknown as Team[];
 const projects = [
-  { id: 1, name: 'backend', team_id: 1 },
-  { id: 2, name: 'mobile', team_id: 2 },
+  { id: 1, name: 'backend', team_ids: [1] },
+  { id: 2, name: 'mobile', team_ids: [2] },
 ] as unknown as Project[];
 
 vi.mock('@/utils/mobx', () => ({

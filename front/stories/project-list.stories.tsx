@@ -7,9 +7,9 @@ const teams = [
   new Team({ id: 2, name: 'mobile-team', members: [], projects: [] }),
 ];
 const projects = [
-  new Project({ id: 1, name: 'backend', team_id: 1 }),
-  new Project({ id: 2, name: 'mobile', team_id: 2, frozen: true }),
-  new Project({ id: 3, name: 'mobx-model-ui', team_id: 1 }),
+  new Project({ id: 1, name: 'backend', team_ids: [1] }),
+  new Project({ id: 2, name: 'mobile', team_ids: [2], frozen: true }),
+  new Project({ id: 3, name: 'mobx-model-ui', team_ids: [1] }),
 ];
 const noop = () => {};
 

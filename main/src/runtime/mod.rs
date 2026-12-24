@@ -7,7 +7,8 @@
 //! пользователя X.
 //!
 //! Триггеры (в любом чате, куда X может писать — `access::can_write`: агент
-//! наследует права пользователя; выключенный агент не отвечает):
+//! наследует права пользователя; выключенный агент не отвечает, бот — только
+//! членам своих команд, `access::agent_answers`):
 //! - чужое сообщение упоминает `@X` — X спрашивают;
 //! - любое чужое сообщение в нити, которую начал X;
 //! - ответ (`parent_id`) на вопрос агента (`ask_human`) — от любого участника.
@@ -63,7 +64,8 @@
 //! нечего — выключенные считаются, иначе после включения догрузка подняла бы
 //! накопившееся). Триггеры — в любом чате, куда X может писать
 //! (`access::can_write`: агент наследует права пользователя — в чат проекта
-//! чужой команды агент не пишет), и только если агент включён:
+//! чужой команды агент не пишет), и только если агент включён. Агент бота
+//! отвечает лишь тем, с кем бот состоит в одной команде, — во всех триггерах:
 //!
 //! - чужое сообщение упоминает `@X` (`chat::mentioned_names`; имя агента
 //!   триггером не является — только имя пользователя);
@@ -466,7 +468,10 @@ impl AgentRuntime {
             if user_id == msg.author_id || jobs.iter().any(|j| j.author_id == user_id) {
                 continue; // своё сообщение не вызывает своего агента; один запуск на агента
             }
-            if let Some(agent) = self.answering_agent(user_id, msg.chat_id).await {
+            if let Some(agent) = self
+                .answering_agent(user_id, msg.chat_id, msg.author_id)
+                .await
+            {
                 jobs.push(Job {
                     chat_id: msg.chat_id,
                     author_id: user_id,
@@ -478,12 +483,12 @@ impl AgentRuntime {
         jobs
     }
 
-    /// Агент пользователя, который ответит в этом чате: он есть, включён, и
-    /// пользователь может писать в чат (агент наследует его права — в чат
-    /// проекта чужой команды агент не пишет).
-    async fn answering_agent(&self, user_id: i64, chat_id: i64) -> Option<AgentDef> {
+    /// Агент пользователя, который ответит автору `asker` в этом чате: он
+    /// есть, включён, пользователь может писать в чат (агент наследует его
+    /// права), а бот — ещё и в одной команде с `asker`.
+    async fn answering_agent(&self, user_id: i64, chat_id: i64, asker: i64) -> Option<AgentDef> {
         let agent = self.platform.agent_for_user(user_id).await.ok()??;
-        crate::access::agent_answers(&self.chat_store, &self.platform, chat_id, &agent)
+        crate::access::agent_answers(&self.chat_store, &self.platform, chat_id, &agent, asker)
             .await
             .then_some(agent)
     }
@@ -491,8 +496,8 @@ impl AgentRuntime {
     /// Сообщение — ответ на вопрос агента (parent указывает на сообщение-вопрос
     /// pending-запроса этого же чата)? Запрос закрывается, продолжается агент,
     /// задавший вопрос (агент автора сообщения-вопроса); отвечать может любой
-    /// участник. Агент выключен или писать в чат больше не может — запрос
-    /// остаётся открытым.
+    /// участник (боту — член его команды). Агент выключен, писать в чат больше не
+    /// может или автору не отвечает — запрос остаётся открытым.
     async fn route_answer(&self, msg: &crate::chat::Message, parent: i64) -> Option<Job> {
         let Ok(Some(req)) = self.trace_store.pending_for_question_message(parent).await else {
             return None;
@@ -502,7 +507,7 @@ impl AgentRuntime {
         }
         let question = self.chat_store.get_message(parent).await.ok()??;
         let agent = self
-            .answering_agent(question.author_id, msg.chat_id)
+            .answering_agent(question.author_id, msg.chat_id, msg.author_id)
             .await?;
         let Ok(true) = self
             .trace_store

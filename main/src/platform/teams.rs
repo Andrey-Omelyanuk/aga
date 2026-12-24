@@ -1,7 +1,8 @@
 //! # Команды вместо наборов
 //!
-//! Команда — пользователи без ролей (только членство); у проекта одна команда
-//! (`projects.team_id`), команда ведёт много проектов. Создаёт команду только
+//! Команда — пользователи без ролей (только членство); у проекта одна или
+//! несколько команд (`project_teams`), команда ведёт много проектов. Бот
+//! отвечает только членам своих команд (`access::agent_answers`). Создаёт команду только
 //! глобальный админ — он становится её членом (`POST /teams`, участник — 403,
 //! пустое имя — 400, занятое — 409). Состав (`POST /teams/:id/members`, `DELETE
 //! /teams/:id/members/:user_id`) тоже меняет только глобальный админ (403);
@@ -10,8 +11,9 @@
 //! /teams/:id/history` видит любой участник; проекты команды в историю не
 //! пишутся. Проект создаётся сразу с командой (`POST /projects` с `team_id`;
 //! нет/неизвестная — 400), в которой состоит автор (глобальному админу — любая;
-//! иначе 403). Команду проекта меняет только глобальный админ (`POST
-//! /projects/:id/team`).
+//! иначе 403). Остальные команды проекта добавляет и убирает только глобальный
+//! админ (`POST /projects/:id/teams`, `DELETE /projects/:id/teams/:team_id`);
+//! последнюю убрать нельзя (409).
 
 use super::*;
 
@@ -22,7 +24,7 @@ pub struct Actor<'a> {
 }
 
 impl PlatformStore {
-    // === Команды: члены без ролей, история состава, команда проекта ===
+    // === Команды: члены без ролей, история состава ===
 
     /// Создать команду; создатель становится её членом (и первой записью
     /// истории — «добавил себя»).
@@ -106,6 +108,18 @@ impl PlatformStore {
         )
         .bind(team_id)
         .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Есть ли у двух пользователей общая команда.
+    pub async fn share_team(&self, a: i64, b: i64) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM team_members x JOIN team_members y USING (team_id) \
+             WHERE x.user_id = ? AND y.user_id = ?) AS m",
+        )
+        .bind(a)
+        .bind(b)
         .fetch_one(&self.pool)
         .await
     }
@@ -214,7 +228,7 @@ impl PlatformStore {
             .get_all_projects()
             .await?
             .into_iter()
-            .filter(|p| p.team_id == Some(team_id))
+            .filter(|p| p.team_ids.contains(&team_id))
             .collect())
     }
 }

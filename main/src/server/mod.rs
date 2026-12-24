@@ -95,9 +95,9 @@ use mcp::{
     update_mcp_server,
 };
 use projects::{
-    create_project, create_project_git, get_project, list_projects, project_branches,
-    project_history, pull_project_external, push_project_external, rename_project,
-    set_project_external, set_project_frozen, set_project_team,
+    add_project_team, create_project, create_project_git, get_project, list_projects,
+    project_branches, project_history, pull_project_external, push_project_external,
+    remove_project_team, rename_project, set_project_external, set_project_frozen,
 };
 use sso::{
     auth_callback, auth_config, auth_local_login, auth_login, auth_logout, auth_refresh,
@@ -219,7 +219,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/projects/:id", get(get_project).patch(rename_project))
         .route("/projects/:id/history", get(project_history))
         .route("/projects/:id/frozen", post(set_project_frozen))
-        .route("/projects/:id/team", post(set_project_team))
+        .route("/projects/:id/teams", post(add_project_team))
+        .route(
+            "/projects/:id/teams/:team_id",
+            axum::routing::delete(remove_project_team),
+        )
         // Git проекта в ядре (заводит админ) и внешний репозиторий (ведёт админ).
         .route(
             "/projects/:id/git",

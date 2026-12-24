@@ -63,9 +63,9 @@ pub(super) async fn admin_agent(runtime: &AgentRuntime, chat_id: i64, name: &str
         .await
         .unwrap()
         .unwrap()
-        .team_id;
+        .team_ids[0];
     platform
-        .add_team_member(team.unwrap(), user, name, by(1))
+        .add_team_member(team, user, name, by(1))
         .await
         .unwrap();
     user
@@ -649,9 +649,14 @@ async fn ordinary_agent_sees_names_of_admin_agents_who_will_answer_in_this_chat(
         .unwrap();
     let agent = platform.create_agent(&spec(stranger)).await.unwrap();
     platform.set_agent_admin(agent, true).await.unwrap();
+    // И бот другой команды того же проекта: bob в ней не состоит.
+    let other = other_team_bot(&platform, &chat, chat_id, "foreign").await;
+    let other = platform.agent_for_user(other).await.unwrap().unwrap();
+    platform.set_agent_admin(other.id, true).await.unwrap();
 
     let list = stations_for_ordinary(&runtime, bob, chat_id).await;
     assert!(list.contains("@ops"), "{list}");
+    assert!(!list.contains("foreign"), "{list}");
     assert!(!list.contains("sleeper"), "{list}");
     assert!(!list.contains("stranger"), "{list}");
 }

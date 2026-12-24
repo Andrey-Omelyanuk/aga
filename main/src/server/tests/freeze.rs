@@ -390,7 +390,7 @@ async fn secrets_of_frozen_project_do_not_change() {
 }
 
 #[tokio::test]
-async fn team_of_frozen_project_cannot_be_changed() {
+async fn teams_of_frozen_project_cannot_be_changed() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
     let before = state
@@ -399,16 +399,20 @@ async fn team_of_frozen_project_cannot_be_changed() {
         .await
         .unwrap()
         .unwrap()
-        .team_id;
+        .team_ids;
     let other = create_team(&admin(), &state).await;
     freeze(&state, &admin(), project, true).await;
     let (status, _) = post_json(
-        &format!("/projects/{project}/team"),
+        &format!("/projects/{project}/teams"),
         &admin(),
         &state,
         json!({ "team_id": other }),
     )
     .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let own = before[0];
+    let url = format!("/projects/{project}/teams/{own}");
+    let (status, _) = delete_json(&url, &admin(), &state).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         state
@@ -417,7 +421,7 @@ async fn team_of_frozen_project_cannot_be_changed() {
             .await
             .unwrap()
             .unwrap()
-            .team_id,
+            .team_ids,
         before
     );
 }

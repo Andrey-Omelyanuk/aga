@@ -24,7 +24,7 @@ async function render(fields: Partial<Project>, isAdmin: boolean, tab: ProjectTa
   Project.getModelDescriptor().cache.clear();
   Team.getModelDescriptor().cache.clear();
   const teams = [1, 2].map((id) => new Team({ id, name: `team-${id}`, members: [], projects: [] }));
-  const project = new Project({ id: 1, name: 'app', team_id: 1, ...fields });
+  const project = new Project({ id: 1, name: 'app', team_ids: [1], ...fields });
   const onChanged = vi.fn();
   const view = await renderLoaded(
     <ProjectDetails
@@ -45,6 +45,7 @@ beforeEach(() => {
   vi.mocked(http.get).mockResolvedValue({ data: branches });
   vi.mocked(http.post).mockResolvedValue({ data: {} });
   vi.mocked(http.patch).mockResolvedValue({ data: {} });
+  vi.mocked(http.delete).mockResolvedValue({ data: {} });
 });
 
 describe('Основное', () => {
@@ -57,16 +58,29 @@ describe('Основное', () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it('смена команды — только после подтверждения', async () => {
+  it('админ добавляет команду; предлагаются только те, которых у проекта ещё нет', async () => {
+    const { onChanged } = await render({}, true);
+    const select = field<HTMLSelectElement>(document, 'projects.selectTeam');
+    expect([...select.options].map((o) => o.textContent)).toEqual(['projects.selectTeam', 'team-2']);
+    type(select, '2');
+    await press(document, 'projects.addTeam');
+    expect(http.post).toHaveBeenCalledWith('/projects/1/teams', { team_id: 2 });
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('команда убирается после подтверждения; последнюю убрать нельзя', async () => {
+    const two = await render({ team_ids: [1, 2] }, true);
+    const rows = two.container.querySelectorAll('[data-testid="project-team"]');
+    expect(rows).toHaveLength(2);
+    await press(rows[0], 'projects.removeTeam');
+    expect(http.delete).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('projects.teamRemoveMessage');
+    await press(document.querySelector('[role="dialog"]')!, 'projects.removeTeam');
+    expect(http.delete).toHaveBeenCalledWith('/projects/1/teams/1');
+    two.unmount();
+
     await render({}, true);
-    type(field<HTMLSelectElement>(document, 'projects.team'), '2');
-    expect(http.post).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain('projects.teamConfirm');
-    await press(document, 'common.cancel');
-    expect(http.post).not.toHaveBeenCalled();
-    type(field<HTMLSelectElement>(document, 'projects.team'), '2');
-    await press(document, 'projects.teamConfirmAction');
-    expect(http.post).toHaveBeenCalledWith('/projects/1/team', { team_id: 2 });
+    expect(button(document, 'projects.removeTeam')).toBeUndefined();
   });
 
   it('заморозка — после подтверждения, разморозка — сразу', async () => {

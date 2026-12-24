@@ -77,17 +77,21 @@ export const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: 
   );
 };
 
-/** Список проектов — колонка-сайдбар, как команды: имя, команда и метка
- *  заморозки. Поиск — по имени проекта и команды; здесь же заводят проект. */
+/** Список проектов — колонка-сайдбар, как команды: имя, команды и метка
+ *  заморозки. Поиск — по имени проекта и команд; здесь же заводят проект. */
 export const ProjectList = observer((props: ProjectListProps) => {
   const { t } = useTranslation();
   const { projects, teams, createTeams, selectedId, onSelect, onCreated } = props;
   const [query, setQuery] = useState('');
 
-  const teamName = (p: Project) => teams.find((tm) => tm.id === p.team_id)?.name ?? '';
+  const teamNames = (p: Project) =>
+    teams
+      .filter((tm) => p.team_ids.includes(tm.id))
+      .map((tm) => tm.name)
+      .join(', ');
   const q = query.trim().toLowerCase();
   const visible = projects.filter(
-    (p) => p.name.toLowerCase().includes(q) || teamName(p).toLowerCase().includes(q),
+    (p) => p.name.toLowerCase().includes(q) || teamNames(p).toLowerCase().includes(q),
   );
 
   return (
@@ -119,7 +123,7 @@ export const ProjectList = observer((props: ProjectListProps) => {
         <div className="flex items-center gap-2">
           <span className="min-w-0 flex-1">
             <SideTitle>{p.name}</SideTitle>
-            <span className="block truncate text-xs text-muted-foreground">{teamName(p) || '—'}</span>
+            <span className="block truncate text-xs text-muted-foreground">{teamNames(p) || '—'}</span>
           </span>
           {p.frozen && <Badge variant="warn">{t('projects.frozen')}</Badge>}
         </div>

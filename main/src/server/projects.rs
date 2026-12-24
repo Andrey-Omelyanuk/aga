@@ -1,11 +1,12 @@
-//! Проекты: имя, команда, git-репозиторий в ядре и внешний репозиторий.
+//! Проекты: имя, команды, git-репозиторий в ядре и внешний репозиторий.
 //!
 //! Проект создаётся сразу с командой, в которой состоит его автор (или
 //! глобальным админом — с любой), без git-репозитория: проект может состоять
 //! только из файлов и чатов. Git-репозиторий в ядре заводит админ; адрес
 //! внешнего репозитория, ключ к нему, отправку туда и подтягивание оттуда
-//! ведёт только админ. Сменить команду проекта и переименовать его может только
-//! глобальный админ. Каждая правка пишется в историю проекта.
+//! ведёт только админ. Добавить и убрать команду проекта и переименовать его
+//! может только глобальный админ; хотя бы одна команда у проекта остаётся.
+//! Каждая правка пишется в историю проекта.
 //! Удаления проектов нет: админ замораживает проект — его только читают
 //! (отправить git замороженного проекта во внешний репозиторий можно).
 //!
@@ -14,8 +15,8 @@
 //! `DELETE /projects/:id` нет (405). `projects.frozen`; `POST /projects/:id/frozen {frozen}` —
 //! только админ. Замороженный проект только читают: `access::can_write` — false
 //! для его чатов (даже суперпользователю; тем же правилом молчат агенты);
-//! `projects::refuse_frozen` — 409 с причиной на открытие сессии, смену
-//! команды, заведение git, правку внешнего репозитория, подтягивание из
+//! `projects::refuse_frozen` — 409 с причиной на открытие сессии, правку
+//! команд, заведение git, правку внешнего репозитория, подтягивание из
 //! внешнего, загрузку файлов (и со станции), переменные и секреты; пуш в git —
 //! 403 текстом (`remote: …`), клон работает; отправка во внешний репозиторий и
 //! скачивание файлов — можно.
@@ -35,8 +36,8 @@ use crate::platform::{Actor, ProjectAction, ProjectHistoryEntry};
 pub struct ProjectInfo {
     pub id: i64,
     pub name: String,
-    /// Команда проекта (null — проект без команды).
-    pub team_id: Option<i64>,
+    /// Команды проекта.
+    pub team_ids: Vec<i64>,
     /// Есть ли git-репозиторий в ядре.
     pub has_git: bool,
     /// Путь git-репозитория в ядре (`/git/<id>.git`), если он есть.
@@ -57,7 +58,7 @@ impl From<crate::platform::Project> for ProjectInfo {
                 .has_git
                 .then(|| format!("/git/{}", GitHost::repo_name(p.id))),
             name: p.name,
-            team_id: p.team_id,
+            team_ids: p.team_ids,
             has_git: p.has_git,
             external_url: p.external_url.as_deref().map(public_url),
             has_external_key: p.external_key.is_some(),
@@ -69,13 +70,13 @@ impl From<crate::platform::Project> for ProjectInfo {
 #[derive(Deserialize)]
 pub struct CreateProjectRequest {
     pub name: String,
-    /// Команда проекта; нет или неизвестная — 400.
+    /// Первая команда проекта; нет или неизвестная — 400.
     #[serde(default)]
     pub team_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
-pub struct SetTeamRequest {
+pub struct AddTeamRequest {
     pub team_id: i64,
 }
 
@@ -269,25 +270,50 @@ pub(super) async fn set_project_frozen(
     Ok(Json(project(&state, id).await?.into()))
 }
 
-// === Команда проекта ===
+// === Команды проекта ===
 
-/// Сменить команду проекта: только глобальный админ (403) — ролей внутри
-/// команды нет. Неизвестная команда — 400.
-pub(super) async fn set_project_team(
+/// Добавить проекту команду: только глобальный админ (403) — ролей внутри
+/// команды нет. Неизвестная команда — 400; уже добавлена — без изменений.
+pub(super) async fn add_project_team(
     Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    Json(payload): Json<SetTeamRequest>,
+    Json(payload): Json<AddTeamRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let current = project(&state, id).await?;
-    refuse_frozen(&current)?;
+    refuse_frozen(&project(&state, id).await?)?;
     let Some(team) = state.platform.get_team(payload.team_id).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
     };
-    if current.team_id != Some(team.id) {
-        state.platform.set_project_team(id, team.id).await?;
-        log(&state, id, admin, ProjectAction::Team, &team.name).await?;
+    if state.platform.add_project_team(id, team.id).await? {
+        log(&state, id, admin, ProjectAction::TeamAdded, &team.name).await?;
     }
+    Ok(Json(project(&state, id).await?.into()))
+}
+
+/// Убрать команду у проекта: только глобальный админ (403). Команды у проекта
+/// нет — 404, она последняя — 409: без команды в проекте некому работать.
+pub(super) async fn remove_project_team(
+    Admin(admin): Admin,
+    Path((id, team_id)): Path<(i64, i64)>,
+    State(state): State<AppState>,
+) -> Result<Json<ProjectInfo>, AppError> {
+    let current = project(&state, id).await?;
+    refuse_frozen(&current)?;
+    if !current.team_ids.contains(&team_id) {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    let team = state
+        .platform
+        .get_team(team_id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if !state.platform.remove_project_team(id, team_id).await? {
+        return Err(AppError::Text(
+            StatusCode::CONFLICT,
+            "это последняя команда проекта: сначала добавьте другую".into(),
+        ));
+    }
+    log(&state, id, admin, ProjectAction::TeamRemoved, &team.name).await?;
     Ok(Json(project(&state, id).await?.into()))
 }
 

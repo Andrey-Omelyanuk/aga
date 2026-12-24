@@ -9,13 +9,13 @@ const teams = [
 const project = new Project({
   id: 13,
   name: 'mobx-model-ui',
-  team_id: 1,
+  team_ids: [1, 2],
   has_git: true,
   git_path: '/git/13.git',
   external_url: 'git@github.com:Andrey-Omelyanuk/mobx-model-ui.git',
   has_external_key: true,
 });
-const frozen = new Project({ id: 14, name: 'mobile', team_id: 2, frozen: true });
+const frozen = new Project({ id: 14, name: 'mobile', team_ids: [2], frozen: true });
 const noop = () => {};
 
 /** Настройки проекта. В Storybook ядра нет: ветки, переменные и история

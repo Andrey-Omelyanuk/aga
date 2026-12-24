@@ -18,14 +18,17 @@ export interface ProjectGeneralProps {
   onChanged: () => void;
 }
 
-/** Имя, команда и заморозка. Команда решает, кто работает в проекте, а
- *  заморозка останавливает его целиком — оба действия с подтверждением. */
+/** Имя, команды и заморозка. Команды решают, кто работает в проекте, а
+ *  заморозка останавливает его целиком. Убрать команду и заморозить — с
+ *  подтверждением; последнюю команду не убирают. */
 export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: ProjectGeneralProps) => {
   const { t } = useTranslation();
   const { act } = useAction();
-  const [newTeam, setNewTeam] = useState<Team | null>(null);
+  const [newTeam, setNewTeam] = useState('');
+  const [removing, setRemoving] = useState<Team | null>(null);
   const [freezing, setFreezing] = useState(false);
-  const team = teams.find((tm) => tm.id === project.team_id);
+  const own = teams.filter((tm) => project.team_ids.includes(tm.id));
+  const candidates = teams.filter((tm) => !project.team_ids.includes(tm.id));
   const canEdit = isAdmin && !project.frozen;
 
   const run = async (action: () => Promise<unknown>, ok: string, fail: string) => {
@@ -35,6 +38,12 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
   };
   const rename = (name: string) =>
     run(() => projectApi.rename(project.id, name), 'projects.renamed', 'projects.renameError');
+  const addTeam = () =>
+    void run(
+      () => projectApi.addTeam(project.id, Number(newTeam)),
+      'projects.teamAdded',
+      'projects.teamChangeError',
+    ).then((done) => done && setNewTeam(''));
   const setFrozen = (frozen: boolean) =>
     run(
       () => projectApi.setFrozen(project.id, frozen),
@@ -61,26 +70,39 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
       </Card>
 
       <Card>
-        <CardMeta>{t('projects.team')}</CardMeta>
-        <div className="mt-2 text-sm">
-          {canEdit ? (
+        <CardMeta>{t('projects.teams')}</CardMeta>
+        <div className="mt-2 space-y-1.5">
+          {own.map((tm) => (
+            <div key={tm.id} className="flex items-center gap-2 text-sm" data-testid="project-team">
+              <Badge variant="info">{tm.name}</Badge>
+              {canEdit && own.length > 1 && (
+                <Button variant="ghost" size="sm" onClick={() => setRemoving(tm)}>
+                  {t('projects.removeTeam')}
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+        {canEdit && candidates.length > 0 && (
+          <div className="mt-3 flex items-center gap-2">
             <Select
-              className="max-w-72"
-              aria-label={t('projects.team')}
-              value={project.team_id != null ? String(project.team_id) : ''}
-              onChange={(e) => setNewTeam(teams.find((tm) => String(tm.id) === e.target.value) ?? null)}
+              className="min-w-0 max-w-48"
+              aria-label={t('projects.selectTeam')}
+              value={newTeam}
+              onChange={(e) => setNewTeam(e.target.value)}
             >
-              {project.team_id == null && <option value="">—</option>}
-              {teams.map((tm) => (
+              <option value="">{t('projects.selectTeam')}</option>
+              {candidates.map((tm) => (
                 <option key={tm.id} value={String(tm.id)}>
                   {tm.name}
                 </option>
               ))}
             </Select>
-          ) : (
-            <Badge variant="info">{team?.name ?? '—'}</Badge>
-          )}
-        </div>
+            <Button variant="outline" onClick={addTeam} disabled={!newTeam}>
+              {t('projects.addTeam')}
+            </Button>
+          </div>
+        )}
         <p className="mt-2 text-xs text-muted-foreground">{t('projects.teamHint')}</p>
       </Card>
 
@@ -97,20 +119,20 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
         </Card>
       )}
 
-      {newTeam && (
+      {removing && (
         <ConfirmDialog
-          title={t('projects.teamConfirmTitle', { team: newTeam.name })}
-          message={t('projects.teamConfirm', { from: team?.name ?? '—', to: newTeam.name })}
-          confirmLabel={t('projects.teamConfirmAction')}
+          title={t('projects.teamRemoveTitle', { team: removing.name })}
+          message={t('projects.teamRemoveMessage')}
+          confirmLabel={t('projects.removeTeam')}
           onConfirm={() => {
-            setNewTeam(null);
+            setRemoving(null);
             void run(
-              () => projectApi.setTeam(project.id, newTeam.id),
-              'projects.teamChanged',
+              () => projectApi.removeTeam(project.id, removing.id),
+              'projects.teamRemoved',
               'projects.teamChangeError',
             );
           }}
-          onCancel={() => setNewTeam(null)}
+          onCancel={() => setRemoving(null)}
         />
       )}
       {freezing && (

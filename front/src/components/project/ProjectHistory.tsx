@@ -14,7 +14,8 @@ export const ProjectHistory = ({ projectId }: { projectId: number }) => {
   const labels: Record<ProjectHistoryEntry['action'], string> = {
     created: t('projects.log.created'),
     renamed: t('projects.log.renamed'),
-    team: t('projects.log.team'),
+    team_added: t('projects.log.teamAdded'),
+    team_removed: t('projects.log.teamRemoved'),
     frozen: t('projects.log.frozen'),
     unfrozen: t('projects.log.unfrozen'),
     git_created: t('projects.log.gitCreated'),
