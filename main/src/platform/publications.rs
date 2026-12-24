@@ -4,10 +4,10 @@
 //! `apps.rs`.
 
 use super::*;
-use sqlx::Row;
+use sqlx::FromRow;
 
 /// Публикация: под каким именем какое приложение открыто.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct Publication {
     pub name: String,
     pub project_id: i64,
@@ -35,15 +35,6 @@ pub enum PublishError {
 }
 
 const SELECT: &str = "SELECT name, project_id, workstation_id, port FROM publications";
-
-fn from_row(r: &sqlx::sqlite::SqliteRow) -> Publication {
-    Publication {
-        name: r.get("name"),
-        project_id: r.get("project_id"),
-        workstation_id: r.get("workstation_id"),
-        port: r.get("port"),
-    }
-}
 
 impl PlatformStore {
     /// Опубликовать приложение под именем. Занятое имя не перехватывается:
@@ -102,18 +93,16 @@ impl PlatformStore {
     }
 
     pub async fn publication(&self, name: &str) -> Result<Option<Publication>, sqlx::Error> {
-        let row = sqlx::query(&format!("{SELECT} WHERE name = ?"))
+        sqlx::query_as(&format!("{SELECT} WHERE name = ?"))
             .bind(name)
             .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.as_ref().map(from_row))
+            .await
     }
 
     /// Все публикации стенда, по имени.
     pub async fn publications(&self) -> Result<Vec<Publication>, sqlx::Error> {
-        let rows = sqlx::query(&format!("{SELECT} ORDER BY name"))
+        sqlx::query_as(&format!("{SELECT} ORDER BY name"))
             .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().map(from_row).collect())
+            .await
     }
 }

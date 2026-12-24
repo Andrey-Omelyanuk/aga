@@ -19,10 +19,9 @@
 //! `AgentOutcome::Stopped`, задача `stopped`, ответа в чат нет). Вид
 //! пользователя — для значка бота в интерфейсе.
 
-use super::rows::*;
 use super::*;
 
-/// Колонки `chat_users` для `user_from_row`.
+/// Колонки `chat_users`, из которых читается `ChatUser`.
 const USER_COLUMNS: &str = "id, name, kind, is_super_user, sso_subject, role, active, created_at";
 
 /// Нарушение уникальности (имя пользователя занято).
@@ -82,70 +81,66 @@ impl ChatStore {
     }
 
     pub async fn get_user(&self, id: i64) -> Result<Option<ChatUser>, sqlx::Error> {
-        let row = sqlx::query(&format!(
+        sqlx::query_as(&format!(
             "SELECT {USER_COLUMNS} FROM chat_users WHERE id = ?"
         ))
         .bind(id)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| user_from_row(&r)))
+        .await
     }
 
     pub async fn find_user_by_name(&self, name: &str) -> Result<Option<ChatUser>, sqlx::Error> {
-        let row = sqlx::query(&format!(
+        sqlx::query_as(&format!(
             "SELECT {USER_COLUMNS} FROM chat_users WHERE name = ?"
         ))
         .bind(name)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| user_from_row(&r)))
+        .await
     }
 
     pub async fn find_user_by_sso(&self, subject: &str) -> Result<Option<ChatUser>, sqlx::Error> {
-        let row = sqlx::query(&format!(
+        sqlx::query_as(&format!(
             "SELECT {USER_COLUMNS} FROM chat_users WHERE sso_subject = ?"
         ))
         .bind(subject)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| user_from_row(&r)))
+        .await
     }
 
     pub async fn list_users(&self) -> Result<Vec<ChatUser>, sqlx::Error> {
-        let rows = sqlx::query(&format!(
+        sqlx::query_as(&format!(
             "SELECT {USER_COLUMNS} FROM chat_users ORDER BY id"
         ))
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(user_from_row).collect())
+        .await
     }
 
     /// id аноним-суперпользователя.
     pub async fn anonymous_id(&self) -> Result<i64, sqlx::Error> {
-        let row =
-            sqlx::query("SELECT id FROM chat_users WHERE kind = 'anonymous' ORDER BY id LIMIT 1")
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.map(|r| r.get("id")).unwrap_or(1))
+        let id: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM chat_users WHERE kind = 'anonymous' ORDER BY id LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(id.unwrap_or(1))
     }
 
     pub async fn is_super_user(&self, id: i64) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query("SELECT is_super_user FROM chat_users WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row
-            .map(|r| r.get::<i32, _>("is_super_user") != 0)
-            .unwrap_or(false))
+        let is_super_user: Option<bool> =
+            sqlx::query_scalar("SELECT is_super_user FROM chat_users WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(is_super_user.unwrap_or(false))
     }
 
     /// Активен ли пользователь. Неизвестный — нет.
     pub async fn is_active(&self, id: i64) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query("SELECT active FROM chat_users WHERE id = ?")
+        let active: Option<bool> = sqlx::query_scalar("SELECT active FROM chat_users WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(row.map(|r| r.get::<i32, _>("active") != 0).unwrap_or(false))
+        Ok(active.unwrap_or(false))
     }
 
     /// Активировать или деактивировать пользователя. Нет такого — false.
@@ -246,13 +241,12 @@ impl ChatStore {
         &self,
         name: &str,
     ) -> Result<Option<(i64, String)>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT id, password_hash FROM chat_users WHERE name = ? AND password_hash IS NOT NULL",
         )
         .bind(name)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| (r.get("id"), r.get("password_hash"))))
+        .await
     }
 
     /// Задать (или сменить) пароль локальной учётки.
@@ -274,11 +268,12 @@ impl ChatStore {
         use base64::Engine;
         let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         loop {
-            let row = sqlx::query("SELECT value FROM auth_settings WHERE key = 'local_jwt_secret'")
-                .fetch_optional(&self.pool)
-                .await?;
-            if let Some(row) = row {
-                let value: String = row.get("value");
+            let value: Option<String> = sqlx::query_scalar(
+                "SELECT value FROM auth_settings WHERE key = 'local_jwt_secret'",
+            )
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(value) = value {
                 if let Ok(secret) = engine.decode(value.as_bytes()) {
                     if secret.len() >= 32 {
                         return Ok(secret);

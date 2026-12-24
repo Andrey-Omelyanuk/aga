@@ -20,24 +20,9 @@
 //! стенде создаёт сид или админ вручную на странице «LLM».
 
 use super::*;
-use sqlx::Row;
 
 impl PlatformStore {
     // === Методы для управления подключениями к LLM ===
-
-    fn llm_row(&self, r: &sqlx::sqlite::SqliteRow) -> LlmConnection {
-        LlmConnection {
-            id: r.get("id"),
-            name: r.get("name"),
-            api_url: r.get("api_url"),
-            api_key: r.get("api_key"),
-            model_name: r.get("model"),
-            is_default: r.get::<i64, _>("is_default") != 0,
-            native_tools: r.get::<i64, _>("native_tools") != 0,
-            max_tokens: r.get("max_tokens"),
-            temperature: r.get("temperature"),
-        }
-    }
 
     /// Создать подключение к LLM: название, url API, ключ доступа и модель.
     pub async fn create_llm_connection(
@@ -95,24 +80,22 @@ impl PlatformStore {
     }
 
     pub async fn get_llm_connection(&self, id: i64) -> Result<Option<LlmConnection>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT id, name, api_url, api_key, model, is_default, native_tools, max_tokens, temperature
              FROM llm_connections WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| self.llm_row(&r)))
+        .await
     }
 
     pub async fn list_llm_connections(&self) -> Result<Vec<LlmConnection>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT id, name, api_url, api_key, model, is_default, native_tools, max_tokens, temperature
              FROM llm_connections ORDER BY id",
         )
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(|r| self.llm_row(r)).collect())
+        .await
     }
 
     /// Сделать подключение дефолтной LLM: дефолт снимается с остальных (одна
@@ -141,12 +124,11 @@ impl PlatformStore {
 
     /// Дефолтная LLM (одна). None — дефолт не выбран.
     pub async fn default_llm_connection(&self) -> Result<Option<LlmConnection>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT id, name, api_url, api_key, model, is_default, native_tools, max_tokens, temperature
              FROM llm_connections WHERE is_default = 1",
         )
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| self.llm_row(&r)))
+        .await
     }
 }

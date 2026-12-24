@@ -1,37 +1,23 @@
 use super::*;
-use sqlx::Row;
 
 impl PlatformStore {
     // === Каталог MCP-серверов ===
 
-    fn mcp_row(r: &sqlx::sqlite::SqliteRow) -> McpServer {
-        McpServer {
-            id: r.get("id"),
-            name: r.get("name"),
-            transport: r.get("transport"),
-            url: r.get("url"),
-            command: r.get("command"),
-            api_key: r.get("api_key"),
-        }
-    }
-
     pub async fn list_mcp_servers(&self) -> Result<Vec<McpServer>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT id, name, transport, url, command, api_key FROM mcp_servers ORDER BY id",
         )
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(Self::mcp_row).collect())
+        .await
     }
 
     pub async fn get_mcp_server(&self, id: i64) -> Result<Option<McpServer>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT id, name, transport, url, command, api_key FROM mcp_servers WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.as_ref().map(Self::mcp_row))
+        .await
     }
 
     /// MCP-серверы по именам (порядок имён; неизвестные пропускаются).
@@ -52,12 +38,13 @@ impl PlatformStore {
         name: &str,
         exclude_id: i64,
     ) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query("SELECT COUNT(*) AS c FROM mcp_servers WHERE name = ? AND id != ?")
-            .bind(name)
-            .bind(exclude_id)
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<i64, _>("c") > 0)
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM mcp_servers WHERE name = ? AND id != ?")
+                .bind(name)
+                .bind(exclude_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count > 0)
     }
 
     pub async fn create_mcp_server(&self, spec: &McpServerSpec) -> Result<i64, sqlx::Error> {

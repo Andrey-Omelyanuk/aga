@@ -10,6 +10,7 @@
 
 use super::*;
 use serde::Serialize;
+use sqlx::Row;
 
 /// Область файлов: проект, чат (корневой) или пользователь.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,38 +146,17 @@ impl ChatStore {
             .bind(new_secret())
             .execute(&self.pool)
             .await?;
-        let row = sqlx::query("SELECT secret FROM file_areas WHERE kind = ? AND owner_id = ?")
+        sqlx::query_scalar("SELECT secret FROM file_areas WHERE kind = ? AND owner_id = ?")
             .bind(area.kind())
             .bind(area.owner())
             .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get("secret"))
+            .await
     }
 
     /// Адрес корня области: `/f/<буква><id>~<секрет>`.
     pub async fn area_address(&self, area: FileArea) -> Result<String, sqlx::Error> {
         let secret = self.area_secret(area).await?;
         Ok(format!("/f/{}{}~{secret}", area.letter(), area.owner()))
-    }
-
-    fn entry_from_row(
-        r: &sqlx::sqlite::SqliteRow,
-        path: String,
-        address: String,
-        area_secret: &str,
-    ) -> FileEntry {
-        let secret: String = r.get("secret");
-        FileEntry {
-            id: r.get("id"),
-            name: r.get("name"),
-            path,
-            is_dir: r.get::<i64, _>("is_dir") != 0,
-            size: r.get("size"),
-            content_type: r.get("content_type"),
-            address,
-            message_id: r.get("message_id"),
-            blob_key: format!("{area_secret}/{secret}"),
-        }
     }
 
     /// Дети папки (`parent` 0 — корень области), с путями и адресами.
@@ -208,7 +188,17 @@ impl ChatStore {
                     format!("{parent_path}/{name}")
                 };
                 let address = format!("{parent_address}/{}", address_segment(&name, &secret));
-                Self::entry_from_row(r, path, address, &area_secret)
+                FileEntry {
+                    id: r.get("id"),
+                    name,
+                    path,
+                    is_dir: r.get("is_dir"),
+                    size: r.get("size"),
+                    content_type: r.get("content_type"),
+                    address,
+                    message_id: r.get("message_id"),
+                    blob_key: format!("{area_secret}/{secret}"),
+                }
             })
             .collect())
     }
@@ -374,13 +364,15 @@ impl ChatStore {
         let Some((head, secret)) = first.split_once('~') else {
             return Ok(None);
         };
-        let row = sqlx::query("SELECT kind, owner_id FROM file_areas WHERE secret = ?")
-            .bind(secret)
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some(row) = row else { return Ok(None) };
-        let Some(area) = FileArea::from_db(&row.get::<String, _>("kind"), row.get("owner_id"))
-        else {
+        let row: Option<(String, i64)> =
+            sqlx::query_as("SELECT kind, owner_id FROM file_areas WHERE secret = ?")
+                .bind(secret)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((kind, owner_id)) = row else {
+            return Ok(None);
+        };
+        let Some(area) = FileArea::from_db(&kind, owner_id) else {
             return Ok(None);
         };
         if head != format!("{}{}", area.letter(), area.owner()) {

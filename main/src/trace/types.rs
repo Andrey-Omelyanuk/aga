@@ -15,7 +15,7 @@ pub struct TraceEntry {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, FromRow)]
 pub struct TaskTrace {
     pub task_id: String,
     pub role: String,
@@ -23,13 +23,14 @@ pub struct TaskTrace {
     /// Токены LLM за задачу (сумма `usage` ответов; 0 — сервер их не отдал).
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+    #[sqlx(skip)]
     pub entries: Vec<TraceEntry>,
 }
 
 /// Pending-запрос человека, привязанный к сообщению-вопросу в чате: ответ —
 /// «ответ на это сообщение», продолжение выполняет агент `agent_name` от
 /// своего имени в чате `chat_id`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct HumanRequest {
     pub id: String,
     pub task_id: String,

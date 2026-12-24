@@ -8,24 +8,9 @@
 //! первыми.
 
 use super::*;
-use sqlx::Row;
 
 const PROJECT_SELECT: &str = "SELECT id, name, team_id, has_git, external_url, external_key, \
      frozen, created_at, updated_at FROM projects";
-
-fn project_from_row(r: &sqlx::sqlite::SqliteRow) -> Project {
-    Project {
-        id: r.get("id"),
-        name: r.get("name"),
-        team_id: r.get("team_id"),
-        has_git: r.get::<i64, _>("has_git") != 0,
-        external_url: r.get("external_url"),
-        external_key: r.get("external_key"),
-        frozen: r.get::<i64, _>("frozen") != 0,
-        created_at: r.get("created_at"),
-        updated_at: r.get("updated_at"),
-    }
-}
 
 impl PlatformStore {
     // === Методы для управления проектами ===
@@ -75,7 +60,7 @@ impl PlatformStore {
              VALUES (?, ?, ?, ?, ?)",
         )
         .bind(project_id)
-        .bind(action.as_str())
+        .bind(action)
         .bind(detail)
         .bind(actor.id)
         .bind(actor.name)
@@ -89,24 +74,13 @@ impl PlatformStore {
         &self,
         project_id: i64,
     ) -> Result<Vec<ProjectHistoryEntry>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT id, action, detail, actor_id, actor_name, created_at
              FROM project_history WHERE project_id = ? ORDER BY id DESC",
         )
         .bind(project_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| ProjectHistoryEntry {
-                id: r.get("id"),
-                action: r.get("action"),
-                detail: r.get("detail"),
-                actor_id: r.get("actor_id"),
-                actor_name: r.get("actor_name"),
-                created_at: r.get("created_at"),
-            })
-            .collect())
+        .await
     }
 
     /// Сменить команду проекта. Проекта нет — false.
@@ -155,19 +129,17 @@ impl PlatformStore {
 
     /// Получить проект по ID
     pub async fn get_project(&self, project_id: i64) -> Result<Option<Project>, sqlx::Error> {
-        let row = sqlx::query(&format!("{PROJECT_SELECT} WHERE id = ?"))
+        sqlx::query_as(&format!("{PROJECT_SELECT} WHERE id = ?"))
             .bind(project_id)
             .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.as_ref().map(project_from_row))
+            .await
     }
 
     /// Получить все проекты
     pub async fn get_all_projects(&self) -> Result<Vec<Project>, sqlx::Error> {
-        let rows = sqlx::query(&format!("{PROJECT_SELECT} ORDER BY created_at, id"))
+        sqlx::query_as(&format!("{PROJECT_SELECT} ORDER BY created_at, id"))
             .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().map(project_from_row).collect())
+            .await
     }
 
     /// Заморозить или разморозить проект. Удаления проектов нет — их

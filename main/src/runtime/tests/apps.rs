@@ -2,7 +2,7 @@
 
 use super::stations::{project_of, ready_station, st, station_log, tool};
 use super::*;
-use crate::platform::Publication;
+use crate::platform::{ProjectAction, Publication};
 
 /// Порт на станции отвечает кодом `code` (`scope::port_check_command`);
 /// остальные команды — как обычно.
@@ -22,7 +22,7 @@ fn publish_args(ws: i64, port: u16, name: &str) -> Value {
 }
 
 /// История проекта: (кто, действие, что).
-async fn history(platform: &PlatformStore, project: i64) -> Vec<(String, String, String)> {
+async fn history(platform: &PlatformStore, project: i64) -> Vec<(String, ProjectAction, String)> {
     let entries = platform.project_history(project).await.unwrap();
     entries
         .into_iter()
@@ -87,7 +87,7 @@ async fn ask_admin_agent(
     call: Value,
 ) -> Vec<crate::chat::Message> {
     let api_url = retelling_llm(call).await;
-    use_llm(&platform, "retelling", api_url).await;
+    use_llm(platform, "retelling", api_url).await;
     let alice = user_id(chat, "alice").await;
     let agent = platform.agent_for_user(alice).await.unwrap().unwrap();
     platform.set_agent_admin(agent.id, true).await.unwrap();
@@ -373,7 +373,7 @@ async fn project_history_shows_who_and_when_published_app() {
     tool(&runtime, alice, chat_id, true, "publish_app", args).await;
     let published = |port: u16| {
         let detail = format!("shop (ws-{ws}:{port})");
-        ("alice".to_string(), "app_published".to_string(), detail)
+        ("alice".to_string(), ProjectAction::AppPublished, detail)
     };
     assert_eq!(
         history(&platform, project).await,
@@ -392,7 +392,7 @@ async fn project_history_shows_who_and_when_removed_publication() {
     tool(&runtime, alice, chat_id, true, "unpublish_app", args).await;
     let last = history(&platform, project).await.remove(0);
     assert_eq!(last.0, "alice");
-    assert_eq!(last.1, "app_unpublished");
+    assert_eq!(last.1, ProjectAction::AppUnpublished);
     assert_eq!(last.2, format!("shop (ws-{ws}:3001)"));
 }
 

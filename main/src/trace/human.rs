@@ -14,7 +14,6 @@
 //! HTTP-роутов для human-запросов нет.
 
 use super::*;
-use sqlx::Row;
 use uuid::Uuid;
 
 impl TraceStore {
@@ -61,20 +60,13 @@ impl TraceStore {
         &self,
         question_message_id: i64,
     ) -> Result<Option<HumanRequest>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT id, task_id, question, agent_name, chat_id FROM human_requests \
              WHERE question_message_id = ? AND status = 'pending' AND chat_id IS NOT NULL",
         )
         .bind(question_message_id)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| HumanRequest {
-            id: r.get("id"),
-            task_id: r.get("task_id"),
-            question: r.get("question"),
-            agent_name: r.get("agent_name"),
-            chat_id: r.get::<Option<i64>, _>("chat_id").unwrap_or(0),
-        }))
+        .await
     }
 
     /// Открытые вопросы агентов: (чат, сообщение-вопрос).

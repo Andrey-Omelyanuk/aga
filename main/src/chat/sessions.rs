@@ -72,23 +72,23 @@ impl ChatStore {
         let mut id = chat_id;
         let mut seen = 0;
         loop {
-            let row = sqlx::query("SELECT root_id, parent_id FROM chats WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
-            let Some(r) = row else { return Ok(None) };
+            let chat: Option<(i64, Option<i64>)> =
+                sqlx::query_as("SELECT root_id, parent_id FROM chats WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await?;
+            let Some((root_id, parent_id)) = chat else {
+                return Ok(None);
+            };
             if seen > max_chat_level() {
                 return Ok(None);
             }
             seen += 1;
-            let root_id: i64 = r.get("root_id");
-            let parent_id: Option<i64> = r.get("parent_id");
             if parent_id.is_none() || root_id == id {
-                let row = sqlx::query("SELECT project_id FROM sessions WHERE chat_id = ?")
+                return sqlx::query_scalar("SELECT project_id FROM sessions WHERE chat_id = ?")
                     .bind(root_id)
                     .fetch_optional(&self.pool)
-                    .await?;
-                return Ok(row.and_then(|r| r.get::<Option<i64>, _>("project_id")));
+                    .await;
             }
             id = parent_id.unwrap();
         }
@@ -97,13 +97,12 @@ impl ChatStore {
     /// Чат проекта для уведомлений: первый открытый по id. В закрытом никто
     /// не ответит — ни человек, ни агент.
     pub async fn first_project_chat(&self, project_id: i64) -> Result<Option<i64>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_scalar(
             "SELECT s.chat_id FROM sessions s JOIN chats c ON c.id = s.chat_id \
              WHERE s.project_id = ? AND c.state = 'OPEN' ORDER BY s.chat_id LIMIT 1",
         )
         .bind(project_id)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| r.get("chat_id")))
+        .await
     }
 }

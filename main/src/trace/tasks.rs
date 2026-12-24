@@ -1,5 +1,4 @@
 use super::*;
-use sqlx::Row;
 use uuid::Uuid;
 
 impl TraceStore {
@@ -68,10 +67,9 @@ impl TraceStore {
     /// Статусы всех задач по порядку создания (тесты).
     #[cfg(test)]
     pub async fn task_statuses(&self) -> Result<Vec<String>, sqlx::Error> {
-        let rows = sqlx::query("SELECT status FROM tasks ORDER BY rowid")
+        sqlx::query_scalar("SELECT status FROM tasks ORDER BY rowid")
             .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().map(|r| r.get("status")).collect())
+            .await
     }
 
     pub async fn complete_task(&self, task_id: &str, status: &str) -> Result<(), sqlx::Error> {
@@ -94,35 +92,23 @@ impl TraceStore {
     }
 
     pub async fn get_trace(&self, task_id: &str) -> Result<Option<TaskTrace>, sqlx::Error> {
-        let task = sqlx::query(
-            "SELECT id, role, status, prompt_tokens, completion_tokens FROM tasks WHERE id = ?",
+        let task: Option<TaskTrace> = sqlx::query_as(
+            "SELECT id AS task_id, role, status, prompt_tokens, completion_tokens \
+             FROM tasks WHERE id = ?",
         )
         .bind(task_id)
         .fetch_optional(&self.pool)
         .await?;
-
-        match task {
-            Some(row) => {
-                let role: String = row.get("role");
-                let status: String = row.get("status");
-
-                let entries: Vec<TraceEntry> = sqlx::query_as(
-                    "SELECT id, task_id, step, entry_type, content, metadata, created_at FROM trace_entries WHERE task_id = ? ORDER BY step",
-                )
-                .bind(task_id)
-                .fetch_all(&self.pool)
-                .await?;
-
-                Ok(Some(TaskTrace {
-                    task_id: task_id.to_string(),
-                    role,
-                    status,
-                    prompt_tokens: row.get("prompt_tokens"),
-                    completion_tokens: row.get("completion_tokens"),
-                    entries,
-                }))
-            }
-            None => Ok(None),
-        }
+        let Some(mut task) = task else {
+            return Ok(None);
+        };
+        task.entries = sqlx::query_as(
+            "SELECT id, task_id, step, entry_type, content, metadata, created_at \
+             FROM trace_entries WHERE task_id = ? ORDER BY step",
+        )
+        .bind(task_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(Some(task))
     }
 }

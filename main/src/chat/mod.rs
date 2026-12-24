@@ -7,7 +7,6 @@
 //! - `overview` — сводка списка чатов: последняя реплика, непрочитанное;
 //! - `sessions` — сессии (чат проекта);
 //! - `stations` — станции: папки доступа, описание;
-//! - `rows` — мапперы строк SQL → типы;
 //! - `commands` — команда чата (`#end`) и `@упоминания`;
 //! - `files` — файлы ядра: области (проект, чат, пользователь), папки, адреса.
 //!
@@ -15,14 +14,13 @@
 //! одного типа в одном модуле, поэтому методы живут рядом со своим доменом,
 //! а тип — здесь. Схема БД — `schema.sql`.
 
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 
 mod chats;
 mod commands;
 pub mod files;
 mod messages;
 mod overview;
-mod rows;
 mod sessions;
 mod stations;
 mod types;
@@ -57,12 +55,10 @@ impl ChatStore {
     }
 
     async fn user_exists_by_kind(&self, kind: &str) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query("SELECT COUNT(*) as c FROM chat_users WHERE kind = ?")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM chat_users WHERE kind = ?)")
             .bind(kind)
             .fetch_one(&self.pool)
-            .await?;
-        let c: i64 = row.get("c");
-        Ok(c > 0)
+            .await
     }
 
     #[cfg(test)]

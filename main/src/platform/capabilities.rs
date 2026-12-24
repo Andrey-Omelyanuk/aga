@@ -34,7 +34,6 @@
 //! занятое имя — `409`.
 
 use super::*;
-use sqlx::Row;
 
 impl PlatformStore {
     // === Каталог способностей (скиллы и сокращения) ===
@@ -45,27 +44,24 @@ impl PlatformStore {
         kind: CapabilityKind,
         deleted: bool,
     ) -> Result<Vec<CapabilityItem>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT id, kind, name, content, deleted FROM capabilities \
              WHERE kind = ? AND deleted = ? ORDER BY id",
         )
-        .bind(kind.as_str())
+        .bind(kind)
         .bind(deleted)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(capability_from_row).collect())
+        .await
     }
 
     pub async fn get_capability(
         &self,
         capability_id: i64,
     ) -> Result<Option<CapabilityItem>, sqlx::Error> {
-        let row =
-            sqlx::query("SELECT id, kind, name, content, deleted FROM capabilities WHERE id = ?")
-                .bind(capability_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.map(|r| capability_from_row(&r)))
+        sqlx::query_as("SELECT id, kind, name, content, deleted FROM capabilities WHERE id = ?")
+            .bind(capability_id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// Занято ли имя в пределах вида (активными или удалёнными записями).
@@ -78,15 +74,15 @@ impl PlatformStore {
         name: &str,
         exclude_id: i64,
     ) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT COUNT(*) AS c FROM capabilities WHERE kind = ? AND name = ? AND id != ?",
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM capabilities WHERE kind = ? AND name = ? AND id != ?",
         )
-        .bind(kind.as_str())
+        .bind(kind)
         .bind(name)
         .bind(exclude_id)
         .fetch_one(&self.pool)
         .await?;
-        Ok(row.get::<i64, _>("c") > 0)
+        Ok(count > 0)
     }
 
     /// Создать запись каталога с единственным текущим содержимым и записать
@@ -101,21 +97,20 @@ impl PlatformStore {
     ) -> Result<i64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query("INSERT INTO capabilities (kind, name, content) VALUES (?, ?, ?)")
-            .bind(kind.as_str())
+            .bind(kind)
             .bind(name)
             .bind(content)
             .execute(&mut *tx)
             .await?;
         let id = result.last_insert_rowid();
-        sqlx::query(
-            "INSERT INTO capability_history (capability_id, action, actor_id, actor_name, content) VALUES (?, ?, ?, ?, ?)",
+        log(
+            &mut tx,
+            id,
+            CapabilityAction::Create,
+            actor_id,
+            actor_name,
+            None,
         )
-        .bind(id)
-        .bind(CapabilityAction::Create.as_str())
-        .bind(actor_id)
-        .bind(actor_name)
-        .bind(content)
-        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(id)
@@ -130,25 +125,21 @@ impl PlatformStore {
         actor_id: i64,
         actor_name: &str,
     ) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        let result = sqlx::query("UPDATE capabilities SET content = ? WHERE id = ?")
+        let update = sqlx::query("UPDATE capabilities SET content = ? WHERE id = ?")
             .bind(content)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        if result.rows_affected() == 0 {
-            tx.rollback().await?;
+            .bind(id);
+        let mut tx = self.pool.begin().await?;
+        if update.execute(&mut *tx).await?.rows_affected() == 0 {
             return Ok(false);
         }
-        sqlx::query(
-            "INSERT INTO capability_history (capability_id, action, actor_id, actor_name, content) VALUES (?, ?, ?, ?, ?)",
+        log(
+            &mut tx,
+            id,
+            CapabilityAction::Update,
+            actor_id,
+            actor_name,
+            None,
         )
-        .bind(id)
-        .bind(CapabilityAction::Update.as_str())
-        .bind(actor_id)
-        .bind(actor_name)
-        .bind(content)
-        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(true)
@@ -162,36 +153,15 @@ impl PlatformStore {
         actor_id: i64,
         actor_name: &str,
     ) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        let content: Option<String> =
-            sqlx::query_scalar("SELECT content FROM capabilities WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some(content) = content else {
-            tx.rollback().await?;
-            return Ok(false);
-        };
-        let result = sqlx::query("UPDATE capabilities SET name = ? WHERE id = ?")
+        let rename = sqlx::query("UPDATE capabilities SET name = ? WHERE id = ?")
             .bind(name)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        if result.rows_affected() == 0 {
-            tx.rollback().await?;
+            .bind(id);
+        let mut tx = self.pool.begin().await?;
+        if rename.execute(&mut *tx).await?.rows_affected() == 0 {
             return Ok(false);
         }
-        sqlx::query(
-            "INSERT INTO capability_history (capability_id, action, actor_id, actor_name, detail, content) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(CapabilityAction::Rename.as_str())
-        .bind(actor_id)
-        .bind(actor_name)
-        .bind(name)
-        .bind(content)
-        .execute(&mut *tx)
-        .await?;
+        let action = CapabilityAction::Rename;
+        log(&mut tx, id, action, actor_id, actor_name, Some(name)).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -204,34 +174,21 @@ impl PlatformStore {
         actor_id: i64,
         actor_name: &str,
     ) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        let content: Option<String> =
-            sqlx::query_scalar("SELECT content FROM capabilities WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some(content) = content else {
-            tx.rollback().await?;
-            return Ok(false);
-        };
-        let result =
+        let delete =
             sqlx::query("UPDATE capabilities SET deleted = 1 WHERE id = ? AND deleted = 0")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-        if result.rows_affected() == 0 {
-            tx.rollback().await?;
+                .bind(id);
+        let mut tx = self.pool.begin().await?;
+        if delete.execute(&mut *tx).await?.rows_affected() == 0 {
             return Ok(false);
         }
-        sqlx::query(
-            "INSERT INTO capability_history (capability_id, action, actor_id, actor_name, content) VALUES (?, ?, ?, ?, ?)",
+        log(
+            &mut tx,
+            id,
+            CapabilityAction::Delete,
+            actor_id,
+            actor_name,
+            None,
         )
-        .bind(id)
-        .bind(CapabilityAction::Delete.as_str())
-        .bind(actor_id)
-        .bind(actor_name)
-        .bind(content)
-        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(true)
@@ -242,27 +199,14 @@ impl PlatformStore {
         &self,
         capability_id: i64,
     ) -> Result<Vec<CapabilityHistoryEntry>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT id, action, actor_id, actor_name, created_at, detail, content
              FROM capability_history
              WHERE capability_id = ? ORDER BY id",
         )
         .bind(capability_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| CapabilityHistoryEntry {
-                id: r.get("id"),
-                action: action_from_str(&r.get::<String, _>("action"))
-                    .unwrap_or(CapabilityAction::Update),
-                actor_id: r.get("actor_id"),
-                actor_name: r.get::<String, _>("actor_name"),
-                created_at: r.get("created_at"),
-                detail: r.get("detail"),
-                content: r.get::<String, _>("content"),
-            })
-            .collect())
+        .await
     }
 
     /// Содержимое записи каталога: единственное текущее содержимое (версий
@@ -272,39 +216,36 @@ impl PlatformStore {
         kind: CapabilityKind,
         name: &str,
     ) -> Result<Option<String>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_scalar(
             "SELECT content FROM capabilities WHERE kind = ? AND name = ? AND deleted = 0",
         )
-        .bind(kind.as_str())
+        .bind(kind)
         .bind(name)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| r.get("content")))
+        .await
     }
 }
 
-/// Запись каталога из строки SELECT (id, kind, name, content, deleted).
-fn capability_from_row(r: &sqlx::sqlite::SqliteRow) -> CapabilityItem {
-    let kind: String = r.get("kind");
-    CapabilityItem {
-        id: r.get("id"),
-        kind: match kind.as_str() {
-            "shortcut" => CapabilityKind::Shortcut,
-            _ => CapabilityKind::Skill,
-        },
-        name: r.get("name"),
-        content: r.get("content"),
-        deleted: r.get::<i64, _>("deleted") != 0,
-    }
-}
-
-/// Действие истории по строке; неизвестное значение — правка содержимого.
-fn action_from_str(s: &str) -> Option<CapabilityAction> {
-    match s {
-        "create" => Some(CapabilityAction::Create),
-        "update" => Some(CapabilityAction::Update),
-        "rename" => Some(CapabilityAction::Rename),
-        "delete" => Some(CapabilityAction::Delete),
-        _ => None,
-    }
+/// Запись истории после действия `action` — с содержимым, каким оно стало.
+async fn log(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: i64,
+    action: CapabilityAction,
+    actor_id: i64,
+    actor_name: &str,
+    detail: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO capability_history \
+         (capability_id, action, actor_id, actor_name, detail, content) \
+         SELECT id, ?, ?, ?, ?, content FROM capabilities WHERE id = ?",
+    )
+    .bind(action)
+    .bind(actor_id)
+    .bind(actor_name)
+    .bind(detail)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

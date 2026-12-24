@@ -2,7 +2,6 @@
 //! root и выдаёт обычным агентам доступ к папкам в любом месте станции; папка
 //! открывает и все дочерние. Станция не привязана к проекту или чату.
 
-use super::rows::*;
 use super::*;
 use chrono::Utc;
 
@@ -23,19 +22,17 @@ impl ChatStore {
     }
 
     pub async fn get_workstation(&self, id: i64) -> Result<Option<Workstation>, sqlx::Error> {
-        let row = sqlx::query(&format!("{WORKSTATION_SELECT} WHERE w.id = ?"))
+        sqlx::query_as(&format!("{WORKSTATION_SELECT} WHERE w.id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.as_ref().map(workstation_from_row))
+            .await
     }
 
     /// Все станции.
     pub async fn list_workstations(&self) -> Result<Vec<Workstation>, sqlx::Error> {
-        let rows = sqlx::query(&format!("{WORKSTATION_SELECT} ORDER BY w.id"))
+        sqlx::query_as(&format!("{WORKSTATION_SELECT} ORDER BY w.id"))
             .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().map(workstation_from_row).collect())
+            .await
     }
 
     /// Найти станцию по тому, как её называет агент: `ws-<id>` (имя пода),
@@ -52,14 +49,16 @@ impl ChatStore {
                 return Ok(Some(ws));
             }
         }
-        let rows = sqlx::query("SELECT id FROM workstations WHERE name = ?")
-            .bind(handle)
-            .fetch_all(&self.pool)
-            .await?;
-        match rows.as_slice() {
-            [one] => self.get_workstation(one.get("id")).await,
-            _ => Ok(None),
-        }
+        let same_name: Vec<Workstation> = sqlx::query_as(
+            "SELECT id, name, state, description, created_at FROM workstations WHERE name = ?",
+        )
+        .bind(handle)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(match same_name.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        })
     }
 
     pub async fn set_workstation_state(&self, id: i64, state: &str) -> Result<(), sqlx::Error> {
@@ -151,14 +150,13 @@ impl ChatStore {
 
     /// Папки станции, выданные пользователю.
     pub async fn station_folders(&self, id: i64, user_id: i64) -> Result<Vec<String>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_scalar(
             "SELECT folder FROM workstation_folders WHERE workstation_id = ? AND user_id = ? ORDER BY folder",
         )
         .bind(id)
         .bind(user_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(|r| r.get("folder")).collect())
+        .await
     }
 
     /// Доступ пользователя к станции: станция готова и ему выдана хоть одна
@@ -196,7 +194,7 @@ impl ChatStore {
         is_secret: bool,
         updated_by: i64,
     ) -> Result<Option<i64>, sqlx::Error> {
-        let replaced = sqlx::query(
+        let replaced = sqlx::query_scalar(
             "SELECT project_id FROM workstation_env WHERE workstation_id = ? AND name = ? \
              AND project_id <> ? AND value <> ?",
         )
@@ -205,8 +203,7 @@ impl ChatStore {
         .bind(project_id)
         .bind(value)
         .fetch_optional(&self.pool)
-        .await?
-        .map(|r| r.get("project_id"));
+        .await?;
         sqlx::query(
             "INSERT INTO workstation_env \
              (workstation_id, project_id, name, value, is_secret, updated_by) \
@@ -238,46 +235,32 @@ impl ChatStore {
 
     /// Переменные всех станций с проектом, от которого они переданы.
     pub async fn stations_env(&self) -> Result<Vec<StationVar>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT workstation_id, project_id, name, value FROM workstation_env \
              ORDER BY workstation_id, name",
         )
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| StationVar {
-                workstation_id: r.get("workstation_id"),
-                project_id: r.get("project_id"),
-                name: r.get("name"),
-                value: r.get("value"),
-            })
-            .collect())
+        .await
     }
 
     /// Окружение станции: (имя, значение) по порядку имён.
     pub async fn station_env(&self, id: i64) -> Result<Vec<(String, String)>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT name, value FROM workstation_env WHERE workstation_id = ? ORDER BY name",
         )
         .bind(id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| (r.get("name"), r.get("value")))
-            .collect())
+        .await
     }
 
     /// Значения секретов станции — чтобы закрыть их в выводе команд.
     pub async fn station_secret_values(&self, id: i64) -> Result<Vec<String>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_scalar(
             "SELECT value FROM workstation_env WHERE workstation_id = ? AND is_secret = 1 ORDER BY name",
         )
         .bind(id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(|r| r.get("value")).collect())
+        .await
     }
 
     /// Выдать доступ к ресурсам ядра команде агента пользователя `user_id`,
@@ -326,14 +309,13 @@ impl ChatStore {
         &self,
         token: &str,
     ) -> Result<Option<(i64, Option<i64>)>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT user_id, chat_id FROM station_tokens WHERE token = ? AND expires_at > ?",
         )
         .bind(token)
         .bind(Utc::now())
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| (r.get("user_id"), r.get("chat_id"))))
+        .await
     }
 
     /// Отозвать все доступы (старт рантайма: команды прошлого процесса не

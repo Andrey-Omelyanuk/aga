@@ -14,7 +14,6 @@
 //! /projects/:id/team`).
 
 use super::*;
-use sqlx::Row;
 
 /// Кто правит состав команды (имя — снимок для истории).
 pub struct Actor<'a> {
@@ -64,66 +63,51 @@ impl PlatformStore {
 
     /// Занято ли имя команды.
     pub async fn team_name_taken(&self, name: &str) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM teams WHERE name = ?) AS taken")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM teams WHERE name = ?) AS taken")
             .bind(name)
             .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<bool, _>("taken"))
+            .await
     }
 
     /// Состав команды по порядку появления пользователей в aga.
     async fn team_members(&self, team_id: i64) -> Result<Vec<TeamMember>, sqlx::Error> {
-        let rows =
-            sqlx::query("SELECT user_id FROM team_members WHERE team_id = ? ORDER BY user_id")
-                .bind(team_id)
-                .fetch_all(&self.pool)
-                .await?;
-        Ok(rows
-            .iter()
-            .map(|r| TeamMember {
-                user_id: r.get("user_id"),
-            })
-            .collect())
+        sqlx::query_as("SELECT user_id FROM team_members WHERE team_id = ? ORDER BY user_id")
+            .bind(team_id)
+            .fetch_all(&self.pool)
+            .await
     }
 
     pub async fn get_team(&self, team_id: i64) -> Result<Option<Team>, sqlx::Error> {
-        let row = sqlx::query("SELECT id, name FROM teams WHERE id = ?")
+        let team: Option<Team> = sqlx::query_as("SELECT id, name FROM teams WHERE id = ?")
             .bind(team_id)
             .fetch_optional(&self.pool)
             .await?;
-        let Some(row) = row else {
+        let Some(mut team) = team else {
             return Ok(None);
         };
-        Ok(Some(Team {
-            id: row.get("id"),
-            name: row.get("name"),
-            members: self.team_members(team_id).await?,
-        }))
+        team.members = self.team_members(team_id).await?;
+        Ok(Some(team))
     }
 
     pub async fn list_teams(&self) -> Result<Vec<Team>, sqlx::Error> {
-        let rows = sqlx::query("SELECT id FROM teams ORDER BY id")
+        let mut teams: Vec<Team> = sqlx::query_as("SELECT id, name FROM teams ORDER BY id")
             .fetch_all(&self.pool)
             .await?;
-        let mut teams = Vec::new();
-        for r in rows {
-            if let Some(team) = self.get_team(r.get("id")).await? {
-                teams.push(team);
-            }
+        for team in &mut teams {
+            team.members = self.team_members(team.id).await?;
         }
         Ok(teams)
     }
 
     /// Член ли пользователь команды.
     pub async fn is_team_member(&self, team_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?) AS m",
         )
         .bind(team_id)
         .bind(user_id)
         .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get::<bool, _>("m"))
+        .await
     }
 
     /// Добавить пользователя `user_name` в команду; движение — в историю.
@@ -203,7 +187,7 @@ impl PlatformStore {
              VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(team_id)
-        .bind(action.as_str())
+        .bind(action)
         .bind(user_id)
         .bind(user_name)
         .bind(actor.id)
@@ -215,27 +199,13 @@ impl PlatformStore {
 
     /// История состава команды по порядку: кто, когда и кого добавил или убрал.
     pub async fn team_history(&self, team_id: i64) -> Result<Vec<TeamHistoryEntry>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT id, action, user_id, user_name, actor_id, actor_name, created_at
              FROM team_history WHERE team_id = ? ORDER BY id",
         )
         .bind(team_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .filter_map(|r| {
-                Some(TeamHistoryEntry {
-                    id: r.get("id"),
-                    action: TeamAction::parse(&r.get::<String, _>("action"))?,
-                    user_id: r.get("user_id"),
-                    user_name: r.get("user_name"),
-                    actor_id: r.get("actor_id"),
-                    actor_name: r.get("actor_name"),
-                    created_at: r.get("created_at"),
-                })
-            })
-            .collect())
+        .await
     }
 
     /// Проекты, которые ведёт команда.

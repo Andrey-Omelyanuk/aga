@@ -33,7 +33,6 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use super::rows::*;
 use super::*;
 
 /// Предел длины названия чата, взятого из первого сообщения.
@@ -113,7 +112,7 @@ impl ChatStore {
 
     /// Последняя реплика каждого корневого чата, включая его нити.
     pub async fn last_messages(&self) -> Result<HashMap<i64, LastMessage>, sqlx::Error> {
-        let rows = sqlx::query(
+        let rows: Vec<(i64, i64, String, DateTime<Utc>, String)> = sqlx::query_as(
             "SELECT last.root_id, m.id, substr(m.body, 1, ?) AS body, m.created_at, \
                     COALESCE(u.name, '') AS author \
              FROM (SELECT c.root_id AS root_id, MAX(m.id) AS id \
@@ -127,15 +126,15 @@ impl ChatStore {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
-            .iter()
-            .map(|r| {
+            .into_iter()
+            .map(|(root_id, id, body, created_at, author)| {
                 let message = LastMessage {
-                    id: r.get("id"),
-                    author: r.get("author"),
-                    body: r.get("body"),
-                    created_at: parse_dt(&r.get::<String, _>("created_at")),
+                    id,
+                    author,
+                    body,
+                    created_at,
                 };
-                (r.get("root_id"), message)
+                (root_id, message)
             })
             .collect())
     }

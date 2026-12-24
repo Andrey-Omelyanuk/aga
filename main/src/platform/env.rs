@@ -5,10 +5,10 @@
 
 use super::*;
 use chrono::{DateTime, Utc};
-use sqlx::Row;
+use sqlx::FromRow;
 
 /// Переменная или секрет проекта; скрытое значение секрета — `value: None`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct ProjectVar {
     pub name: String,
     pub value: Option<String>,
@@ -61,18 +61,17 @@ impl PlatformStore {
         if !valid_env_name(name) {
             return Err(EnvError::BadName(name.to_string()));
         }
-        let existing =
-            sqlx::query("SELECT is_secret FROM project_env WHERE project_id = ? AND name = ?")
-                .bind(project_id)
-                .bind(name)
-                .fetch_optional(&self.pool)
-                .await?;
-        if let Some(row) = existing {
-            match (row.get::<i64, _>("is_secret") != 0, is_secret) {
-                (true, false) => return Err(EnvError::IsSecret(name.to_string())),
-                (false, true) => return Err(EnvError::IsVariable(name.to_string())),
-                _ => {}
-            }
+        let existing: Option<bool> = sqlx::query_scalar(
+            "SELECT is_secret FROM project_env WHERE project_id = ? AND name = ?",
+        )
+        .bind(project_id)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        match (existing, is_secret) {
+            (Some(true), false) => return Err(EnvError::IsSecret(name.to_string())),
+            (Some(false), true) => return Err(EnvError::IsVariable(name.to_string())),
+            _ => {}
         }
         sqlx::query(
             "INSERT INTO project_env (project_id, name, value, is_secret, updated_by) \
@@ -123,15 +122,10 @@ impl PlatformStore {
 
     /// Окружение проекта для станции: переменные и секреты со значениями.
     pub async fn project_env(&self, project_id: i64) -> Result<Vec<(String, String)>, sqlx::Error> {
-        let rows =
-            sqlx::query("SELECT name, value FROM project_env WHERE project_id = ? ORDER BY name")
-                .bind(project_id)
-                .fetch_all(&self.pool)
-                .await?;
-        Ok(rows
-            .iter()
-            .map(|r| (r.get("name"), r.get("value")))
-            .collect())
+        sqlx::query_as("SELECT name, value FROM project_env WHERE project_id = ? ORDER BY name")
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Значение одной переменной или секрета проекта (для передачи на станцию
@@ -141,14 +135,11 @@ impl PlatformStore {
         project_id: i64,
         name: &str,
     ) -> Result<Option<(String, bool)>, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT value, is_secret FROM project_env WHERE project_id = ? AND name = ?",
-        )
-        .bind(project_id)
-        .bind(name)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| (r.get("value"), r.get::<i64, _>("is_secret") != 0)))
+        sqlx::query_as("SELECT value, is_secret FROM project_env WHERE project_id = ? AND name = ?")
+            .bind(project_id)
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// Переменные и секреты проекта для показа: админ видит и значения
@@ -158,25 +149,18 @@ impl PlatformStore {
         project_id: i64,
         reveal_secrets: bool,
     ) -> Result<Vec<ProjectVar>, sqlx::Error> {
-        let rows = sqlx::query(
+        let mut vars: Vec<ProjectVar> = sqlx::query_as(
             "SELECT name, value, is_secret, updated_by, updated_at FROM project_env \
              WHERE project_id = ? ORDER BY name",
         )
         .bind(project_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .iter()
-            .map(|r| {
-                let is_secret = r.get::<i64, _>("is_secret") != 0;
-                ProjectVar {
-                    name: r.get("name"),
-                    value: (reveal_secrets || !is_secret).then(|| r.get("value")),
-                    is_secret,
-                    updated_by: r.get("updated_by"),
-                    updated_at: r.get("updated_at"),
-                }
-            })
-            .collect())
+        if !reveal_secrets {
+            for var in vars.iter_mut().filter(|v| v.is_secret) {
+                var.value = None;
+            }
+        }
+        Ok(vars)
     }
 }

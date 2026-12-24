@@ -3,11 +3,12 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
 
 /// Проект: имя, команда, git-репозиторий в ядре (необязателен — проект
 /// может состоять только из файлов и чатов) и необязательный внешний
 /// репозиторий, который ведёт админ.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Project {
     pub id: i64,
     pub name: String,
@@ -31,7 +32,7 @@ pub struct Project {
 /// из общего каталога (имя записи; агент всегда берёт последнее содержимое);
 /// LLM — выбранное подключение (llm_id), своей модели и температуры у агента
 /// нет. Что агенту можно на станции, решают его права там, а не настройки.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct AgentDef {
     pub id: i64,
     /// Пользователь, за которого отвечает агент.
@@ -41,8 +42,10 @@ pub struct AgentDef {
     /// Подключение к LLM (см. llm_connections). Нет — дефолтная LLM.
     pub llm_id: Option<i64>,
     /// Данные агенту скиллы (имена записей каталога).
+    #[sqlx(skip)]
     pub skills: Vec<String>,
     /// MCP-серверы каталога, данные агенту (имена).
+    #[sqlx(skip)]
     pub mcp: Vec<String>,
     /// Выключенный агент не отвечает (замена человека, пока тот на месте).
     pub enabled: bool,
@@ -94,16 +97,17 @@ impl From<sqlx::Error> for AgentError {
 
 /// Член команды: пользователь чата. Ролей внутри команды нет — только
 /// членство; состав ведёт глобальный админ.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct TeamMember {
     pub user_id: i64,
 }
 
 /// Команда: её члены. У проекта одна команда, команда ведёт много проектов.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Team {
     pub id: i64,
     pub name: String,
+    #[sqlx(skip)]
     pub members: Vec<TeamMember>,
 }
 
@@ -124,34 +128,18 @@ impl From<sqlx::Error> for TeamError {
 }
 
 /// Движение в составе команды: пользователя добавили или убрали.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
 pub enum TeamAction {
     Added,
     Removed,
 }
 
-impl TeamAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TeamAction::Added => "added",
-            TeamAction::Removed => "removed",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "added" => Some(TeamAction::Added),
-            "removed" => Some(TeamAction::Removed),
-            _ => None,
-        }
-    }
-}
-
 /// Запись истории команды: кто (`actor`), когда и кого (`user`) добавил или
 /// убрал. Имена фиксируются в момент правки — переименование учётки историю
 /// не искажает.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct TeamHistoryEntry {
     pub id: i64,
     pub action: TeamAction,
@@ -163,7 +151,9 @@ pub struct TeamHistoryEntry {
 }
 
 /// Что изменили в проекте (запись истории проекта).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
 pub enum ProjectAction {
     Created,
     Renamed,
@@ -182,34 +172,12 @@ pub enum ProjectAction {
     AppUnpublished,
 }
 
-impl ProjectAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => "created",
-            Self::Renamed => "renamed",
-            Self::Team => "team",
-            Self::Frozen => "frozen",
-            Self::Unfrozen => "unfrozen",
-            Self::GitCreated => "git_created",
-            Self::External => "external",
-            Self::Pushed => "pushed",
-            Self::Pulled => "pulled",
-            Self::VariableSet => "variable_set",
-            Self::VariableDeleted => "variable_deleted",
-            Self::SecretSet => "secret_set",
-            Self::SecretDeleted => "secret_deleted",
-            Self::AppPublished => "app_published",
-            Self::AppUnpublished => "app_unpublished",
-        }
-    }
-}
-
 /// Запись истории проекта: кто, когда и что изменил. `detail` — имя команды,
 /// переменной, ветки и т.п.; значений переменных и секретов в истории нет.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct ProjectHistoryEntry {
     pub id: i64,
-    pub action: String,
+    pub action: ProjectAction,
     pub detail: String,
     pub actor_id: i64,
     pub actor_name: String,
@@ -220,12 +188,13 @@ pub struct ProjectHistoryEntry {
 /// ссылается на подключение (llm_id); одно подключение отмечается дефолтным —
 /// к нему ходят агенты без своего подключения. Имя поля model_name в API —
 /// «model» зарезервировано базовым классом mobx-модели веб-клиента.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct LlmConnection {
     pub id: i64,
     pub name: String,
     pub api_url: String,
     pub api_key: Option<String>,
+    #[sqlx(rename = "model")]
     pub model_name: String,
     pub is_default: bool,
     /// Нативный function calling (`tools` в API). false — запасной текстовый
@@ -260,7 +229,7 @@ pub(crate) fn default_native_tools() -> bool {
 /// (`agent_mcp_servers`). Транспорт `http` — Streamable HTTP по `url` (ключ —
 /// `Authorization: Bearer`); `stdio` — процесс `command`, запускаемый в
 /// воркстейшне агента (cwd — папка агента).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
 pub struct McpServer {
     pub id: i64,
     pub name: String,
@@ -302,25 +271,18 @@ impl McpServerSpec {
 /// Вид записи каталога: скилл или сокращение. Скиллы даются агентам;
 /// сокращения агентам не даются — это текст, который вставляется
 /// в скрытую часть сообщения по слову `/имя`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
 pub enum CapabilityKind {
     Skill,
     Shortcut,
 }
 
-impl CapabilityKind {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            CapabilityKind::Skill => "skill",
-            CapabilityKind::Shortcut => "shortcut",
-        }
-    }
-}
-
 /// Действие в истории изменений записи каталога.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
 pub enum CapabilityAction {
     Create,
     Update,
@@ -328,21 +290,10 @@ pub enum CapabilityAction {
     Delete,
 }
 
-impl CapabilityAction {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            CapabilityAction::Create => "create",
-            CapabilityAction::Update => "update",
-            CapabilityAction::Rename => "rename",
-            CapabilityAction::Delete => "delete",
-        }
-    }
-}
-
 /// Одна запись истории изменения записи каталога: кто, когда и что сделал.
 /// `content` — содержимое записи после действия: по соседним записям строится
 /// дифф на странице истории.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct CapabilityHistoryEntry {
     pub id: i64,
     pub action: CapabilityAction,
@@ -354,7 +305,7 @@ pub struct CapabilityHistoryEntry {
 }
 
 /// Запись каталога способностей с единственным текущим содержимым.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct CapabilityItem {
     pub id: i64,
     pub kind: CapabilityKind,

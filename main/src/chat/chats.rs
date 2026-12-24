@@ -1,25 +1,21 @@
-use super::rows::*;
 use super::*;
 
 impl ChatStore {
     pub async fn is_owner(&self, chat_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query("SELECT created_by_id FROM chats WHERE id = ?")
+        let owner: Option<i64> = sqlx::query_scalar("SELECT created_by_id FROM chats WHERE id = ?")
             .bind(chat_id)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(row
-            .map(|r| r.get::<i64, _>("created_by_id") == user_id)
-            .unwrap_or(false))
+        Ok(owner == Some(user_id))
     }
 
     pub async fn get_chat(&self, id: i64) -> Result<Option<Chat>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| chat_from_row(&r)))
+        .await
     }
 
     /// Список чатов для пользователя. Все участники видят все сессии
@@ -27,23 +23,21 @@ impl ChatStore {
     /// корневые чаты: нити (дочерние чаты) живут внутри родителя, свёрнутые
     /// у сообщения (см. историю message-threads).
     pub async fn list_chats_for_user(&self, _user_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.root_id = c.id ORDER BY c.updated_at DESC",
         )
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(chat_from_row).collect())
+        .await
     }
 
     /// Дочерние чаты-нити, начатые в этом чате (прямые наследники).
     pub async fn list_threads(&self, parent_chat_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.parent_id = ? ORDER BY c.id",
         )
         .bind(parent_chat_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(chat_from_row).collect())
+        .await
     }
 
     pub(super) async fn add_participant_tx(
@@ -85,14 +79,13 @@ impl ChatStore {
     }
 
     pub async fn list_participants(&self, chat_id: i64) -> Result<Vec<ChatUser>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT u.id, u.name, u.kind, u.is_super_user, u.sso_subject, u.role, u.active, u.created_at \
              FROM chat_participants p JOIN chat_users u ON u.id = p.chat_user_id WHERE p.chat_id = ? ORDER BY u.id",
         )
         .bind(chat_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(user_from_row).collect())
+        .await
     }
 
     pub async fn close_chat(&self, chat_id: i64) -> Result<bool, sqlx::Error> {

@@ -25,7 +25,6 @@
 
 use super::*;
 use crate::config::LlmConfig;
-use sqlx::Row;
 
 /// Нарушение UNIQUE(user_id) — у пользователя уже есть агент.
 fn user_taken(e: &sqlx::Error) -> bool {
@@ -117,7 +116,7 @@ impl PlatformStore {
                  SELECT ?, id FROM capabilities WHERE kind = ? AND name = ?",
             )
             .bind(agent_id)
-            .bind(CapabilityKind::Skill.as_str())
+            .bind(CapabilityKind::Skill)
             .bind(name)
             .execute(&mut **tx)
             .await?;
@@ -157,107 +156,62 @@ impl PlatformStore {
 
     /// Все агенты-админы.
     pub async fn list_admin_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
-        let rows = sqlx::query(&format!(
-            "SELECT {} FROM agents WHERE is_admin = 1 ORDER BY id",
-            Self::AGENT_COLUMNS
-        ))
-        .fetch_all(&self.pool)
-        .await?;
-        let mut agents = Vec::new();
-        for r in &rows {
-            agents.push(self.load_agent(r).await?);
-        }
-        Ok(agents)
+        self.agents_where("is_admin = ?", 1).await
     }
-
-    async fn load_agent(&self, row: &sqlx::sqlite::SqliteRow) -> Result<AgentDef, sqlx::Error> {
-        let id: i64 = row.get("id");
-        let skills = sqlx::query(
-            "SELECT c.name FROM agent_capabilities ac JOIN capabilities c ON c.id = ac.capability_id
-             WHERE ac.agent_id = ? AND c.kind = 'skill' ORDER BY c.name",
-        )
-        .bind(id)
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(|r| r.get::<String, _>("name"))
-        .collect();
-        let mcp = sqlx::query(
-            "SELECT m.name FROM agent_mcp_servers am JOIN mcp_servers m ON m.id = am.server_id
-             WHERE am.agent_id = ? ORDER BY m.name",
-        )
-        .bind(id)
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(|r| r.get::<String, _>("name"))
-        .collect();
-        Ok(AgentDef {
-            id,
-            user_id: row.get("user_id"),
-            description: row.get("description"),
-            max_iterations: row.get::<i64, _>("max_iterations") as u32,
-            llm_id: row.get("llm_id"),
-            skills,
-            mcp,
-            enabled: row.get("enabled"),
-            is_admin: row.get::<i64, _>("is_admin") != 0,
-        })
-    }
-
-    const AGENT_COLUMNS: &'static str =
-        "id, user_id, description, max_iterations, llm_id, enabled, is_admin";
 
     pub async fn list_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
-        let rows = sqlx::query(&format!(
-            "SELECT {} FROM agents ORDER BY id",
-            Self::AGENT_COLUMNS
-        ))
-        .fetch_all(&self.pool)
-        .await?;
-        let mut agents = Vec::new();
-        for r in &rows {
-            agents.push(self.load_agent(r).await?);
-        }
-        Ok(agents)
+        self.agents_where("id > ?", 0).await
     }
 
     pub async fn get_agent(&self, id: i64) -> Result<Option<AgentDef>, sqlx::Error> {
-        let row = sqlx::query(&format!(
-            "SELECT {} FROM agents WHERE id = ?",
-            Self::AGENT_COLUMNS
-        ))
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
-        match row {
-            Some(r) => Ok(Some(self.load_agent(&r).await?)),
-            None => Ok(None),
-        }
+        Ok(self.agents_where("id = ?", id).await?.pop())
     }
 
     /// Агент, привязанный к пользователю (включённый или нет). Использует
     /// рантайм (`runtime.rs`): спросили пользователя — отвечает его агент.
     pub async fn agent_for_user(&self, user_id: i64) -> Result<Option<AgentDef>, sqlx::Error> {
-        let row = sqlx::query(&format!(
-            "SELECT {} FROM agents WHERE user_id = ?",
-            Self::AGENT_COLUMNS
+        Ok(self.agents_where("user_id = ?", user_id).await?.pop())
+    }
+
+    /// Агенты по условию с одним параметром — со скиллами и MCP-серверами.
+    async fn agents_where(
+        &self,
+        condition: &str,
+        value: i64,
+    ) -> Result<Vec<AgentDef>, sqlx::Error> {
+        let mut agents: Vec<AgentDef> = sqlx::query_as(&format!(
+            "SELECT id, user_id, description, max_iterations, llm_id, enabled, is_admin \
+             FROM agents WHERE {condition} ORDER BY id"
         ))
-        .bind(user_id)
-        .fetch_optional(&self.pool)
+        .bind(value)
+        .fetch_all(&self.pool)
         .await?;
-        match row {
-            Some(r) => Ok(Some(self.load_agent(&r).await?)),
-            None => Ok(None),
+        for agent in &mut agents {
+            agent.skills = sqlx::query_scalar(
+                "SELECT c.name FROM agent_capabilities ac \
+                 JOIN capabilities c ON c.id = ac.capability_id \
+                 WHERE ac.agent_id = ? AND c.kind = 'skill' ORDER BY c.name",
+            )
+            .bind(agent.id)
+            .fetch_all(&self.pool)
+            .await?;
+            agent.mcp = sqlx::query_scalar(
+                "SELECT m.name FROM agent_mcp_servers am \
+                 JOIN mcp_servers m ON m.id = am.server_id \
+                 WHERE am.agent_id = ? ORDER BY m.name",
+            )
+            .bind(agent.id)
+            .fetch_all(&self.pool)
+            .await?;
         }
+        Ok(agents)
     }
 
     /// Есть ли хоть один агент: без агентов рантайму слушать нечего.
     pub async fn has_agents(&self) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM agents) AS any")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents) AS any")
             .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<bool, _>("any"))
+            .await
     }
 
     /// LLM-конфиг агента: url, ключ и модель берутся из выбранного подключения,

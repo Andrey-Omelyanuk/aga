@@ -11,6 +11,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
 
 /// Глубина дерева чатов (вложенность нитей) по умолчанию; env
 /// `AGA_MAX_THREAD_DEPTH`.
@@ -73,7 +74,7 @@ pub const USER_BOT: &str = "bot";
 /// Пользователь aga. Имя уникально среди всех пользователей (люди и боты) —
 /// по нему `@имя` находит адресата. Деактивированный (`active = false`)
 /// входит и читает, но никуда не пишет — и его агент молчит.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct ChatUser {
     pub id: i64,
     pub name: String,
@@ -94,7 +95,7 @@ pub enum UserError {
     Db(#[from] sqlx::Error),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Chat {
     pub id: i64,
     pub root_id: i64,
@@ -114,7 +115,7 @@ pub struct Chat {
     pub project_id: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Message {
     pub id: i64,
     pub chat_id: i64,
@@ -147,7 +148,7 @@ pub struct Message {
     pub tool_call: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Artifact {
     pub id: i64,
     pub message_id: i64,
@@ -160,7 +161,7 @@ pub struct Artifact {
 /// Станция (воркстейшн): под/контейнер. Держателя и гостей нет; агент-админ
 /// заходит на любую станцию от root, а обычный агент работает только в
 /// выданных ему папках от пользователя станции.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Workstation {
     pub id: i64,
     pub name: String,
@@ -229,7 +230,7 @@ pub enum StationError {
 
 /// Переменная в окружении станции. `project_id` — проект, от которого она
 /// передана; нет — передана до того, как ядро стало это запоминать.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct StationVar {
     pub workstation_id: i64,
     pub project_id: Option<i64>,

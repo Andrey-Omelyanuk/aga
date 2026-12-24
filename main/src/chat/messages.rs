@@ -18,7 +18,6 @@
 //! → configmap `aga-env` стенда). Корневые чаты не ограничены. Это
 //! предохранитель от бесконечных переписок участников (в том числе агентов).
 
-use super::rows::*;
 use super::*;
 
 impl ChatStore {
@@ -104,11 +103,11 @@ impl ChatStore {
         if chat.level == 0 {
             return Ok(false);
         }
-        let row = sqlx::query("SELECT COUNT(*) AS c FROM messages WHERE chat_id = ?")
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE chat_id = ?")
             .bind(chat.id)
             .fetch_one(&self.pool)
             .await?;
-        Ok(row.get::<i64, _>("c") >= max_thread_messages())
+        Ok(count >= max_thread_messages())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -130,15 +129,11 @@ impl ChatStore {
             return Ok(None);
         }
 
-        let last_msgs: Vec<i64> =
-            sqlx::query("SELECT id FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 1")
+        let last: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(id) FROM messages WHERE chat_id = ?")
                 .bind(chat_id)
-                .fetch_all(&self.pool)
-                .await?
-                .iter()
-                .map(|r| r.get("id"))
-                .collect();
-        let current_last = last_msgs.first().copied().or(last_message_id);
+                .fetch_one(&self.pool)
+                .await?;
 
         let result = sqlx::query(
             "INSERT INTO messages (chat_id, parent_id, author_id, last_message_id, body, hidden, origin, kind, tool_call) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -146,7 +141,7 @@ impl ChatStore {
         .bind(chat_id)
         .bind(parent_id)
         .bind(author_id)
-        .bind(current_last)
+        .bind(last.or(last_message_id))
         .bind(body)
         .bind(hidden)
         .bind(origin)
@@ -165,22 +160,20 @@ impl ChatStore {
     }
 
     pub async fn get_message(&self, id: i64) -> Result<Option<Message>, sqlx::Error> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT id, chat_id, parent_id, author_id, shared_by_id, share_of_id, created_at, last_message_id, title, thread_of_id, body, hidden, origin, kind, tool_call FROM messages WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| message_from_row(&r)))
+        .await
     }
 
     /// Наибольший id сообщения во всех чатах (0 — сообщений нет). Агент-рантайм
     /// берёт его отметкой старта: всё, что новее, он ещё не обработал.
     pub async fn max_message_id(&self) -> Result<i64, sqlx::Error> {
-        let row = sqlx::query("SELECT COALESCE(MAX(id), 0) AS id FROM messages")
+        sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) AS id FROM messages")
             .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get("id"))
+            .await
     }
 
     /// Сколько сообщений агентов (`origin='agent'`, без шагов) идут подряд в
@@ -192,7 +185,7 @@ impl ChatStore {
         up_to: i64,
         cap: i64,
     ) -> Result<i64, sqlx::Error> {
-        let rows = sqlx::query(
+        let origins: Vec<String> = sqlx::query_scalar(
             "SELECT origin FROM messages WHERE chat_id = ? AND id <= ? AND kind != ? ORDER BY id DESC LIMIT ?",
         )
         .bind(chat_id)
@@ -201,31 +194,26 @@ impl ChatStore {
         .bind(cap)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .iter()
-            .take_while(|r| r.get::<String, _>("origin") == "agent")
-            .count() as i64)
+        Ok(origins.iter().take_while(|o| *o == "agent").count() as i64)
     }
 
     /// id сообщений новее `after` по возрастанию (не больше `limit`): догрузка
     /// событий, пропущенных агент-рантаймом, пока он был отключён от Centrifugo.
     pub async fn message_ids_after(&self, after: i64, limit: i64) -> Result<Vec<i64>, sqlx::Error> {
-        let rows = sqlx::query("SELECT id FROM messages WHERE id > ? ORDER BY id LIMIT ?")
+        sqlx::query_scalar("SELECT id FROM messages WHERE id > ? ORDER BY id LIMIT ?")
             .bind(after)
             .bind(limit)
             .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().map(|r| r.get("id")).collect())
+            .await
     }
 
     pub async fn list_messages(&self, chat_id: i64) -> Result<Vec<Message>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT id, chat_id, parent_id, author_id, shared_by_id, share_of_id, created_at, last_message_id, title, thread_of_id, body, hidden, origin, kind, tool_call FROM messages WHERE chat_id = ? ORDER BY created_at, id",
         )
         .bind(chat_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(message_from_row).collect())
+        .await
     }
 
     /// Начать нить от сообщения: дочерний чат с привязкой к сообщению
@@ -411,36 +399,33 @@ impl ChatStore {
         .execute(&self.pool)
         .await?;
         let id = result.last_insert_rowid();
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT id, message_id, kind, title, content, created_at FROM artifacts WHERE id = ?",
         )
         .bind(id)
         .fetch_one(&self.pool)
-        .await?;
-        Ok(artifact_from_row(&row))
+        .await
     }
 
     pub async fn list_artifacts(&self, message_id: i64) -> Result<Vec<Artifact>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT id, message_id, kind, title, content, created_at FROM artifacts WHERE message_id = ? ORDER BY id",
         )
         .bind(message_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(artifact_from_row).collect())
+        .await
     }
 
     /// Артефакты всех сообщений чата одним запросом (деталь чата вкладывает их
     /// в сообщения — без запроса на каждое сообщение).
     pub async fn list_chat_artifacts(&self, chat_id: i64) -> Result<Vec<Artifact>, sqlx::Error> {
-        let rows = sqlx::query(
+        sqlx::query_as(
             "SELECT a.id, a.message_id, a.kind, a.title, a.content, a.created_at
              FROM artifacts a JOIN messages m ON m.id = a.message_id
              WHERE m.chat_id = ? ORDER BY a.id",
         )
         .bind(chat_id)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(artifact_from_row).collect())
+        .await
     }
 }
