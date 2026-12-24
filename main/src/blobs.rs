@@ -97,17 +97,6 @@ impl Blobs {
             Blobs::S3(s3) => s3.get(key).await,
         }
     }
-
-    /// Удалить объект; уже нет — не ошибка.
-    pub async fn delete(&self, key: &str) -> Result<(), String> {
-        match self {
-            Blobs::Fs(root) => match tokio::fs::remove_file(root.join(key)).await {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-                _ => Ok(()),
-            },
-            Blobs::S3(s3) => s3.delete(key).await,
-        }
-    }
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -274,20 +263,6 @@ impl S3 {
             )),
         }
     }
-
-    async fn delete(&self, key: &str) -> Result<(), String> {
-        let path = format!("/{}/{key}", self.bucket);
-        let resp = self
-            .send(reqwest::Method::DELETE, &path, Vec::new())
-            .await?;
-        match resp.status() {
-            s if s.is_success() || s == reqwest::StatusCode::NOT_FOUND => Ok(()),
-            s => Err(format!(
-                "S3 DELETE {key}: {s} {}",
-                resp.text().await.unwrap_or_default()
-            )),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -329,10 +304,6 @@ mod tests {
             Some(&b"hello"[..])
         );
         assert_eq!(blobs.get("a/none").await.unwrap(), None);
-        // Удалённого нет; удалить ещё раз — не ошибка.
-        blobs.delete("a/b").await.unwrap();
-        blobs.delete("a/b").await.unwrap();
-        assert_eq!(blobs.get("a/b").await.unwrap(), None);
     }
 
     /// Живая проверка на S3-совместимом сервере (как на стендах — RustFS):
@@ -352,8 +323,5 @@ mod tests {
             .unwrap();
         assert_eq!(s3.get("k/1").await.unwrap().as_deref(), Some(&b"bytes"[..]));
         assert_eq!(s3.get("k/none").await.unwrap(), None);
-        s3.delete("k/1").await.unwrap();
-        s3.delete("k/1").await.unwrap();
-        assert_eq!(s3.get("k/1").await.unwrap(), None);
     }
 }

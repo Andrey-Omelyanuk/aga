@@ -1,0 +1,359 @@
+-- Схема БД ядра: одна на все хранилища, накатывается при каждом открытии
+-- (`db::open`). Миграций нет: новая колонка — правка здесь и сброс стенда
+-- (`make reset`). Схема в картинках — er-diagram.md в корне.
+
+-- === Модель чата (chat/) ===
+
+CREATE TABLE IF NOT EXISTS chat_users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'human',
+    is_super_user INTEGER NOT NULL DEFAULT 0,
+    sso_subject TEXT,
+    role TEXT,
+    -- Деактивированный (0) входит и читает, но никуда не пишет.
+    active INTEGER NOT NULL DEFAULT 1,
+    -- Локальный вход: хеш пароля (у людей, не у ботов).
+    password_hash TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+-- По имени `@имя` находит адресата, а человек из Keycloak с логином бота входит
+-- под этим ботом.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_users_name ON chat_users(name);
+
+-- Служебные настройки входа (секрет подписи локальных токенов).
+CREATE TABLE IF NOT EXISTS auth_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    root_id INTEGER NOT NULL,
+    parent_id INTEGER,
+    level INTEGER NOT NULL DEFAULT 0,
+    title TEXT,
+    -- Нить: сообщение родителя, от которого она начата.
+    start_message_id INTEGER,
+    created_by_id INTEGER NOT NULL REFERENCES chat_users(id),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    state TEXT NOT NULL DEFAULT 'OPEN'
+);
+CREATE INDEX IF NOT EXISTS idx_chats_root ON chats(root_id);
+
+-- Сессия — корневой чат проекта (1:1).
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id),
+    project_id INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL REFERENCES chat_users(id),
+    result_id INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    closed_at DATETIME
+);
+
+CREATE TABLE IF NOT EXISTS chat_participants (
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    chat_user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    PRIMARY KEY (chat_id, chat_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    parent_id INTEGER,
+    author_id INTEGER NOT NULL,
+    shared_by_id INTEGER,
+    share_of_id INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    last_message_id INTEGER,
+    -- Заголовок нити — на её первом сообщении.
+    title TEXT,
+    -- Отправленное из нити в родителя: сообщение-источник.
+    thread_of_id INTEGER,
+    body TEXT NOT NULL,
+    -- Тексты сокращений `/имя`, снимком на момент отправки.
+    hidden TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL DEFAULT 'user',
+    kind TEXT NOT NULL DEFAULT 'text',
+    tool_call TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id);
+CREATE INDEX IF NOT EXISTS idx_messages_parent ON messages(parent_id);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    kind TEXT NOT NULL,
+    title TEXT,
+    content TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_message ON artifacts(message_id);
+
+-- До какого сообщения корневой чат прочитан пользователем.
+CREATE TABLE IF NOT EXISTS chat_reads (
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    message_id INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
+
+-- === Станции (chat/stations.rs) ===
+
+CREATE TABLE IF NOT EXISTS workstations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'creating',
+    description TEXT NOT NULL DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Доступ обычного агента к папке в любом месте станции (с дочерними).
+CREATE TABLE IF NOT EXISTS workstation_folders (
+    workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    folder TEXT NOT NULL,
+    PRIMARY KEY (workstation_id, user_id, folder)
+);
+
+-- Окружение станции: переменные и секреты, переданные на неё агентом-админом.
+-- Значения секретов нужны ядру для окружения команд и закрытия `***` в выводе.
+CREATE TABLE IF NOT EXISTS workstation_env (
+    workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
+    -- Проект, от которого переменная передана.
+    project_id INTEGER,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    is_secret INTEGER NOT NULL DEFAULT 0,
+    updated_by INTEGER,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (workstation_id, name)
+);
+
+-- Доступ команды агента к ядру (git, файлы) от имени его пользователя: выдаётся
+-- на время команды; срок — страховка на случай падения рантайма.
+CREATE TABLE IF NOT EXISTS station_tokens (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    -- Чат агента: по нему видны проект и файлы чата.
+    chat_id INTEGER,
+    expires_at DATETIME NOT NULL
+);
+
+-- === Файлы (chat/files.rs) ===
+-- Байты — в хранилище по ключу `<секрет области>/<секрет файла>`.
+
+-- Область: проект, корневой чат или пользователь.
+CREATE TABLE IF NOT EXISTS file_areas (
+    kind TEXT NOT NULL,
+    owner_id INTEGER NOT NULL,
+    secret TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (kind, owner_id)
+);
+
+CREATE TABLE IF NOT EXISTS file_nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    area_kind TEXT NOT NULL,
+    area_id INTEGER NOT NULL,
+    -- 0 — корень области (NULL сломал бы уникальность имени).
+    parent_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    is_dir INTEGER NOT NULL,
+    secret TEXT NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0,
+    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    message_id INTEGER,
+    updated_by INTEGER,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (area_kind, area_id, parent_id, name)
+);
+
+-- === Платформа (platform/) ===
+-- Пользователи здесь — id из chat_users без внешнего ключа.
+
+CREATE TABLE IF NOT EXISTS teams (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS team_members (
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (team_id, user_id)
+);
+
+-- Истории (команды, проекта, каталога): кто, когда и что сделал. Имена — снимок
+-- на момент правки: переименование учётки историю не искажает.
+CREATE TABLE IF NOT EXISTS team_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    user_name TEXT NOT NULL,
+    actor_id INTEGER NOT NULL,
+    actor_name TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    team_id INTEGER REFERENCES teams(id),
+    -- git-репозиторий в ядре необязателен, внешний — адрес и ключ.
+    has_git INTEGER NOT NULL DEFAULT 0,
+    external_url TEXT,
+    external_key TEXT,
+    frozen INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Переменные окружения и секреты проекта (одно пространство имён).
+CREATE TABLE IF NOT EXISTS project_env (
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    is_secret INTEGER NOT NULL DEFAULT 0,
+    updated_by INTEGER,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (project_id, name)
+);
+
+-- Без значений переменных и секретов.
+CREATE TABLE IF NOT EXISTS project_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    actor_id INTEGER NOT NULL,
+    actor_name TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_project_history ON project_history(project_id);
+
+-- Опубликованные приложения: имя субдомена (одно на стенд) → станция и порт.
+CREATE TABLE IF NOT EXISTS publications (
+    name TEXT PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    workstation_id INTEGER NOT NULL,
+    port INTEGER NOT NULL
+);
+
+-- Каталог скиллов и сокращений: у записи одно текущее содержимое. Удаление —
+-- мягкое (deleted = 1), имя остаётся занятым, историю можно открыть.
+CREATE TABLE IF NOT EXISTS capabilities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (kind, name)
+);
+
+CREATE TABLE IF NOT EXISTS capability_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    capability_id INTEGER NOT NULL REFERENCES capabilities(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    actor_id INTEGER NOT NULL,
+    actor_name TEXT NOT NULL DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    detail TEXT,
+    -- Содержимое после действия: по соседним записям строится дифф.
+    content TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_capability_history ON capability_history(capability_id);
+
+CREATE TABLE IF NOT EXISTS llm_connections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    api_url TEXT NOT NULL,
+    api_key TEXT,
+    model TEXT NOT NULL DEFAULT '',
+    is_default INTEGER NOT NULL DEFAULT 0,
+    native_tools INTEGER NOT NULL DEFAULT 1,
+    max_tokens INTEGER,
+    temperature REAL
+);
+-- Дефолтное подключение — не больше одного.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_llm_connections_default
+    ON llm_connections(is_default) WHERE is_default = 1;
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    transport TEXT NOT NULL DEFAULT 'http',
+    url TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    api_key TEXT
+);
+
+-- Агент пользователя — не больше одного.
+CREATE TABLE IF NOT EXISTS agents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    max_iterations INTEGER NOT NULL DEFAULT 3,
+    llm_id INTEGER REFERENCES llm_connections(id) ON DELETE SET NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    -- Агент-админ: root на любой станции и раздача доступа к папкам.
+    is_admin INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS agent_capabilities (
+    agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    capability_id INTEGER NOT NULL REFERENCES capabilities(id) ON DELETE CASCADE,
+    PRIMARY KEY (agent_id, capability_id)
+);
+
+CREATE TABLE IF NOT EXISTS agent_mcp_servers (
+    agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    server_id INTEGER NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+    PRIMARY KEY (agent_id, server_id)
+);
+
+-- === Трассировка (trace/) ===
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    completed_at DATETIME
+);
+
+CREATE TABLE IF NOT EXISTS trace_entries (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    step INTEGER NOT NULL,
+    entry_type TEXT NOT NULL,
+    content TEXT NOT NULL,
+    metadata TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Вопрос агента человеку: ответ — ответ на сообщение вопроса в чате.
+CREATE TABLE IF NOT EXISTS human_requests (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    question TEXT NOT NULL,
+    answer TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    chat_id INTEGER,
+    question_message_id INTEGER,
+    agent_name TEXT NOT NULL DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    answered_at DATETIME
+);
+
+-- Идущие прогоны: по ним чат показывает, кто сейчас работает.
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    started_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);

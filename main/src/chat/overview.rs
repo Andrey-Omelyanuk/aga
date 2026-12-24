@@ -21,8 +21,7 @@
 //!   включительно (отметка на пользователя и корневой чат, назад не
 //!   двигается). Считаются только чаты, где пользователь участвует или
 //!   которые открывал; своё сообщение прочитано сразу, а написанное его
-//!   агентом — нет, шаги не считаются. При первом запуске на старой БД вся
-//!   прежняя переписка считается прочитанной.
+//!   агентом — нет, шаги не считаются.
 //! - Чат без названия получает его из первого сообщения. Время активности
 //!   (`updated_at`) двигает и сообщение в нити.
 //! - Прогон агента отмечен в `agent_runs` от начала до конца (и при панике);
@@ -80,16 +79,6 @@ pub fn title_from_body(body: &str) -> Option<String> {
 }
 
 impl ChatStore {
-    pub(super) async fn table_exists(pool: &SqlitePool, name: &str) -> Result<bool, sqlx::Error> {
-        Ok(
-            sqlx::query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-                .bind(name)
-                .fetch_optional(pool)
-                .await?
-                .is_some(),
-        )
-    }
-
     /// В чате появилось сообщение: он и его корень поднимаются в списке.
     pub(super) async fn touch(&self, chat: &Chat) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE chats SET updated_at = CURRENT_TIMESTAMP WHERE id IN (?, ?)")
@@ -203,17 +192,5 @@ impl ChatStore {
                 .fetch_all(&self.pool)
                 .await?;
         Ok(rows.into_iter().collect())
-    }
-
-    /// Миграция: вся переписка до появления отметок считается прочитанной.
-    pub(super) async fn mark_history_read(&self) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT OR IGNORE INTO chat_reads (chat_id, user_id, message_id) \
-             SELECT p.chat_id, p.chat_user_id, (SELECT COALESCE(MAX(id), 0) FROM messages) \
-             FROM chat_participants p JOIN chats c ON c.id = p.chat_id WHERE c.root_id = c.id",
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 }

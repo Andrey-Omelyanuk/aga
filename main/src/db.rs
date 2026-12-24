@@ -1,24 +1,42 @@
-//! Открытие БД ядра: файл один, у каждого хранилища свой пул.
+//! Открытие БД ядра: файл один, схема одна (`schema.sql`), у каждого хранилища
+//! свой пул.
 
 use std::str::FromStr;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::{Row, SqlitePool};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::SqlitePool;
 
-/// Пул к файлу БД; нет файла — создаётся (`SqlitePool::connect` не создаёт).
+/// Пул к файлу БД со всеми таблицами; нет файла — создаётся
+/// (`SqlitePool::connect` не создаёт).
 pub async fn open(db_path: &str) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::from_str(db_path)?.create_if_missing(true);
-    SqlitePoolOptions::new().connect_with(options).await
+    let options = SqliteConnectOptions::from_str(db_path)?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let pool = SqlitePoolOptions::new().connect_with(options).await?;
+    sqlx::raw_sql(include_str!("schema.sql"))
+        .execute(&pool)
+        .await?;
+    Ok(pool)
 }
 
-/// Есть ли колонка в таблице (PRAGMA table_info).
-pub async fn table_has_column(
-    pool: &SqlitePool,
-    table: &str,
-    column: &str,
-) -> Result<bool, sqlx::Error> {
-    let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
-        .fetch_all(pool)
+/// Стереть все данные и счётчики id: после пересоздания id те же
+/// (`aga seed`). Настройки входа остаются — иначе всех бы разлогинило.
+pub async fn clear(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' \
+         AND name NOT LIKE 'sqlite_%' AND name != 'auth_settings'",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut tx = pool.begin().await?;
+    // Внешние ключи — при фиксации: порядок таблиц не важен.
+    sqlx::query("PRAGMA defer_foreign_keys = ON")
+        .execute(&mut *tx)
         .await?;
-    Ok(rows.iter().any(|r| r.get::<String, _>("name") == column))
+    for table in tables.iter().map(String::as_str).chain(["sqlite_sequence"]) {
+        sqlx::query(&format!("DELETE FROM {table}"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }

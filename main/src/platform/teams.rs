@@ -11,10 +11,7 @@
 //! пишутся. Проект создаётся сразу с командой (`POST /projects` с `team_id`;
 //! нет/неизвестная — 400), в которой состоит автор (глобальному админу — любая;
 //! иначе 403). Команду проекта меняет только глобальный админ (`POST
-//! /projects/:id/team`). Старые БД: `projects.team_id` добавляется пустым
-//! (`migrate_projects_team_column`), колонка `team_members.role` удаляется
-//! (`migrate_drop_team_roles`), таблицы наборов и прежние агенты удаляются
-//! (`migrate_drop_agent_sets`) — данные тестовые, не переносим.
+//! /projects/:id/team`).
 
 use super::*;
 use sqlx::Row;

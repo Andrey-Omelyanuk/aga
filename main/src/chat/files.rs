@@ -6,8 +6,7 @@
 //! пользователя. У области, каждой папки и файла — секретная часть адреса:
 //! адрес `/f/<область>/<имя>~<секрет>/...` знает только тот, кому его
 //! показали, — угадать его нельзя. Удаления нет: файл под тем же именем
-//! перезаписывается (секрет и адрес остаются прежними). Исключение — файлы
-//! чатов, которых больше нет (`delete_files_of_deleted_chats`).
+//! перезаписывается (секрет и адрес остаются прежними).
 
 use super::*;
 use serde::Serialize;
@@ -360,37 +359,6 @@ impl ChatStore {
             }
         }
         Ok(out)
-    }
-
-    /// Удалить файлы чатов, которых больше нет: сначала байты, потом записи —
-    /// сбой хранилища оставляет записи, и следующий запуск повторит. id чатов
-    /// не повторяются (AUTOINCREMENT) — чужие файлы под удаление не попадут.
-    pub async fn delete_files_of_deleted_chats(
-        &self,
-        blobs: &crate::blobs::Blobs,
-    ) -> Result<(), String> {
-        const GONE: &str = "NOT IN (SELECT id FROM chats)";
-        let keys = sqlx::query(&format!(
-            "SELECT a.secret || '/' || n.secret AS blob_key FROM file_nodes n \
-             JOIN file_areas a ON a.kind = n.area_kind AND a.owner_id = n.area_id \
-             WHERE n.is_dir = 0 AND n.area_kind = 'chat' AND n.area_id {GONE}"
-        ))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        for row in &keys {
-            blobs.delete(row.get("blob_key")).await?;
-        }
-        for sql in [
-            format!("DELETE FROM file_nodes WHERE area_kind = 'chat' AND area_id {GONE}"),
-            format!("DELETE FROM file_areas WHERE kind = 'chat' AND owner_id {GONE}"),
-        ] {
-            sqlx::query(&sql)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
     }
 
     /// Разобрать адрес `/f/...` (без префикса `/f/`, сегменты уже

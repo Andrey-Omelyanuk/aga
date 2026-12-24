@@ -11,8 +11,7 @@
 //!
 //! # Заморозка проекта вместо удаления
 //!
-//! `DELETE /projects/:id` нет (405). `projects.frozen` (старые БД —
-//! `migrate_projects_frozen_column`); `POST /projects/:id/frozen {frozen}` —
+//! `DELETE /projects/:id` нет (405). `projects.frozen`; `POST /projects/:id/frozen {frozen}` —
 //! только админ. Замороженный проект только читают: `access::can_write` — false
 //! для его чатов (даже суперпользователю; тем же правилом молчат агенты);
 //! `projects::refuse_frozen` — 409 с причиной на открытие сессии, смену
@@ -36,7 +35,7 @@ use crate::platform::{Actor, ProjectAction, ProjectHistoryEntry};
 pub struct ProjectInfo {
     pub id: i64,
     pub name: String,
-    /// Команда проекта (или null у проектов старых БД).
+    /// Команда проекта (null — проект без команды).
     pub team_id: Option<i64>,
     /// Есть ли git-репозиторий в ядре.
     pub has_git: bool,
@@ -370,8 +369,8 @@ pub(super) async fn set_project_external(
     let url = match payload.url.map(|u| u.trim().to_string()) {
         None => current.external_url.clone(),
         Some(u) if u.is_empty() => None,
-        // Форма вернула показанный ей адрес: прежний, возможно с токеном из
-        // старой БД, — он не менялся.
+        // Форма вернула показанный ей адрес: прежний (токен из него не
+        // показывается) — он не менялся.
         Some(u) if current.external_url.as_deref().map(public_url).as_ref() == Some(&u) => {
             current.external_url.clone()
         }

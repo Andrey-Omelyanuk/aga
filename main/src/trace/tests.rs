@@ -53,55 +53,6 @@ async fn human_request_links_to_question_message_and_resolves() {
 }
 
 #[tokio::test]
-async fn migrates_human_request_chat_columns() {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-    use std::str::FromStr;
-    let (path, file) = temp_db_path();
-    let options = SqliteConnectOptions::from_str(&path)
-        .unwrap()
-        .create_if_missing(true);
-    let pool = SqlitePoolOptions::new()
-        .connect_with(options)
-        .await
-        .unwrap();
-    sqlx::query(
-        "CREATE TABLE human_requests (
-            id TEXT PRIMARY KEY,
-            task_id TEXT NOT NULL,
-            question TEXT NOT NULL,
-            answer TEXT,
-            status TEXT NOT NULL DEFAULT 'pending',
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            answered_at DATETIME
-        )",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO human_requests (id, task_id, question) VALUES ('hr1', 't9', 'Порт?')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-
-    let store = TraceStore::new(&path).await.unwrap();
-    assert!(store
-        .link_human_request_chat("hr1", 3, 11, "dev")
-        .await
-        .unwrap());
-    let req = store
-        .pending_for_question_message(11)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(req.task_id, "t9");
-    assert_eq!(req.chat_id, 3);
-    let _ = std::fs::remove_file(format!("{}-wal", file.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", file.display()));
-    let _ = std::fs::remove_file(&file);
-}
-
-#[tokio::test]
 async fn running_tasks_of_previous_process_become_interrupted() {
     let file =
         crate::testing::temp_dir().join(format!("aga_trace_int_{}.db", uuid::Uuid::new_v4()));

@@ -17,8 +17,7 @@
 //! `/work/project`) и ws-2 (ботов команды `opencode`), сессия проекта с тредом
 //! и артефактом, чат проекта mobile с share, выполненная задача с trace-записями +
 //! pending human-запрос). Семантика — полный сброс: все таблицы очищаются
-//! (`clear_all` в PlatformStore/ChatStore) и `sqlite_sequence` сбрасывается —
-//! ID стабильны между запусками. Seed создаёт и подключения к LLM: дефолтное
+//! (`db::clear`), счётчики id сбрасываются — ID стабильны между запусками. Seed создаёт и подключения к LLM: дефолтное
 //! `opencode-go` (OpenCode Go, `deepseek-v4.1-flash`; ключ админ вводит на
 //! странице «LLM», повторный сид переносит его по адресу подключения) и
 //! запасное (`ollama-local`, адрес `http://ollama:11434/v1`, модель
@@ -59,9 +58,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .filter(|c| c.api_url == OPENCODE_GO_URL)
         .find_map(|c| c.api_key);
 
-    trace.clear_all().await?;
-    platform.clear_all().await?;
-    chat.clear_all().await?;
+    crate::db::clear(&crate::db::open(db_path).await?).await?;
 
     // --- Юзеры: anonymous создаёт ChatStore, участники — фикстура.
     // alice/bob — люди с локальными учётками: пароли alice-pass / bob-pass
