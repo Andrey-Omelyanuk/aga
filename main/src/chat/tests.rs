@@ -2,14 +2,6 @@ use super::*;
 
 #[test]
 fn parses_commands() {
-    assert_eq!(
-        parse_command("#invite @B"),
-        Some(ChatCommand::Invite("B".into()))
-    );
-    assert_eq!(
-        parse_command("#kick @B"),
-        Some(ChatCommand::Kick("B".into()))
-    );
     assert_eq!(parse_command("#end"), Some(ChatCommand::End));
     assert_eq!(parse_command("hello"), None);
     assert_eq!(parse_command("\n#start X"), None);
@@ -65,8 +57,8 @@ async fn participant_sees_all_sessions() {
         .insert_user("carol", "human", false, None, None)
         .await
         .unwrap();
-    let c1 = store.create_chat(None, Some("s1"), alice).await.unwrap();
-    let c2 = store.create_chat(None, Some("s2"), carol).await.unwrap();
+    let c1 = store.open_session(1, Some("s1"), alice).await.unwrap();
+    let c2 = store.open_session(1, Some("s2"), carol).await.unwrap();
     let chats = store.list_chats_for_user(participant).await.unwrap();
     assert!(chats.iter().any(|c| c.id == c1.id));
     assert!(chats.iter().any(|c| c.id == c2.id));
@@ -163,7 +155,7 @@ async fn chat_fixture() -> (ChatStore, std::path::PathBuf, i64) {
 #[tokio::test]
 async fn thread_starts_from_message_with_title_on_first_message() {
     let (store, path, user) = chat_fixture().await;
-    let root = store.create_chat(None, Some("s"), user).await.unwrap();
+    let root = store.open_session(1, Some("s"), user).await.unwrap();
     let msg = store
         .send_message(root.id, user, "задача", "", None, None)
         .await
@@ -192,7 +184,7 @@ async fn thread_starts_from_message_with_title_on_first_message() {
 #[tokio::test]
 async fn one_message_spawns_several_threads() {
     let (store, path, user) = chat_fixture().await;
-    let root = store.create_chat(None, Some("s"), user).await.unwrap();
+    let root = store.open_session(1, Some("s"), user).await.unwrap();
     let msg = store
         .send_message(root.id, user, "задача", "", None, None)
         .await
@@ -227,8 +219,8 @@ async fn one_message_spawns_several_threads() {
 #[tokio::test]
 async fn threads_not_listed_for_user() {
     let (store, path, user) = chat_fixture().await;
-    let root = store.create_chat(None, Some("s"), user).await.unwrap();
-    let general = store.create_chat(None, Some("g"), user).await.unwrap();
+    let root = store.open_session(1, Some("s"), user).await.unwrap();
+    let other = store.open_session(1, Some("g"), user).await.unwrap();
     let msg = store
         .send_message(root.id, user, "задача", "", None, None)
         .await
@@ -241,9 +233,9 @@ async fn threads_not_listed_for_user() {
         .unwrap();
     let chats = store.list_chats_for_user(user).await.unwrap();
     let ids: Vec<i64> = chats.iter().map(|c| c.id).collect();
-    // В списке — только корневые чаты (сессии и общие чаты), нитей нет.
+    // В списке — только корневые чаты, нитей нет.
     assert!(ids.contains(&root.id));
-    assert!(ids.contains(&general.id));
+    assert!(ids.contains(&other.id));
     assert_eq!(ids.len(), 2);
     let _ = std::fs::remove_file(format!("{}-wal", path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", path.display()));
@@ -257,7 +249,7 @@ async fn post_to_parent_puts_copy_with_thread_link() {
         .insert_user("alice", "human", false, None, None)
         .await
         .unwrap();
-    let root = store.create_chat(None, Some("s"), user).await.unwrap();
+    let root = store.open_session(1, Some("s"), user).await.unwrap();
     let msg = store
         .send_message(root.id, user, "задача", "", None, None)
         .await
@@ -290,7 +282,7 @@ async fn post_to_parent_puts_copy_with_thread_link() {
 #[tokio::test]
 async fn nested_thread_spawns_from_message_inside_thread() {
     let (store, path, user) = chat_fixture().await;
-    let root = store.create_chat(None, Some("s"), user).await.unwrap();
+    let root = store.open_session(1, Some("s"), user).await.unwrap();
     let msg = store
         .send_message(root.id, user, "задача", "", None, None)
         .await
@@ -324,7 +316,7 @@ async fn nested_thread_spawns_from_message_inside_thread() {
 #[tokio::test]
 async fn thread_depth_limited_to_max_level() {
     let (store, path, user) = chat_fixture().await;
-    let root = store.create_chat(None, Some("s"), user).await.unwrap();
+    let root = store.open_session(1, Some("s"), user).await.unwrap();
     let mut parent = root.clone();
     let mut origin = store
         .send_message(root.id, user, "start", "", None, None)
@@ -368,7 +360,7 @@ async fn thread_accepts_at_most_max_messages_root_chat_unlimited() {
         .insert_user("alice", "human", false, None, None)
         .await
         .unwrap();
-    let chat = store.create_chat(None, Some("s"), alice).await.unwrap();
+    let chat = store.open_session(1, Some("s"), alice).await.unwrap();
     let source = store
         .send_message(chat.id, alice, "тема", "", None, None)
         .await
@@ -706,7 +698,7 @@ fn chat_title_comes_from_first_line_without_leading_mentions() {
     // Одни обращения — лучше они, чем ничего.
     assert_eq!(title("@reviewer"), Some("@reviewer".into()));
     // Команда чата и пустой текст названия не дают.
-    assert_eq!(title("#invite @bob"), None);
+    assert_eq!(title("#end"), None);
     assert_eq!(title("  \n"), None);
     // Длинное обрезается по слову.
     let long = title(&"слово ".repeat(30)).unwrap();
@@ -723,7 +715,7 @@ async fn message_time_is_when_it_was_written_not_when_it_was_read() {
         .insert_user("alice", "human", false, None, None)
         .await
         .unwrap();
-    let chat = store.create_chat(None, Some("c"), alice).await.unwrap();
+    let chat = store.open_session(1, Some("c"), alice).await.unwrap();
     let msg = store
         .send_message(chat.id, alice, "старое", "", None, None)
         .await
@@ -746,8 +738,8 @@ async fn untitled_chat_is_named_after_first_message_and_keeps_the_name() {
         .insert_user("alice", "human", false, None, None)
         .await
         .unwrap();
-    let untitled = store.create_chat(None, None, alice).await.unwrap();
-    let titled = store.create_chat(None, Some("Своё"), alice).await.unwrap();
+    let untitled = store.open_session(1, None, alice).await.unwrap();
+    let titled = store.open_session(1, Some("Своё"), alice).await.unwrap();
     for chat in [untitled.id, titled.id] {
         for body in ["@bob почини тесты", "и ещё одно"] {
             store
@@ -777,7 +769,7 @@ async fn overview_counts_threads_in_the_root_and_skips_steps() {
         .insert_user("bob", "human", false, None, None)
         .await
         .unwrap();
-    let chat = store.create_chat(None, Some("c"), alice).await.unwrap();
+    let chat = store.open_session(1, Some("c"), alice).await.unwrap();
     let first = store
         .send_message(chat.id, bob, "привет", "", None, None)
         .await
@@ -837,7 +829,7 @@ async fn chat_not_opened_by_an_outsider_has_no_unread() {
         .insert_user("ivan", "human", false, None, None)
         .await
         .unwrap();
-    let chat = store.create_chat(None, Some("c"), alice).await.unwrap();
+    let chat = store.open_session(1, Some("c"), alice).await.unwrap();
     let send = || store.send_message(chat.id, alice, "текст", "", None, None);
     let seen = send().await.unwrap().unwrap();
     assert!(store.unread_counts(ivan).await.unwrap().is_empty());
@@ -859,7 +851,7 @@ async fn history_before_read_marks_counts_as_read_after_upgrade() {
         .insert_user("bob", "human", false, None, None)
         .await
         .unwrap();
-    let chat = store.create_chat(None, Some("c"), alice).await.unwrap();
+    let chat = store.open_session(1, Some("c"), alice).await.unwrap();
     store
         .send_message(chat.id, bob, "давно", "", None, None)
         .await

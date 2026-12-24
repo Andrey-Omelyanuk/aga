@@ -250,15 +250,31 @@ fn json_get(body: &str, path: &[&str]) -> Option<serde_json::Value> {
     Some(v)
 }
 
-/// Создать обычный чат через API и вернуть его id.
+/// Чат пользователя `headers` в его собственном новом проекте; возвращает id.
 async fn create_chat(headers: &HeaderMap, state: &AppState) -> i64 {
-    let (_, body) = post_json(
-        "/chats",
+    let team = create_team(headers, state).await;
+    create_team_chat(headers, state, team).await
+}
+
+/// Чат в новом проекте команды `team` (пользователь `headers` — её член).
+async fn create_team_chat(headers: &HeaderMap, state: &AppState, team: i64) -> i64 {
+    let (status, body) = post_json(
+        "/projects",
         headers,
         state.clone(),
-        serde_json::json!({"title": "s"}),
+        serde_json::json!({"name": format!("p-{}", uuid::Uuid::new_v4()), "team_id": team}),
     )
     .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let project = json_get(&body, &["id"]).unwrap();
+    let (status, body) = post_json(
+        "/sessions",
+        headers,
+        state.clone(),
+        serde_json::json!({"project_id": project, "title": "s"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     json_get(&body, &["id"]).unwrap().as_i64().unwrap()
 }
 

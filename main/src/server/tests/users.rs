@@ -263,20 +263,14 @@ async fn participant_cannot_deactivate_user() {
     cleanup(&file).await;
 }
 
-/// Общий чат alice с bob; bob деактивирован. (id чата, первое сообщение)
+/// Чат проекта, где alice и bob — в команде; bob деактивирован. (id чата, первое сообщение)
 async fn chat_with_deactivated_bob(state: &AppState) -> (i64, i64) {
     let alice = auth_headers("alice", &["participant"]);
     let bob = auth_headers("bob", &["participant"]);
     let bob_id = user_id(state, &bob).await;
-    let chat = create_chat(&alice, state).await;
-    let (status, _) = post_json(
-        &format!("/chats/{chat}/participants"),
-        &alice,
-        state.clone(),
-        serde_json::json!({ "user_id": bob_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let team = create_team(&alice, state).await;
+    join_team(state, team, bob_id).await;
+    let chat = create_team_chat(&alice, state, team).await;
     let (_, body) = send_chat_message(chat, "привет", &alice, state).await;
     let first = json_get(&body, &["message", "id"])
         .unwrap()
@@ -318,15 +312,7 @@ async fn deactivated_user_cannot_write_in_chats() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    // И нового чата или сессии не заводит.
-    let (status, _) = post_json(
-        "/chats",
-        &bob,
-        state.clone(),
-        serde_json::json!({"title": "свой"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    // И новой сессии не заводит.
     let team = create_team(&bob, &state).await;
     let (status, body) = post_json(
         "/projects",
@@ -356,7 +342,7 @@ async fn deactivated_user_cannot_write_in_chats() {
 }
 
 #[tokio::test]
-async fn deactivated_user_cannot_change_catalog_own_agent_or_participants() {
+async fn deactivated_user_cannot_change_catalog_or_own_agent() {
     let (state, file) = test_state(true).await;
     let bob = auth_headers("bob", &["participant"]);
     let bob_id = user_id(&state, &bob).await;
@@ -372,14 +358,6 @@ async fn deactivated_user_cannot_change_catalog_own_agent_or_participants() {
     let skill = create("/skills", item.clone()).await;
     let shortcut = create("/shortcuts", item).await;
     let agent = create("/agents", agent_json(bob_id)).await;
-    // Чат bob: он владелец и мог бы исключать участников.
-    let chat = create_chat(&bob, &state).await;
-    let alice_id = user_id(&state, &auth_headers("alice", &["participant"])).await;
-    state
-        .chat_store
-        .add_participant(chat, alice_id)
-        .await
-        .unwrap();
     let admin = auth_headers("root", &["admin"]);
     let (status, _) = set_active(&state, &admin, bob_id, false).await;
     assert_eq!(status, StatusCode::OK);
@@ -434,15 +412,6 @@ async fn deactivated_user_cannot_change_catalog_own_agent_or_participants() {
                 &bob,
                 state.clone(),
                 serde_json::json!({"enabled": true}),
-            )
-            .await,
-        ),
-        (
-            "исключение участника",
-            delete_json(
-                &format!("/chats/{chat}/participants/{alice_id}"),
-                &bob,
-                state.clone(),
             )
             .await,
         ),

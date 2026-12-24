@@ -752,26 +752,6 @@ async fn agent_does_not_answer_where_its_user_cannot_write() {
     let msg = say(&chat, session.id, carol, "@alice глянь").await;
     assert!(!runtime.handle_message(msg.id).await);
     assert_eq!(chat.list_messages(session.id).await.unwrap().len(), 1);
-    // Общий чат, где alice не участник, — тоже нет.
-    let general = chat.create_chat(None, Some("общий"), carol).await.unwrap();
-    let msg = say(&chat, general.id, carol, "@alice глянь").await;
-    assert!(!runtime.handle_message(msg.id).await);
-    assert_eq!(chat.list_messages(general.id).await.unwrap().len(), 1);
-    llm.abort();
-    cleanup(&file).await;
-}
-
-#[tokio::test]
-async fn agent_answers_in_general_chat_where_its_user_can_write() {
-    let (runtime, alice, _chat_id, _trace, chat, file, llm) = fixture("Готово").await;
-    let bob = user_id(&chat, "bob").await;
-    let general = chat.create_chat(None, Some("общий"), bob).await.unwrap();
-    chat.add_participant(general.id, alice).await.unwrap();
-    let msg = say(&chat, general.id, bob, "@alice как дела?").await;
-    assert!(runtime.handle_message(msg.id).await);
-    let last = chat.list_messages(general.id).await.unwrap().pop().unwrap();
-    assert_eq!(last.author_id, alice);
-    assert_eq!(last.body, "Готово");
     llm.abort();
     cleanup(&file).await;
 }

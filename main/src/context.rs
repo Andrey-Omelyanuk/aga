@@ -228,7 +228,7 @@ mod tests {
             .insert_user("carol", "human", false, None, None)
             .await
             .unwrap();
-        let chat = store.create_chat(None, Some("s"), alice).await.unwrap();
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let send = |author: i64, body: &'static str| {
             let store = store.clone();
             async move {
@@ -270,7 +270,7 @@ mod tests {
             .insert_user("bot", "human", false, None, None)
             .await
             .unwrap();
-        let chat = store.create_chat(None, Some("s"), alice).await.unwrap();
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         for i in 0..(STEPS_WITH_OUTPUT + 1) {
             let call =
                 serde_json::json!({"name": "shell", "arguments": {"command": format!("ls {i}")}});
@@ -341,7 +341,7 @@ mod tests {
             .insert_user("bot", "human", false, None, None)
             .await
             .unwrap();
-        let chat = store.create_chat(None, Some("s"), alice).await.unwrap();
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let source = store
             .send_message(chat.id, alice, "Нужен новый API", "", None, None)
             .await
@@ -389,7 +389,7 @@ mod tests {
             .insert_user("bot", "human", false, None, None)
             .await
             .unwrap();
-        let chat = store.create_chat(None, Some("s"), alice).await.unwrap();
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let big = "x".repeat(BUDGET_CHARS / 3);
         for i in 0..5 {
             store
@@ -425,7 +425,7 @@ mod tests {
             .insert_user("bot", "human", false, None, None)
             .await
             .unwrap();
-        let chat = store.create_chat(None, Some("s"), alice).await.unwrap();
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let call = serde_json::json!({"name": "shell", "arguments": {"command": "make", "station": "ws-3"}});
         store
             .send_step(chat.id, bot, "ws-3$ make", "ok", &call.to_string(), "agent")

@@ -81,15 +81,7 @@ async fn users_me_requires_auth_with_sso() {
 async fn thread_created_via_api_appears_collapsed_in_parent() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);
-    let (status, body) = post_json(
-        "/chats",
-        &alice,
-        state.clone(),
-        serde_json::json!({"title": "s"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let chat_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let chat_id = create_chat(&alice, &state).await;
     let (_, body) = post_json(
         &format!("/chats/{chat_id}/messages"),
         &alice,
@@ -134,14 +126,7 @@ async fn thread_created_via_api_appears_collapsed_in_parent() {
 async fn multiple_threads_from_one_message_via_api() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);
-    let (_, body) = post_json(
-        "/chats",
-        &alice,
-        state.clone(),
-        serde_json::json!({"title": "s"}),
-    )
-    .await;
-    let chat_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let chat_id = create_chat(&alice, &state).await;
     let (_, body) = post_json(
         &format!("/chats/{chat_id}/messages"),
         &alice,
@@ -181,14 +166,7 @@ async fn multiple_threads_from_one_message_via_api() {
 async fn start_command_no_longer_creates_thread_via_api() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);
-    let (_, body) = post_json(
-        "/chats",
-        &alice,
-        state.clone(),
-        serde_json::json!({"title": "s"}),
-    )
-    .await;
-    let chat_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let chat_id = create_chat(&alice, &state).await;
     let (_, body) = post_json(
         &format!("/chats/{chat_id}/messages"),
         &alice,
@@ -220,14 +198,7 @@ async fn start_command_no_longer_creates_thread_via_api() {
 async fn message_posted_to_parent_via_api_carries_thread_link() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);
-    let (_, body) = post_json(
-        "/chats",
-        &alice,
-        state.clone(),
-        serde_json::json!({"title": "s"}),
-    )
-    .await;
-    let chat_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let chat_id = create_chat(&alice, &state).await;
     let (_, body) = post_json(
         &format!("/chats/{chat_id}/messages"),
         &alice,
@@ -292,14 +263,7 @@ async fn message_posted_to_parent_via_api_carries_thread_link() {
 async fn list_chats_via_api_shows_only_root_chats() {
     let (state, file) = test_state(true).await;
     let alice = auth_headers("alice", &["participant"]);
-    let (_, body) = post_json(
-        "/chats",
-        &alice,
-        state.clone(),
-        serde_json::json!({"title": "s"}),
-    )
-    .await;
-    let chat_id = json_get(&body, &["id"]).unwrap().as_i64().unwrap();
+    let chat_id = create_chat(&alice, &state).await;
     let (_, body) = post_json(
         &format!("/chats/{chat_id}/messages"),
         &alice,
@@ -466,8 +430,6 @@ async fn chat_lifecycle_events_reach_common_channel() {
     let (api_url, server, events) = mock_centrifugo().await;
     state.centrifuge = centrifuge_at(api_url);
     let alice = auth_headers("alice", &["participant"]);
-    // Создание чата.
-    let chat_id = create_chat(&alice, &state).await;
     // Сессия проекта (станцию сессия не выбирает).
     let team = create_team(&alice, &state).await;
     let (status, body) = post_json(
@@ -506,10 +468,6 @@ async fn chat_lifecycle_events_reach_common_channel() {
             Some((action, data["chat_id"].as_i64()?))
         })
         .collect();
-    assert!(
-        actions.contains(&("chat_created", chat_id)),
-        "нет события создания чата: {actions:?}"
-    );
     assert!(
         actions.contains(&("session_opened", session_id)),
         "нет события открытия сессии: {actions:?}"
