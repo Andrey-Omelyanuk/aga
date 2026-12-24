@@ -6,21 +6,17 @@ use super::*;
 #[tokio::test]
 async fn invalid_token_rejected_by_api() {
     let state = test_state(true).await;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        axum::http::header::AUTHORIZATION,
-        "Bearer not.a.jwt".parse().unwrap(),
-    );
-    let (status, _) = get("/projects", &headers, &state).await;
+    let client = bearer(&state, "not.a.jwt");
+    let (status, _) = client.get("/projects").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn anonymous_superuser_works_without_sso() {
     let state = test_state(false).await;
-    let headers = HeaderMap::new();
+    let client = anonymous(&state);
     // Без SSO списки работают — ручки не требуют токена.
-    let (status, _) = get("/projects", &headers, &state).await;
+    let (status, _) = client.get("/projects").await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -30,57 +26,39 @@ async fn anonymous_superuser_works_without_sso() {
 #[tokio::test]
 async fn participant_cannot_change_platform_settings() {
     let state = test_state(true).await;
-    let admin = auth_headers("bob", &["admin"]);
-    let alice = alice();
+    let admin = admin(&state);
+    let alice = alice(&state);
     let llm = json!({
         "name": "ollama", "api_url": "http://llm/v1", "api_key": "k", "model_name": "m"
     });
     let mcp = json!({"name": "gh", "transport": "http", "url": "http://mcp"});
-    let (_, body) = post_json("/llms", &admin, &state, llm.clone()).await;
-    let llm_id = parse(&body)["id"].as_i64().unwrap();
-    let (_, body) = post_json("/mcp-servers", &admin, &state, mcp.clone()).await;
-    let mcp_id = parse(&body)["id"].as_i64().unwrap();
+    let llm_id = admin.create("/llms", llm.clone()).await;
+    let mcp_id = admin.create("/mcp-servers", mcp.clone()).await;
 
     let forbidden = [
-        post_json("/llms", &alice, &state, llm.clone()).await.0,
-        patch_json(&format!("/llms/{llm_id}"), &alice, &state, llm.clone())
+        alice.post("/llms", llm.clone()).await.0,
+        alice.patch(format!("/llms/{llm_id}"), llm.clone()).await.0,
+        alice.delete(format!("/llms/{llm_id}")).await.0,
+        alice
+            .post("/settings/llm-default", json!({"llm_id": llm_id}))
             .await
             .0,
-        delete_json(&format!("/llms/{llm_id}"), &alice, &state)
+        alice.post("/mcp-servers", mcp.clone()).await.0,
+        alice
+            .patch(format!("/mcp-servers/{mcp_id}"), mcp.clone())
             .await
             .0,
-        post_json(
-            "/settings/llm-default",
-            &alice,
-            &state,
-            json!({"llm_id": llm_id}),
-        )
-        .await
-        .0,
-        post_json("/mcp-servers", &alice, &state, mcp.clone())
-            .await
-            .0,
-        patch_json(
-            &format!("/mcp-servers/{mcp_id}"),
-            &alice,
-            &state,
-            mcp.clone(),
-        )
-        .await
-        .0,
-        delete_json(&format!("/mcp-servers/{mcp_id}"), &alice, &state)
-            .await
-            .0,
+        alice.delete(format!("/mcp-servers/{mcp_id}")).await.0,
     ];
     assert!(
         forbidden.iter().all(|s| *s == StatusCode::FORBIDDEN),
         "{forbidden:?}"
     );
     // Читать участнику можно — без ключей.
-    let (status, body) = get("/mcp-servers", &alice, &state).await;
+    let (status, body) = alice.get("/mcp-servers").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"has_api_key\":false"), "{body}");
-    let (status, _) = get("/llms", &alice, &state).await;
+    let (status, _) = alice.get("/llms").await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -89,7 +67,7 @@ async fn participant_cannot_change_platform_settings() {
 #[tokio::test]
 async fn every_route_except_auth_and_healthz_requires_token() {
     let state = test_state(true).await;
-    let none = HeaderMap::new();
+    let none = anonymous(&state);
     for uri in [
         "/trace/some-task",
         "/chats/1",
@@ -100,34 +78,30 @@ async fn every_route_except_auth_and_healthz_requires_token() {
         // git станций — без доступа команды агента тоже 401.
         "/git/1.git/info/refs?service=git-upload-pack",
     ] {
-        let (status, _) = get(uri, &none, &state).await;
+        let (status, _) = none.get(uri).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
     }
-    let (status, body) = get("/healthz", &none, &state).await;
+    let (status, body) = none.get("/healthz").await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
-    let (status, _) = get("/no-such-route", &none, &state).await;
+    let (status, _) = none.get("/no-such-route").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     // С токеном трасса доступна (здесь — 404: её нет).
-    let alice = alice();
-    let (status, _) = get("/trace/some-task", &alice, &state).await;
+    let alice = alice(&state);
+    let (status, _) = alice.get("/trace/some-task").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn role_endpoints_removed() {
     let state = test_state(true).await;
-    let headers = alice();
+    let alice = alice(&state);
     // Глобальные роли и ручная настройка ролей проекта исчезли.
-    let (status, _) = get("/roles", &headers, &state).await;
+    let (status, _) = alice.get("/roles").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = get("/projects/1/roles", &headers, &state).await;
+    let (status, _) = alice.get("/projects/1/roles").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = post_json(
-        "/projects/1/roles",
-        &headers,
-        &state,
-        json!({ "active_roles": ["dev"] }),
-    )
-    .await;
+    let (status, _) = alice
+        .post("/projects/1/roles", json!({ "active_roles": ["dev"] }))
+        .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

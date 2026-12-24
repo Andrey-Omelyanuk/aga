@@ -6,13 +6,9 @@ use super::*;
 /// (проект, чат сессии)
 async fn project_with_git_and_session(state: &AppState) -> (i64, i64) {
     let (project, chat) = project_with_session(state).await;
-    let (status, body) = post_json(
-        &format!("/projects/{project}/git"),
-        &admin(),
-        state,
-        json!({}),
-    )
-    .await;
+    let (status, body) = admin(state)
+        .post(format!("/projects/{project}/git"), json!({}))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     state
         .git
@@ -22,37 +18,30 @@ async fn project_with_git_and_session(state: &AppState) -> (i64, i64) {
     (project, chat)
 }
 
-async fn freeze(
-    state: &AppState,
-    headers: &HeaderMap,
-    project: i64,
-    frozen: bool,
-) -> (StatusCode, String) {
-    post_json(
-        &format!("/projects/{project}/frozen"),
-        headers,
-        state,
-        json!({ "frozen": frozen }),
-    )
-    .await
+async fn freeze(client: &Client, project: i64, frozen: bool) -> (StatusCode, String) {
+    client
+        .post(
+            format!("/projects/{project}/frozen"),
+            json!({ "frozen": frozen }),
+        )
+        .await
 }
 
-async fn say(state: &AppState, headers: &HeaderMap, chat: i64) -> StatusCode {
-    post_json(
-        &format!("/chats/{chat}/messages"),
-        headers,
-        state,
-        json!({"body": "сообщение"}),
-    )
-    .await
-    .0
+async fn say(client: &Client, chat: i64) -> StatusCode {
+    client
+        .post(
+            format!("/chats/{chat}/messages"),
+            json!({"body": "сообщение"}),
+        )
+        .await
+        .0
 }
 
 #[tokio::test]
 async fn admin_freezes_project() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
-    let (status, body) = freeze(&state, &admin(), project, true).await;
+    let (status, body) = freeze(&admin(&state), project, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(parse(&body)["frozen"], true);
 }
@@ -61,7 +50,7 @@ async fn admin_freezes_project() {
 async fn participant_does_not_freeze_project() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
-    let (status, _) = freeze(&state, &alice(), project, true).await;
+    let (status, _) = freeze(&alice(&state), project, true).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!state.platform.project_frozen(project).await.unwrap());
 }
@@ -70,8 +59,8 @@ async fn participant_does_not_freeze_project() {
 async fn admin_unfreezes_project() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    let (status, body) = freeze(&state, &admin(), project, false).await;
+    freeze(&admin(&state), project, true).await;
+    let (status, body) = freeze(&admin(&state), project, false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(parse(&body)["frozen"], false);
 }
@@ -80,18 +69,18 @@ async fn admin_unfreezes_project() {
 async fn after_unfreeze_team_members_write_to_project_chats_again() {
     let state = test_state(true).await;
     let (project, chat) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    assert_eq!(say(&state, &alice(), chat).await, StatusCode::FORBIDDEN);
-    freeze(&state, &admin(), project, false).await;
-    assert_eq!(say(&state, &alice(), chat).await, StatusCode::OK);
+    freeze(&admin(&state), project, true).await;
+    assert_eq!(say(&alice(&state), chat).await, StatusCode::FORBIDDEN);
+    freeze(&admin(&state), project, false).await;
+    assert_eq!(say(&alice(&state), chat).await, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn project_is_deleted_by_neither_admin_nor_participant() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
-    for headers in [admin(), alice()] {
-        let (status, _) = delete_json(&format!("/projects/{project}"), &headers, &state).await;
+    for client in [admin(&state), alice(&state)] {
+        let (status, _) = client.delete(format!("/projects/{project}")).await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     }
     assert!(state.platform.get_project(project).await.unwrap().is_some());
@@ -101,8 +90,8 @@ async fn project_is_deleted_by_neither_admin_nor_participant() {
 async fn frozen_project_is_marked_in_project_list() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    let (_, body) = get("/projects", &alice(), &state).await;
+    freeze(&admin(&state), project, true).await;
+    let (_, body) = alice(&state).get("/projects").await;
     let list: Vec<Value> = serde_json::from_str(&body).unwrap();
     assert_eq!(list[0]["frozen"], true);
 }
@@ -111,15 +100,11 @@ async fn frozen_project_is_marked_in_project_list() {
 async fn session_does_not_open_in_frozen_project() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    for headers in [alice(), admin()] {
-        let (status, body) = post_json(
-            "/sessions",
-            &headers,
-            &state,
-            json!({"project_id": project}),
-        )
-        .await;
+    freeze(&admin(&state), project, true).await;
+    for client in [alice(&state), admin(&state)] {
+        let (status, body) = client
+            .post("/sessions", json!({"project_id": project}))
+            .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(body.contains("заморожен"), "{body}");
     }
@@ -129,11 +114,11 @@ async fn session_does_not_open_in_frozen_project() {
 async fn nobody_writes_to_chats_of_frozen_project_even_admin() {
     let state = test_state(true).await;
     let (project, chat) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    assert_eq!(say(&state, &alice(), chat).await, StatusCode::FORBIDDEN);
-    assert_eq!(say(&state, &admin(), chat).await, StatusCode::FORBIDDEN);
+    freeze(&admin(&state), project, true).await;
+    assert_eq!(say(&alice(&state), chat).await, StatusCode::FORBIDDEN);
+    assert_eq!(say(&admin(&state), chat).await, StatusCode::FORBIDDEN);
     // Читать — можно.
-    let (status, _) = get(&format!("/chats/{chat}"), &alice(), &state).await;
+    let (status, _) = alice(&state).get(format!("/chats/{chat}")).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -141,8 +126,8 @@ async fn nobody_writes_to_chats_of_frozen_project_even_admin() {
 async fn agent_clones_git_repo_of_frozen_project() {
     let state = test_state(true).await;
     let (project, chat) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    let alice_id = user_id(&state, &alice()).await;
+    freeze(&admin(&state), project, true).await;
+    let alice_id = alice(&state).id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -160,9 +145,9 @@ async fn agent_clones_git_repo_of_frozen_project() {
 async fn push_to_git_repo_of_frozen_project_is_refused() {
     let state = test_state(true).await;
     let (project, chat) = project_with_git_and_session(&state).await;
-    let alice_id = user_id(&state, &alice()).await;
+    let alice_id = alice(&state).id().await;
     let core = serve(&state).await;
-    freeze(&state, &admin(), project, true).await;
+    freeze(&admin(&state), project, true).await;
     let (ok, out) = on_station(
         &state,
         &core,
@@ -202,23 +187,21 @@ async fn branch_from_external_repo_is_not_pulled_into_frozen_project() {
     let (project, _) = project_with_git_and_session(&state).await;
     let dir = tempfile::tempdir().unwrap();
     let external = external_repo(dir.path());
-    patch_json(
-        &format!("/projects/{project}/external"),
-        &admin(),
-        &state,
-        json!({ "url": external }),
-    )
-    .await;
-    freeze(&state, &admin(), project, true).await;
+    admin(&state)
+        .patch(
+            format!("/projects/{project}/external"),
+            json!({ "url": external }),
+        )
+        .await;
+    freeze(&admin(&state), project, true).await;
     let core_repo = state.git.repo_path(project).to_string_lossy().to_string();
     let before = head(&core_repo);
-    let (status, body) = post_json(
-        &format!("/projects/{project}/external/pull"),
-        &admin(),
-        &state,
-        json!({"branch": "main"}),
-    )
-    .await;
+    let (status, body) = admin(&state)
+        .post(
+            format!("/projects/{project}/external/pull"),
+            json!({"branch": "main"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains("заморожен"), "{body}");
     assert_eq!(head(&core_repo), before);
@@ -230,21 +213,19 @@ async fn admin_sends_git_of_frozen_project_to_external_repo() {
     let (project, _) = project_with_git_and_session(&state).await;
     let dir = tempfile::tempdir().unwrap();
     let external = external_repo(dir.path());
-    patch_json(
-        &format!("/projects/{project}/external"),
-        &admin(),
-        &state,
-        json!({ "url": external }),
-    )
-    .await;
-    freeze(&state, &admin(), project, true).await;
-    let (status, body) = post_json(
-        &format!("/projects/{project}/external/push"),
-        &admin(),
-        &state,
-        json!({"branch": "main"}),
-    )
-    .await;
+    admin(&state)
+        .patch(
+            format!("/projects/{project}/external"),
+            json!({ "url": external }),
+        )
+        .await;
+    freeze(&admin(&state), project, true).await;
+    let (status, body) = admin(&state)
+        .post(
+            format!("/projects/{project}/external/push"),
+            json!({"branch": "main"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         head(&external),
@@ -255,30 +236,21 @@ async fn admin_sends_git_of_frozen_project_to_external_repo() {
 #[tokio::test]
 async fn frozen_project_gets_no_git_and_its_external_repo_does_not_change() {
     let state = test_state(true).await;
-    let team = create_team(&alice(), &state).await;
-    let project = create(
-        "/projects",
-        &alice(),
-        &state,
-        json!({"name": "nogit", "team_id": team}),
-    )
-    .await;
-    freeze(&state, &admin(), project, true).await;
-    let (status, _) = post_json(
-        &format!("/projects/{project}/git"),
-        &admin(),
-        &state,
-        json!({}),
-    )
-    .await;
+    let team = alice(&state).team().await;
+    let project = alice(&state)
+        .create("/projects", json!({"name": "nogit", "team_id": team}))
+        .await;
+    freeze(&admin(&state), project, true).await;
+    let (status, _) = admin(&state)
+        .post(format!("/projects/{project}/git"), json!({}))
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = patch_json(
-        &format!("/projects/{project}/external"),
-        &admin(),
-        &state,
-        json!({"url": "https://example.com/x.git"}),
-    )
-    .await;
+    let (status, _) = admin(&state)
+        .patch(
+            format!("/projects/{project}/external"),
+            json!({"url": "https://example.com/x.git"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
     let p = state.platform.get_project(project).await.unwrap().unwrap();
     assert!(!p.has_git && p.external_url.is_none());
@@ -288,15 +260,11 @@ async fn frozen_project_gets_no_git_and_its_external_repo_does_not_change() {
 async fn files_of_frozen_project_download() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
-    let (_, body) = put_bytes(
-        &format!("/files/project/{project}?path=a.txt"),
-        &alice(),
-        &state,
-        b"kept",
-    )
-    .await;
+    let (_, body) = alice(&state)
+        .put_bytes(format!("/files/project/{project}?path=a.txt"), b"kept")
+        .await;
     let address = parse(&body)["address"].as_str().unwrap().to_string();
-    freeze(&state, &admin(), project, true).await;
+    freeze(&admin(&state), project, true).await;
     let resp = create_router(state.clone())
         .oneshot(
             Request::builder()
@@ -317,18 +285,14 @@ async fn files_of_frozen_project_download() {
 async fn nothing_is_uploaded_to_files_of_frozen_project() {
     let state = test_state(true).await;
     let (project, chat) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    for headers in [alice(), admin()] {
-        let (status, body) = put_bytes(
-            &format!("/files/project/{project}?path=a.txt"),
-            &headers,
-            &state,
-            b"x",
-        )
-        .await;
+    freeze(&admin(&state), project, true).await;
+    for client in [alice(&state), admin(&state)] {
+        let (status, body) = client
+            .put_bytes(format!("/files/project/{project}?path=a.txt"), b"x")
+            .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
     }
-    let alice_id = user_id(&state, &alice()).await;
+    let alice_id = alice(&state).id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -346,16 +310,15 @@ async fn nothing_is_uploaded_to_files_of_frozen_project() {
 async fn variables_of_frozen_project_do_not_change() {
     let state = test_state(true).await;
     let (project, chat) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    let (status, _) = put_json(
-        &format!("/projects/{project}/env/MODE"),
-        &alice(),
-        &state,
-        json!({"value": "x"}),
-    )
-    .await;
+    freeze(&admin(&state), project, true).await;
+    let (status, _) = alice(&state)
+        .put(
+            format!("/projects/{project}/env/MODE"),
+            json!({"value": "x"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let alice_id = user_id(&state, &alice()).await;
+    let alice_id = alice(&state).id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(&state, &core, alice_id, chat, "aga env set MODE x").await;
     assert!(!ok, "{out}");
@@ -372,14 +335,13 @@ async fn variables_of_frozen_project_do_not_change() {
 async fn secrets_of_frozen_project_do_not_change() {
     let state = test_state(true).await;
     let (project, _) = project_with_git_and_session(&state).await;
-    freeze(&state, &admin(), project, true).await;
-    let (status, _) = put_json(
-        &format!("/projects/{project}/secrets/TOKEN"),
-        &admin(),
-        &state,
-        json!({"value": "x"}),
-    )
-    .await;
+    freeze(&admin(&state), project, true).await;
+    let (status, _) = admin(&state)
+        .put(
+            format!("/projects/{project}/secrets/TOKEN"),
+            json!({"value": "x"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(state
         .platform
@@ -400,19 +362,18 @@ async fn teams_of_frozen_project_cannot_be_changed() {
         .unwrap()
         .unwrap()
         .team_ids;
-    let other = create_team(&admin(), &state).await;
-    freeze(&state, &admin(), project, true).await;
-    let (status, _) = post_json(
-        &format!("/projects/{project}/teams"),
-        &admin(),
-        &state,
-        json!({ "team_id": other }),
-    )
-    .await;
+    let other = admin(&state).team().await;
+    freeze(&admin(&state), project, true).await;
+    let (status, _) = admin(&state)
+        .post(
+            format!("/projects/{project}/teams"),
+            json!({ "team_id": other }),
+        )
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
     let own = before[0];
     let url = format!("/projects/{project}/teams/{own}");
-    let (status, _) = delete_json(&url, &admin(), &state).await;
+    let (status, _) = admin(&state).delete(&url).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         state

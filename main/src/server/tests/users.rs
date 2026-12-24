@@ -41,17 +41,16 @@ async fn keycloak_user_is_visible_even_if_never_logged_in() {
     state.config.sso = Some(crate::config::SsoConfig {
         enabled: true,
         jwks_url: Some("http://unused/certs".into()),
-        authorize_url: None,
         token_url: Some(token_url),
-        end_session_url: None,
         client_id: Some("aga".into()),
         client_secret: Some("aga-secret".into()),
         users_url: Some(users_url),
+        ..Default::default()
     });
     // Вошла только alice (sub совпадает с id в Keycloak); coder не входил
     // ни разу.
-    let alice = participant("kc-alice");
-    let (status, body) = get("/users", &alice, &state).await;
+    let alice = participant(&state, "kc-alice");
+    let (status, body) = alice.get("/users").await;
     assert_eq!(status, StatusCode::OK);
     let users: Vec<Value> = serde_json::from_str(&body).unwrap();
     let coder = users
@@ -68,53 +67,34 @@ async fn keycloak_user_is_visible_even_if_never_logged_in() {
         1
     );
     // Повторный запрос пользователей не множит.
-    let (_, body) = get("/users", &alice, &state).await;
+    let (_, body) = alice.get("/users").await;
     let again: Vec<Value> = serde_json::from_str(&body).unwrap();
     assert_eq!(again.len(), users.len());
 }
 
 /// Вход учёткой Keycloak `sub` с логином `username`.
-fn login_as(sub: &str, username: &str, roles: &[&str]) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        axum::http::header::AUTHORIZATION,
-        format!(
-            "Bearer {}",
-            auth::test_sign_token_as(sub, Some(username), roles)
-        )
-        .parse()
-        .unwrap(),
-    );
-    headers
+fn login_as(state: &AppState, sub: &str, username: &str, roles: &[&str]) -> Client {
+    bearer(state, &auth::test_sign_token_as(sub, Some(username), roles))
 }
 
 /// Пользователь из `GET /users/:id`.
 async fn user(state: &AppState, id: i64) -> Value {
-    let (status, body) = get(&format!("/users/{id}"), &admin(), state).await;
+    let (status, body) = admin(state).get(format!("/users/{id}")).await;
     assert_eq!(status, StatusCode::OK);
     serde_json::from_str(&body).unwrap()
 }
 
-async fn set_active(
-    state: &AppState,
-    headers: &HeaderMap,
-    id: i64,
-    active: bool,
-) -> (StatusCode, String) {
-    post_json(
-        &format!("/users/{id}/active"),
-        headers,
-        state,
-        json!({ "active": active }),
-    )
-    .await
+async fn set_active(client: &Client, id: i64, active: bool) -> (StatusCode, String) {
+    client
+        .post(format!("/users/{id}/active"), json!({ "active": active }))
+        .await
 }
 
 #[tokio::test]
 async fn admin_creates_bot() {
     let state = test_state(true).await;
-    let admin = admin();
-    let (status, body) = post_json("/users", &admin, &state, json!({"name": "helper"})).await;
+    let admin = admin(&state);
+    let (status, body) = admin.post("/users", json!({"name": "helper"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let bot = parse(&body);
     assert_eq!(bot["name"], "helper");
@@ -122,11 +102,11 @@ async fn admin_creates_bot() {
     assert_eq!(bot["active"], true);
     // Своей учётки в Keycloak у бота нет.
     assert!(bot["sso_subject"].is_null());
-    let (_, list) = get("/users", &admin, &state).await;
+    let (_, list) = admin.get("/users").await;
     assert!(list.contains("\"helper\""));
     // Имя пустое или с пробелом (`@имя` не набрать) — 400.
     for name in ["", "  ", "two words"] {
-        let (status, _) = post_json("/users", &admin, &state, json!({ "name": name })).await;
+        let (status, _) = admin.post("/users", json!({ "name": name })).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
     }
 }
@@ -134,10 +114,10 @@ async fn admin_creates_bot() {
 #[tokio::test]
 async fn participant_cannot_create_bot() {
     let state = test_state(true).await;
-    let alice = alice();
-    let (status, _) = post_json("/users", &alice, &state, json!({"name": "helper"})).await;
+    let alice = alice(&state);
+    let (status, _) = alice.post("/users", json!({"name": "helper"})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, list) = get("/users", &alice, &state).await;
+    let (_, list) = alice.get("/users").await;
     assert!(!list.contains("\"helper\""));
 }
 
@@ -148,22 +128,21 @@ async fn bot_with_name_taken_by_another_user_is_not_created() {
     state.config.sso = Some(crate::config::SsoConfig {
         enabled: true,
         jwks_url: Some("http://unused/certs".into()),
-        authorize_url: None,
         token_url: Some(token_url),
-        end_session_url: None,
         client_id: Some("aga".into()),
         client_secret: Some("aga-secret".into()),
         users_url: Some(users_url),
+        ..Default::default()
     });
-    let admin = admin();
+    let admin = admin(&state);
     create_bot(&state, "helper").await;
     // Вошедший человек, ещё не входивший пользователь realm (coder) и
     // другой бот — имя занято.
     for name in ["root", "coder", "helper"] {
-        let (status, _) = post_json("/users", &admin, &state, json!({ "name": name })).await;
+        let (status, _) = admin.post("/users", json!({ "name": name })).await;
         assert_eq!(status, StatusCode::CONFLICT, "{name}");
     }
-    let (_, body) = get("/users", &admin, &state).await;
+    let (_, body) = admin.get("/users").await;
     let users: Vec<Value> = serde_json::from_str(&body).unwrap();
     for name in ["root", "coder", "helper"] {
         assert_eq!(users.iter().filter(|u| u["name"] == name).count(), 1);
@@ -176,16 +155,16 @@ async fn keycloak_person_with_bot_login_signs_in_as_that_bot() {
     let bot = create_bot(&state, "helper").await;
     // Человек с логином helper (своя учётка Keycloak, sub — её id) входит
     // под ботом — второго пользователя с тем же именем нет.
-    let person = login_as("kc-helper", "helper", &["participant"]);
-    let (status, body) = get("/users/me", &person, &state).await;
+    let person = login_as(&state, "kc-helper", "helper", &["participant"]);
+    let (status, body) = person.get("/users/me").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parse(&body)["id"], bot);
     // По виду пользователя интерфейс предупреждает: это пользователь бота.
     assert_eq!(parse(&body)["kind"], "bot");
     // Следующий вход той же учёткой — тот же бот.
-    let (_, again) = get("/users/me", &person, &state).await;
+    let (_, again) = person.get("/users/me").await;
     assert_eq!(parse(&again)["id"], bot);
-    let (_, list) = get("/users", &person, &state).await;
+    let (_, list) = person.get("/users").await;
     let users: Vec<Value> = serde_json::from_str(&list).unwrap();
     assert_eq!(users.iter().filter(|u| u["name"] == "helper").count(), 1);
 }
@@ -193,29 +172,29 @@ async fn keycloak_person_with_bot_login_signs_in_as_that_bot() {
 #[tokio::test]
 async fn admin_deactivates_user() {
     let state = test_state(true).await;
-    let admin = admin();
-    let alice = user_id(&state, &alice()).await;
+    let admin = admin(&state);
+    let alice = alice(&state).id().await;
     let bot = create_bot(&state, "helper").await;
     for id in [alice, bot] {
-        let (status, body) = set_active(&state, &admin, id, false).await;
+        let (status, body) = set_active(&admin, id, false).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(user(&state, id).await["active"], false);
         // И активирует снова.
-        set_active(&state, &admin, id, true).await;
+        set_active(&admin, id, true).await;
         assert_eq!(user(&state, id).await["active"], true);
     }
-    let (status, _) = set_active(&state, &admin, 999, false).await;
+    let (status, _) = set_active(&admin, 999, false).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn participant_cannot_deactivate_user() {
     let state = test_state(true).await;
-    let alice = alice();
-    let bob = user_id(&state, &participant("bob")).await;
+    let alice = alice(&state);
+    let bob = participant(&state, "bob").id().await;
     let bot = create_bot(&state, "helper").await;
     for id in [bob, bot] {
-        let (status, _) = set_active(&state, &alice, id, false).await;
+        let (status, _) = set_active(&alice, id, false).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(user(&state, id).await["active"], true);
     }
@@ -223,15 +202,15 @@ async fn participant_cannot_deactivate_user() {
 
 /// Чат проекта, где alice и bob — в команде; bob деактивирован. (id чата, первое сообщение)
 async fn chat_with_deactivated_bob(state: &AppState) -> (i64, i64) {
-    let alice = alice();
-    let bob = participant("bob");
-    let bob_id = user_id(state, &bob).await;
-    let team = create_team(&alice, state).await;
+    let alice = alice(state);
+    let bob = participant(state, "bob");
+    let bob_id = bob.id().await;
+    let team = alice.team().await;
     join_team(state, team, bob_id).await;
-    let chat = create_team_chat(&alice, state, team).await;
-    let (_, body) = send_chat_message(chat, "привет", &alice, state).await;
+    let chat = alice.chat_in(team).await;
+    let (_, body) = alice.say(chat, "привет").await;
     let first = parse(&body)["message"]["id"].as_i64().unwrap();
-    let (status, _) = set_active(state, &admin(), bob_id, false).await;
+    let (status, _) = set_active(&admin(state), bob_id, false).await;
     assert_eq!(status, StatusCode::OK);
     (chat, first)
 }
@@ -240,14 +219,14 @@ async fn chat_with_deactivated_bob(state: &AppState) -> (i64, i64) {
 async fn deactivated_user_signs_in_and_reads_chats() {
     let state = test_state(true).await;
     let (chat, _) = chat_with_deactivated_bob(&state).await;
-    let bob = participant("bob");
-    let (status, body) = get("/users/me", &bob, &state).await;
+    let bob = participant(&state, "bob");
+    let (status, body) = bob.get("/users/me").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parse(&body)["active"], false);
-    let (status, body) = get(&format!("/chats/{chat}"), &bob, &state).await;
+    let (status, body) = bob.get(format!("/chats/{chat}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("привет"));
-    let (status, _) = get("/chats", &bob, &state).await;
+    let (status, _) = bob.get("/chats").await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -255,112 +234,85 @@ async fn deactivated_user_signs_in_and_reads_chats() {
 async fn deactivated_user_cannot_write_in_chats() {
     let state = test_state(true).await;
     let (chat, first) = chat_with_deactivated_bob(&state).await;
-    let bob = participant("bob");
-    let (status, _) = send_chat_message(chat, "я тут", &bob, &state).await;
+    let bob = participant(&state, "bob");
+    let (status, _) = bob.say(chat, "я тут").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = post_json(
-        &format!("/messages/{first}/thread"),
-        &bob,
-        &state,
-        json!({"title": "нить", "body": "текст"}),
-    )
-    .await;
+    let (status, _) = bob
+        .post(
+            format!("/messages/{first}/thread"),
+            json!({"title": "нить", "body": "текст"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // И новой сессии не заводит.
-    let team = create_team(&bob, &state).await;
-    let (status, body) = post_json(
-        "/projects",
-        &admin(),
-        &state,
-        json!({"name": "d", "team_id": team}),
-    )
-    .await;
+    let team = bob.team().await;
+    let (status, body) = admin(&state)
+        .post("/projects", json!({"name": "d", "team_id": team}))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let project = parse(&body)["id"].clone();
-    let (status, _) = post_json("/sessions", &bob, &state, json!({ "project_id": project })).await;
+    let (status, _) = bob
+        .post("/sessions", json!({ "project_id": project }))
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // Глобальный админ, деактивированный, тоже никуда не пишет.
-    let admin = admin();
-    let admin_id = user_id(&state, &admin).await;
-    let other_admin = auth_headers("boss", &["admin"]);
-    set_active(&state, &other_admin, admin_id, false).await;
-    let (status, _) = send_chat_message(chat, "сверху", &admin, &state).await;
+    let admin = admin(&state);
+    let admin_id = admin.id().await;
+    let other_admin = signed_in(&state, "boss", &["admin"]);
+    set_active(&other_admin, admin_id, false).await;
+    let (status, _) = admin.say(chat, "сверху").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
 async fn deactivated_user_cannot_change_catalog_or_own_agent() {
     let state = test_state(true).await;
-    let bob = participant("bob");
-    let bob_id = user_id(&state, &bob).await;
-    let create = |uri: &'static str, body: Value| {
-        let (state, bob) = (state.clone(), bob.clone());
-        async move {
-            let (status, body) = post_json(uri, &bob, &state, body).await;
-            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-            parse(&body)["id"].as_i64().unwrap()
-        }
-    };
+    let bob = participant(&state, "bob");
+    let bob_id = bob.id().await;
     let item = json!({"name": "review", "content": "v1"});
-    let skill = create("/skills", item.clone()).await;
-    let shortcut = create("/shortcuts", item).await;
-    let agent = create("/agents", agent_json(bob_id)).await;
-    let admin = admin();
-    let (status, _) = set_active(&state, &admin, bob_id, false).await;
+    let skill = bob.create("/skills", item.clone()).await;
+    let shortcut = bob.create("/shortcuts", item).await;
+    let agent = bob.create("/agents", agent_json(bob_id)).await;
+    let admin = admin(&state);
+    let (status, _) = set_active(&admin, bob_id, false).await;
     assert_eq!(status, StatusCode::OK);
 
     let new = json!({"name": "new", "content": "x"});
     let edit = json!({"content": "v2"});
     for (what, (status, _)) in [
-        (
-            "новый скилл",
-            post_json("/skills", &bob, &state, new.clone()).await,
-        ),
-        (
-            "новое сокращение",
-            post_json("/shortcuts", &bob, &state, new).await,
-        ),
+        ("новый скилл", bob.post("/skills", new.clone()).await),
+        ("новое сокращение", bob.post("/shortcuts", new).await),
         (
             "правка скилла",
-            patch_json(&format!("/skills/{skill}"), &bob, &state, edit.clone()).await,
+            bob.patch(format!("/skills/{skill}"), edit.clone()).await,
         ),
         (
             "правка сокращения",
-            patch_json(&format!("/shortcuts/{shortcut}"), &bob, &state, edit).await,
+            bob.patch(format!("/shortcuts/{shortcut}"), edit).await,
         ),
         (
             "удаление скилла",
-            delete_json(&format!("/skills/{skill}"), &bob, &state).await,
+            bob.delete(format!("/skills/{skill}")).await,
         ),
         (
             "удаление сокращения",
-            delete_json(&format!("/shortcuts/{shortcut}"), &bob, &state).await,
+            bob.delete(format!("/shortcuts/{shortcut}")).await,
         ),
         (
             "настройка агента",
-            patch_json(
-                &format!("/agents/{agent}"),
-                &bob,
-                &state,
-                agent_json(bob_id),
-            )
-            .await,
+            bob.patch(format!("/agents/{agent}"), agent_json(bob_id))
+                .await,
         ),
         (
             "включение агента",
-            post_json(
-                &format!("/agents/{agent}/enabled"),
-                &bob,
-                &state,
-                json!({"enabled": true}),
-            )
-            .await,
+            bob.post(format!("/agents/{agent}/enabled"), json!({"enabled": true}))
+                .await,
         ),
     ] {
         assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
     }
     // Читает по-прежнему.
-    let (status, body) = get(&format!("/skills/{skill}"), &bob, &state).await;
+    let (status, body) = bob.get(format!("/skills/{skill}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parse(&body)["content"], "v1");
 }

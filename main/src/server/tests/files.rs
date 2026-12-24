@@ -29,14 +29,13 @@ fn entries(body: &str) -> Vec<Value> {
 async fn team_member_uploads_file_to_project_files() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = alice();
-    let (status, body) = put_bytes(
-        &format!("/files/project/{project}?path=docs/a.txt"),
-        &alice,
-        &state,
-        b"hello",
-    )
-    .await;
+    let alice = alice(&state);
+    let (status, body) = alice
+        .put_bytes(
+            format!("/files/project/{project}?path=docs/a.txt"),
+            b"hello",
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(parse(&body)["path"], "docs/a.txt");
     assert_eq!(parse(&body)["size"], 5);
@@ -46,16 +45,12 @@ async fn team_member_uploads_file_to_project_files() {
 async fn participant_outside_project_team_does_not_upload_to_project_files() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let carol = participant("carol");
-    let (status, _) = put_bytes(
-        &format!("/files/project/{project}?path=a.txt"),
-        &carol,
-        &state,
-        b"x",
-    )
-    .await;
+    let carol = participant(&state, "carol");
+    let (status, _) = carol
+        .put_bytes(format!("/files/project/{project}?path=a.txt"), b"x")
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, body) = get(&format!("/files/project/{project}"), &carol, &state).await;
+    let (_, body) = carol.get(format!("/files/project/{project}")).await;
     assert!(entries(&body).is_empty(), "{body}");
 }
 
@@ -63,21 +58,17 @@ async fn participant_outside_project_team_does_not_upload_to_project_files() {
 async fn any_participant_sees_project_files_and_downloads_them() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = alice();
-    put_bytes(
-        &format!("/files/project/{project}?path=docs/a.txt"),
-        &alice,
-        &state,
-        b"hello",
-    )
-    .await;
-    let carol = participant("carol");
-    let (status, body) = get(
-        &format!("/files/project/{project}?path=docs"),
-        &carol,
-        &state,
-    )
-    .await;
+    let alice = alice(&state);
+    alice
+        .put_bytes(
+            format!("/files/project/{project}?path=docs/a.txt"),
+            b"hello",
+        )
+        .await;
+    let carol = participant(&state, "carol");
+    let (status, body) = carol
+        .get(format!("/files/project/{project}?path=docs"))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let list = entries(&body);
     assert_eq!(list[0]["name"], "a.txt");
@@ -90,31 +81,23 @@ async fn any_participant_sees_project_files_and_downloads_them() {
 async fn project_without_git_repo_has_project_files() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = alice();
-    let (_, body) = get(&format!("/projects/{project}"), &alice, &state).await;
+    let alice = alice(&state);
+    let (_, body) = alice.get(format!("/projects/{project}")).await;
     assert_eq!(parse(&body)["has_git"], false);
-    let (status, _) = put_bytes(
-        &format!("/files/project/{project}?path=a.txt"),
-        &alice,
-        &state,
-        b"x",
-    )
-    .await;
+    let (status, _) = alice
+        .put_bytes(format!("/files/project/{project}?path=a.txt"), b"x")
+        .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, body) = get(&format!("/files/project/{project}"), &alice, &state).await;
+    let (_, body) = alice.get(format!("/files/project/{project}")).await;
     assert_eq!(entries(&body).len(), 1);
 }
 
 /// Сообщение alice в чате: id сообщения.
 async fn alice_says(state: &AppState, chat: i64, text: &str) -> i64 {
-    let alice = alice();
-    let (status, body) = post_json(
-        &format!("/chats/{chat}/messages"),
-        &alice,
-        state,
-        json!({ "body": text }),
-    )
-    .await;
+    let alice = alice(state);
+    let (status, body) = alice
+        .post(format!("/chats/{chat}/messages"), json!({ "body": text }))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     parse(&body)["message"]["id"].as_i64().unwrap()
 }
@@ -124,14 +107,13 @@ async fn person_attaches_file_to_message() {
     let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
     let message = alice_says(&state, chat, "отчёт").await;
-    let alice = alice();
-    let (status, body) = put_bytes(
-        &format!("/messages/{message}/files?name=report.txt"),
-        &alice,
-        &state,
-        b"report",
-    )
-    .await;
+    let alice = alice(&state);
+    let (status, body) = alice
+        .put_bytes(
+            format!("/messages/{message}/files?name=report.txt"),
+            b"report",
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(parse(&body)["name"], "report.txt");
 }
@@ -141,16 +123,15 @@ async fn attached_file_shows_at_message_and_downloads() {
     let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
     let message = alice_says(&state, chat, "отчёт").await;
-    let alice = alice();
-    put_bytes(
-        &format!("/messages/{message}/files?name=report.txt"),
-        &alice,
-        &state,
-        b"report",
-    )
-    .await;
-    let bob = participant("bob");
-    let (_, body) = get(&format!("/chats/{chat}"), &bob, &state).await;
+    let alice = alice(&state);
+    alice
+        .put_bytes(
+            format!("/messages/{message}/files?name=report.txt"),
+            b"report",
+        )
+        .await;
+    let bob = participant(&state, "bob");
+    let (_, body) = bob.get(format!("/chats/{chat}")).await;
     let messages = parse(&body)["messages"].clone();
     let msg = messages
         .as_array()
@@ -169,25 +150,20 @@ async fn file_attached_in_thread_shows_among_files_of_its_root_chat() {
     let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
     let message = alice_says(&state, chat, "обсудим").await;
-    let alice = alice();
-    let (status, body) = post_json(
-        &format!("/messages/{message}/thread"),
-        &alice,
-        &state,
-        json!({"title": "нить", "body": "в нити"}),
-    )
-    .await;
+    let alice = alice(&state);
+    let (status, body) = alice
+        .post(
+            format!("/messages/{message}/thread"),
+            json!({"title": "нить", "body": "в нити"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let thread = parse(&body)["chat"]["id"].as_i64().unwrap();
     let in_thread = alice_says(&state, thread, "файл в нити").await;
-    put_bytes(
-        &format!("/messages/{in_thread}/files?name=t.txt"),
-        &alice,
-        &state,
-        b"t",
-    )
-    .await;
-    let (_, body) = get(&format!("/files/chat/{chat}"), &alice, &state).await;
+    alice
+        .put_bytes(format!("/messages/{in_thread}/files?name=t.txt"), b"t")
+        .await;
+    let (_, body) = alice.get(format!("/files/chat/{chat}")).await;
     let names: Vec<_> = entries(&body).iter().map(|e| e["name"].clone()).collect();
     assert_eq!(names, vec![json!("t.txt")]);
 }
@@ -198,67 +174,52 @@ async fn participant_who_cannot_write_to_chat_does_not_attach_file_to_it() {
     let (_, chat) = project_with_session(&state).await;
     let message = alice_says(&state, chat, "отчёт").await;
     // Чужое сообщение — нет; деактивированный автор — тоже нет.
-    let carol = participant("carol");
-    let (status, _) = put_bytes(
-        &format!("/messages/{message}/files?name=x"),
-        &carol,
-        &state,
-        b"x",
-    )
-    .await;
+    let carol = participant(&state, "carol");
+    let (status, _) = carol
+        .put_bytes(format!("/messages/{message}/files?name=x"), b"x")
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let alice = alice();
-    let alice_id = user_id(&state, &alice).await;
-    post_json(
-        &format!("/users/{alice_id}/active"),
-        &admin(),
-        &state,
-        json!({"active": false}),
-    )
-    .await;
-    let (status, _) = put_bytes(
-        &format!("/messages/{message}/files?name=x"),
-        &alice,
-        &state,
-        b"x",
-    )
-    .await;
+    let alice = alice(&state);
+    let alice_id = alice.id().await;
+    admin(&state)
+        .post(
+            format!("/users/{alice_id}/active"),
+            json!({"active": false}),
+        )
+        .await;
+    let (status, _) = alice
+        .put_bytes(format!("/messages/{message}/files?name=x"), b"x")
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
 async fn user_uploads_file_to_own_personal_files() {
     let state = test_state(true).await;
-    let alice = alice();
-    let me = user_id(&state, &alice).await;
-    let (status, body) = put_bytes(
-        &format!("/files/user/{me}?path=notes.md"),
-        &alice,
-        &state,
-        b"# me",
-    )
-    .await;
+    let alice = alice(&state);
+    let me = alice.id().await;
+    let (status, body) = alice
+        .put_bytes(format!("/files/user/{me}?path=notes.md"), b"# me")
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (_, body) = get(&format!("/files/user/{me}"), &alice, &state).await;
+    let (_, body) = alice.get(format!("/files/user/{me}")).await;
     assert_eq!(entries(&body)[0]["name"], "notes.md");
 }
 
 #[tokio::test]
 async fn personal_files_of_user_are_not_visible_to_other_users() {
     let state = test_state(true).await;
-    let alice = alice();
-    let me = user_id(&state, &alice).await;
-    put_bytes(
-        &format!("/files/user/{me}?path=notes.md"),
-        &alice,
-        &state,
-        b"# me",
-    )
-    .await;
-    let bob = participant("bob");
-    let (status, _) = get(&format!("/files/user/{me}"), &bob, &state).await;
+    let alice = alice(&state);
+    let me = alice.id().await;
+    alice
+        .put_bytes(format!("/files/user/{me}?path=notes.md"), b"# me")
+        .await;
+    let bob = participant(&state, "bob");
+    let (status, _) = bob.get(format!("/files/user/{me}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = put_bytes(&format!("/files/user/{me}?path=x"), &bob, &state, b"x").await;
+    let (status, _) = bob
+        .put_bytes(format!("/files/user/{me}?path=x"), b"x")
+        .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -266,15 +227,15 @@ async fn personal_files_of_user_are_not_visible_to_other_users() {
 async fn upload_under_existing_name_overwrites_file() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = alice();
+    let alice = alice(&state);
     let uri = format!("/files/project/{project}?path=a.txt");
-    let (_, first) = put_bytes(&uri, &alice, &state, b"one").await;
-    let (_, second) = put_bytes(&uri, &alice, &state, b"two!").await;
+    let (_, first) = alice.put_bytes(&uri, b"one").await;
+    let (_, second) = alice.put_bytes(&uri, b"two!").await;
     let address = parse(&second)["address"].clone();
     assert_eq!(parse(&first)["address"], address);
     let (_, bytes) = get_raw(address.as_str().unwrap(), &state).await;
     assert_eq!(bytes, b"two!");
-    let (_, body) = get(&format!("/files/project/{project}"), &alice, &state).await;
+    let (_, body) = alice.get(format!("/files/project/{project}")).await;
     assert_eq!(entries(&body).len(), 1);
 }
 
@@ -282,22 +243,15 @@ async fn upload_under_existing_name_overwrites_file() {
 async fn file_cannot_be_deleted() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice = alice();
-    put_bytes(
-        &format!("/files/project/{project}?path=a.txt"),
-        &alice,
-        &state,
-        b"x",
-    )
-    .await;
-    let (status, _) = delete_json(
-        &format!("/files/project/{project}?path=a.txt"),
-        &admin(),
-        &state,
-    )
-    .await;
+    let alice = alice(&state);
+    alice
+        .put_bytes(format!("/files/project/{project}?path=a.txt"), b"x")
+        .await;
+    let (status, _) = admin(&state)
+        .delete(format!("/files/project/{project}?path=a.txt"))
+        .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-    let (_, body) = get(&format!("/files/project/{project}"), &alice, &state).await;
+    let (_, body) = alice.get(format!("/files/project/{project}")).await;
     assert_eq!(entries(&body).len(), 1);
 }
 
@@ -306,21 +260,17 @@ async fn file_cannot_be_deleted() {
 /// Файл проекта `docs/a.txt`: (адрес файла, адрес папки docs).
 async fn addressed_file(state: &AppState) -> (String, String) {
     let (project, _) = project_with_session(state).await;
-    let alice = alice();
-    let (_, body) = put_bytes(
-        &format!("/files/project/{project}?path=docs/a.txt"),
-        &alice,
-        state,
-        b"hello",
-    )
-    .await;
+    let alice = alice(state);
+    let (_, body) = alice
+        .put_bytes(
+            format!("/files/project/{project}?path=docs/a.txt"),
+            b"hello",
+        )
+        .await;
     let file_address = parse(&body)["address"].as_str().unwrap().to_string();
-    let (_, body) = get(
-        &format!("/files/project/{project}?path=docs"),
-        &alice,
-        state,
-    )
-    .await;
+    let (_, body) = alice
+        .get(format!("/files/project/{project}?path=docs"))
+        .await;
     let dir_address = parse(&body)["address"].as_str().unwrap().to_string();
     (file_address, dir_address)
 }
@@ -349,7 +299,7 @@ async fn address_opens_file_with_percent_and_cyrillic_in_name() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     let path = format!("/files/project/{project}?path=%D0%BE%D1%82%D1%87%D1%91%D1%82%20100%25.txt");
-    let (_, body) = put_bytes(&path, &alice(), &state, b"hello").await;
+    let (_, body) = alice(&state).put_bytes(&path, b"hello").await;
     assert_eq!(parse(&body)["name"], "отчёт 100%.txt");
     let address = parse(&body)["address"].as_str().unwrap().to_string();
     assert!(!address.contains(' '), "{address}");
@@ -395,7 +345,7 @@ async fn address_with_wrong_secret_part_opens_nothing() {
 async fn agent_on_station_uploads_file_to_project_files_with_aga() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let alice = user_id(&state, &alice()).await;
+    let alice = alice(&state).id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -406,12 +356,9 @@ async fn agent_on_station_uploads_file_to_project_files_with_aga() {
     )
     .await;
     assert!(ok, "{out}");
-    let (_, body) = get(
-        &format!("/files/project/{project}?path=docs"),
-        &participant("bob"),
-        &state,
-    )
-    .await;
+    let (_, body) = participant(&state, "bob")
+        .get(format!("/files/project/{project}?path=docs"))
+        .await;
     assert_eq!(entries(&body)[0]["name"], "plan.md");
 }
 
@@ -419,15 +366,14 @@ async fn agent_on_station_uploads_file_to_project_files_with_aga() {
 async fn agent_on_station_downloads_project_file_with_aga() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let alice_h = alice();
-    put_bytes(
-        &format!("/files/project/{project}?path=docs/a.txt"),
-        &alice_h,
-        &state,
-        b"from core",
-    )
-    .await;
-    let alice = user_id(&state, &alice_h).await;
+    let alice_h = alice(&state);
+    alice_h
+        .put_bytes(
+            format!("/files/project/{project}?path=docs/a.txt"),
+            b"from core",
+        )
+        .await;
+    let alice = alice_h.id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -445,15 +391,11 @@ async fn agent_on_station_downloads_project_file_with_aga() {
 async fn on_station_agent_addresses_files_by_paths_without_secret_part() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let alice_h = alice();
-    put_bytes(
-        &format!("/files/project/{project}?path=docs/a.txt"),
-        &alice_h,
-        &state,
-        b"x",
-    )
-    .await;
-    let alice = user_id(&state, &alice_h).await;
+    let alice_h = alice(&state);
+    alice_h
+        .put_bytes(format!("/files/project/{project}?path=docs/a.txt"), b"x")
+        .await;
+    let alice = alice_h.id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -472,7 +414,7 @@ async fn on_station_agent_addresses_files_by_paths_without_secret_part() {
 async fn agent_attaches_file_from_station_to_its_message() {
     let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
-    let alice = user_id(&state, &alice()).await;
+    let alice = alice(&state).id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -486,7 +428,9 @@ async fn agent_attaches_file_from_station_to_its_message() {
     let messages = state.chat_store.list_messages(chat).await.unwrap();
     let last = messages.last().unwrap();
     assert_eq!((last.author_id, last.origin.as_str()), (alice, "agent"));
-    let (_, body) = get(&format!("/chats/{chat}"), &participant("bob"), &state).await;
+    let (_, body) = participant(&state, "bob")
+        .get(format!("/chats/{chat}"))
+        .await;
     let detail = parse(&body)["messages"].clone();
     let msg = detail
         .as_array()
@@ -501,15 +445,11 @@ async fn agent_attaches_file_from_station_to_its_message() {
 async fn agent_reads_and_writes_personal_files_of_its_user() {
     let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
-    let alice_h = alice();
-    let alice = user_id(&state, &alice_h).await;
-    put_bytes(
-        &format!("/files/user/{alice}?path=todo.md"),
-        &alice_h,
-        &state,
-        b"- buy milk",
-    )
-    .await;
+    let alice_h = alice(&state);
+    let alice = alice_h.id().await;
+    alice_h
+        .put_bytes(format!("/files/user/{alice}?path=todo.md"), b"- buy milk")
+        .await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -521,7 +461,7 @@ async fn agent_reads_and_writes_personal_files_of_its_user() {
     .await;
     assert!(ok, "{out}");
     assert!(out.contains("- buy milk"), "{out}");
-    let (_, body) = get(&format!("/files/user/{alice}?path=notes"), &alice_h, &state).await;
+    let (_, body) = alice_h.get(format!("/files/user/{alice}?path=notes")).await;
     assert_eq!(entries(&body)[0]["name"], "n.md");
 }
 
@@ -529,16 +469,12 @@ async fn agent_reads_and_writes_personal_files_of_its_user() {
 async fn agent_does_not_see_personal_files_of_other_users() {
     let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;
-    let alice_h = alice();
-    let alice = user_id(&state, &alice_h).await;
-    put_bytes(
-        &format!("/files/user/{alice}?path=secret.md"),
-        &alice_h,
-        &state,
-        b"alice only",
-    )
-    .await;
-    let bob = user_id(&state, &participant("bob")).await;
+    let alice_h = alice(&state);
+    let alice = alice_h.id().await;
+    alice_h
+        .put_bytes(format!("/files/user/{alice}?path=secret.md"), b"alice only")
+        .await;
+    let bob = participant(&state, "bob").id().await;
     let core = serve(&state).await;
     // `me` агента bob — личные файлы bob: файлов alice там нет.
     let (ok, out) = on_station(&state, &core, bob, chat, "aga files ls me:").await;
@@ -553,7 +489,7 @@ async fn agent_does_not_see_personal_files_of_other_users() {
 async fn agent_of_user_outside_project_team_does_not_write_to_project_files() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let carol = user_id(&state, &participant("carol")).await;
+    let carol = participant(&state, "carol").id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -568,7 +504,7 @@ async fn agent_of_user_outside_project_team_does_not_write_to_project_files() {
         out.contains("запись запрещена: @carol не в команде проекта"),
         "{out}"
     );
-    let (_, body) = get(&format!("/files/project/{project}"), &alice(), &state).await;
+    let (_, body) = alice(&state).get(format!("/files/project/{project}")).await;
     assert!(entries(&body).is_empty(), "{body}");
 }
 

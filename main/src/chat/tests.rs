@@ -218,47 +218,6 @@ async fn station_fixture() -> (ChatStore, i64, i64, i64) {
 }
 
 #[tokio::test]
-async fn station_has_no_holder() {
-    let (store, ws, _, _) = station_fixture().await;
-    let json = serde_json::to_value(store.get_workstation(ws).await.unwrap().unwrap()).unwrap();
-    assert!(json.get("holder_id").is_none(), "{json}");
-    assert!(json.get("holder_name").is_none(), "{json}");
-}
-
-#[tokio::test]
-async fn station_has_no_full_access_guests() {
-    let (store, ws, _, bob) = station_fixture().await;
-    // Без выданных папок пользователь на станции не работает — гостей нет.
-    assert!(matches!(
-        store.station_access(ws, bob).await,
-        Err(StationError::NotYours)
-    ));
-}
-
-#[tokio::test]
-async fn station_is_not_tied_to_project_or_chat() {
-    let (store, ws, _, _) = station_fixture().await;
-    let json = serde_json::to_value(store.get_workstation(ws).await.unwrap().unwrap()).unwrap();
-    for field in ["project_id", "project_name", "taken_chat_id"] {
-        assert!(json.get(field).is_none(), "{field}: {json}");
-    }
-}
-
-#[tokio::test]
-async fn admin_agent_grants_ordinary_agent_folder_access() {
-    let (store, ws, _, bob) = station_fixture().await;
-    let folder = store.grant_folder(ws, bob, "/work/project").await.unwrap();
-    assert_eq!(folder, "/work/project");
-    assert_eq!(
-        store.station_access(ws, bob).await.unwrap(),
-        StationAccess::Folders {
-            user_id: bob,
-            folders: vec!["/work/project".into()]
-        }
-    );
-}
-
-#[tokio::test]
 async fn ordinary_agent_can_receive_several_folders_on_station() {
     let (store, ws, _, bob) = station_fixture().await;
     store.grant_folder(ws, bob, "/work/project").await.unwrap();

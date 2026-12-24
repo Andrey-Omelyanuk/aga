@@ -3,7 +3,6 @@
 
 use std::path::Path;
 
-use super::stations::{project_of, tool};
 use super::*;
 use crate::platform::ProjectAction;
 
@@ -40,12 +39,7 @@ fn commit(repo: &Path, file: &str, base: Option<&Path>) {
 }
 
 struct Fixture {
-    runtime: AgentRuntime,
-    alice: i64,
-    chat_id: i64,
-    project: i64,
-    platform: PlatformStore,
-    chat: ChatStore,
+    stand: Stand,
     /// Репозиторий проекта в ядре.
     core: std::path::PathBuf,
     /// Оригинал: пустой bare-репозиторий.
@@ -54,53 +48,37 @@ struct Fixture {
 
 /// Проект чата с git в ядре (`main` с одним коммитом) и пустым оригиналом.
 async fn with_original() -> Fixture {
-    let (runtime, alice, chat_id, platform, chat) = fixture("Готово").await;
-    let project = project_of(&chat, chat_id).await;
-    runtime.git.create(project).await.unwrap();
-    runtime
-        .git
-        .seed_files(project, &[("README.md", "app")])
-        .await
-        .unwrap();
-    platform.set_project_git(project).await.unwrap();
+    let stand = fixture("Готово").await;
+    let (project, host) = (stand.project, &stand.runtime.git);
+    host.create(project).await.unwrap();
+    let seeded = host.seed_files(project, &[("README.md", "app")]).await;
+    seeded.unwrap();
+    stand.platform.set_project_git(project).await.unwrap();
     let original = temp_path("original");
     std::fs::create_dir_all(&original).unwrap();
     git(&original, &["init", "-q", "--bare", "-b", "main"]);
-    platform
-        .set_project_external(project, Some(&original.to_string_lossy()), None)
-        .await
-        .unwrap();
+    let url = original.to_string_lossy();
+    let set = stand
+        .platform
+        .set_project_external(project, Some(&url), None);
+    set.await.unwrap();
     Fixture {
-        core: runtime.git.repo_path(project),
-        runtime,
-        alice,
-        chat_id,
-        project,
-        platform,
-        chat,
+        core: host.repo_path(project),
         original,
+        stand,
     }
 }
 
 impl Fixture {
     async fn call(&self, is_admin: bool, name: &str, args: Value) -> String {
-        tool(
-            &self.runtime,
-            self.alice,
-            self.chat_id,
-            is_admin,
-            name,
-            args,
-        )
-        .await
+        match is_admin {
+            true => self.stand.admin(name, args).await,
+            false => self.stand.ordinary(self.stand.alice, name, args).await,
+        }
     }
 
     async fn history(&self) -> Vec<(String, ProjectAction, String)> {
-        let entries = self.platform.project_history(self.project).await.unwrap();
-        entries
-            .into_iter()
-            .map(|e| (e.actor_name, e.action, e.detail))
-            .collect()
+        self.stand.history().await
     }
 }
 
@@ -190,16 +168,13 @@ async fn call_by_ordinary_agent_changes_nothing() {
 
 /// Что уходит модели: инструменты и инструкция прогона.
 async fn request_to_model(f: &Fixture, is_admin: bool) -> String {
+    let s = &f.stand;
     let (api_url, bodies) = mock_llm(vec!["Готово"]).await;
-    use_llm(&f.platform, &format!("admin-{is_admin}"), api_url).await;
-    let agent = f.platform.agent_for_user(f.alice).await.unwrap().unwrap();
-    f.platform
-        .set_agent_admin(agent.id, is_admin)
-        .await
-        .unwrap();
-    let bob = user_id(&f.chat, "bob").await;
-    let msg = say(&f.chat, f.chat_id, bob, "@alice привет").await;
-    assert!(f.runtime.handle_message(msg.id).await);
+    use_llm(&s.platform, &format!("admin-{is_admin}"), api_url).await;
+    let set = s.platform.set_agent_admin(s.agent().await, is_admin).await;
+    set.unwrap();
+    let msg = s.say(s.bob, "@alice привет").await;
+    assert!(s.handle(msg.id).await);
     let bodies = bodies.lock().unwrap();
     bodies[0].to_string()
 }
@@ -223,8 +198,9 @@ async fn only_admin_agent_knows_about_original() {
 async fn key_and_token_from_address_are_not_shown() {
     let f = with_original().await;
     let url = "http://tok-in-url@127.0.0.1:1/app.git";
-    f.platform
-        .set_project_external(f.project, Some(url), Some("s3cret-key"))
+    f.stand
+        .platform
+        .set_project_external(f.stand.project, Some(url), Some("s3cret-key"))
         .await
         .unwrap();
     for name in crate::workstation::EXTERNAL_TOOLS {
@@ -241,8 +217,9 @@ async fn key_and_token_from_address_are_not_shown() {
 #[tokio::test]
 async fn project_without_original_is_refused_with_reason() {
     let f = with_original().await;
-    f.platform
-        .set_project_external(f.project, None, None)
+    f.stand
+        .platform
+        .set_project_external(f.stand.project, None, None)
         .await
         .unwrap();
     let answer = f
@@ -255,8 +232,9 @@ async fn project_without_original_is_refused_with_reason() {
 async fn frozen_project_does_not_pull_from_original() {
     let f = with_original().await;
     commit(&f.original, "upstream.txt", Some(&f.core));
-    f.platform
-        .set_project_frozen(f.project, true)
+    f.stand
+        .platform
+        .set_project_frozen(f.stand.project, true)
         .await
         .unwrap();
     let before = head(&f.core, "main");

@@ -5,16 +5,16 @@ use super::*;
 use crate::chat::StationAccess;
 use crate::scope::{station_command, CoreAccess};
 
-pub(super) fn admin() -> HeaderMap {
-    auth_headers("root", &["admin"])
+pub(super) fn admin(state: &AppState) -> Client {
+    signed_in(state, "root", &["admin"])
 }
 
-pub(super) fn participant(name: &str) -> HeaderMap {
-    auth_headers(name, &["participant"])
+pub(super) fn participant(state: &AppState, name: &str) -> Client {
+    signed_in(state, name, &["participant"])
 }
 
-pub(super) fn alice() -> HeaderMap {
-    participant("alice")
+pub(super) fn alice(state: &AppState) -> Client {
+    participant(state, "alice")
 }
 
 /// Пустой внешний репозиторий в папке `dir`; возвращает его путь.
@@ -30,20 +30,9 @@ pub(super) fn external_repo(dir: &std::path::Path) -> String {
 
 /// Проект alice (без git), её сессия по нему. (проект, чат сессии)
 pub(super) async fn project_with_session(state: &AppState) -> (i64, i64) {
-    let team = create_team(&alice(), state).await;
-    let (status, body) = post_json(
-        "/projects",
-        &alice(),
-        state,
-        json!({"name": "app", "team_id": team}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let project = parse(&body)["id"].as_i64().unwrap();
-    let (status, body) =
-        post_json("/sessions", &alice(), state, json!({"project_id": project})).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    (project, parse(&body)["id"].as_i64().unwrap())
+    let alice = alice(state);
+    let project = alice.project("app", alice.team().await).await;
+    (project, alice.session(project).await)
 }
 
 /// Ядро на случайном порту.

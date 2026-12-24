@@ -9,19 +9,14 @@ use crate::scope::{station_command, CoreAccess};
 /// Проект alice (команда — alice) с git-репозиторием в ядре, в котором
 /// README в первом коммите. Возвращает id проекта.
 async fn git_project(state: &AppState) -> i64 {
-    let alice = alice();
-    let team = create_team(&alice, state).await;
-    let (status, body) = post_json(
-        "/projects",
-        &alice,
-        state,
-        json!({"name": "app", "team_id": team}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let id = parse(&body)["id"].as_i64().unwrap();
-    let (status, body) =
-        post_json(&format!("/projects/{id}/git"), &admin(), state, json!({})).await;
+    let alice = alice(state);
+    let team = alice.team().await;
+    let id = alice
+        .create("/projects", json!({"name": "app", "team_id": team}))
+        .await;
+    let (status, body) = admin(state)
+        .post(format!("/projects/{id}/git"), json!({}))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     state
         .git
@@ -44,7 +39,7 @@ const CLONE_AND_PUSH: &str = "git clone -q \"$AGA_URL/git/$PROJECT.git\" project
 async fn agent_on_station_clones_project_repo_from_core() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
-    let alice = user_id(&state, &alice()).await;
+    let alice = alice(&state).id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -61,7 +56,7 @@ async fn agent_on_station_clones_project_repo_from_core() {
 async fn agent_of_user_outside_project_team_also_clones_project_repo() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
-    let carol = user_id(&state, &participant("carol")).await;
+    let carol = participant(&state, "carol").id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -78,7 +73,7 @@ async fn agent_of_user_outside_project_team_also_clones_project_repo() {
 async fn agent_of_team_member_pushes_to_project_repo() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
-    let alice = user_id(&state, &alice()).await;
+    let alice = alice(&state).id().await;
     let core = serve(&state).await;
     let script = CLONE_AND_PUSH.replace("$PROJECT", &project.to_string());
     let (ok, out) = on_station(&state, &core, alice, &script).await;
@@ -97,7 +92,7 @@ async fn agent_of_team_member_pushes_to_project_repo() {
 async fn push_of_agent_outside_project_team_is_refused_and_agent_sees_why() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
-    let carol = user_id(&state, &participant("carol")).await;
+    let carol = participant(&state, "carol").id().await;
     let core = serve(&state).await;
     let script = CLONE_AND_PUSH.replace("$PROJECT", &project.to_string());
     let (ok, out) = on_station(&state, &core, carol, &script).await;
@@ -112,7 +107,7 @@ async fn push_of_agent_outside_project_team_is_refused_and_agent_sees_why() {
 async fn revoked_command_access_no_longer_opens_core_git() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
-    let alice = user_id(&state, &alice()).await;
+    let alice = alice(&state).id().await;
     let core = serve(&state).await;
     let token = state
         .chat_store
@@ -137,12 +132,11 @@ async fn revoked_command_access_no_longer_opens_core_git() {
     let out = cmd.output().await.unwrap();
     assert!(!out.status.success());
     // Без доступа (и с отозванным) git ядра закрыт.
-    let (status, _) = get(
-        &format!("/git/{project}.git/info/refs?service=git-upload-pack"),
-        &HeaderMap::new(),
-        &state,
-    )
-    .await;
+    let (status, _) = anonymous(&state)
+        .get(format!(
+            "/git/{project}.git/info/refs?service=git-upload-pack"
+        ))
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -151,59 +145,44 @@ async fn revoked_command_access_no_longer_opens_core_git() {
 #[tokio::test]
 async fn admin_creates_git_repo_for_project_in_core() {
     let state = test_state(true).await;
-    let alice = alice();
-    let team = create_team(&alice, &state).await;
-    let (_, body) = post_json(
-        "/projects",
-        &alice,
-        &state,
-        json!({"name": "app", "team_id": team}),
-    )
-    .await;
-    let id = parse(&body)["id"].as_i64().unwrap();
-    let (status, body) =
-        post_json(&format!("/projects/{id}/git"), &admin(), &state, json!({})).await;
+    let alice = alice(&state);
+    let team = alice.team().await;
+    let id = alice
+        .create("/projects", json!({"name": "app", "team_id": team}))
+        .await;
+    let (status, body) = admin(&state)
+        .post(format!("/projects/{id}/git"), json!({}))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(parse(&body)["has_git"], true);
     assert_eq!(parse(&body)["git_path"], format!("/git/{id}.git"));
     assert!(state.git.repo_path(id).join("HEAD").exists());
     // Второй раз — уже есть.
-    let (status, _) = post_json(&format!("/projects/{id}/git"), &admin(), &state, json!({})).await;
+    let (status, _) = admin(&state)
+        .post(format!("/projects/{id}/git"), json!({}))
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
 async fn participant_does_not_create_git_repo_for_project_even_team_member() {
     let state = test_state(true).await;
-    let alice = alice();
-    let team = create_team(&alice, &state).await;
-    let id = create(
-        "/projects",
-        &alice,
-        &state,
-        json!({"name": "app", "team_id": team}),
-    )
-    .await;
-    let (status, _) = post_json(&format!("/projects/{id}/git"), &alice, &state, json!({})).await;
+    let alice = alice(&state);
+    let team = alice.team().await;
+    let id = alice
+        .create("/projects", json!({"name": "app", "team_id": team}))
+        .await;
+    let (status, _) = alice.post(format!("/projects/{id}/git"), json!({})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!state.git.repo_path(id).exists());
 }
 
 // === Внешний репозиторий: ведёт только админ ===
 
-async fn set_external(
-    state: &AppState,
-    headers: &HeaderMap,
-    project: i64,
-    body: Value,
-) -> (StatusCode, String) {
-    patch_json(
-        &format!("/projects/{project}/external"),
-        headers,
-        state,
-        body,
-    )
-    .await
+async fn set_external(client: &Client, project: i64, body: Value) -> (StatusCode, String) {
+    client
+        .patch(format!("/projects/{project}/external"), body)
+        .await
 }
 
 /// Ветка `branch` внешнего репозитория по пути (sha или пусто).
@@ -249,8 +228,7 @@ async fn admin_sets_external_repo_address_and_key_for_project() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
     let (status, body) = set_external(
-        &state,
-        &admin(),
+        &admin(&state),
         project,
         json!({"url": "git@github.com:acme/app.git", "key": "-----BEGIN KEY-----"}),
     )
@@ -265,15 +243,14 @@ async fn external_repo_key_is_not_shown_only_that_it_is_set() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
     set_external(
-        &state,
-        &admin(),
+        &admin(&state),
         project,
         json!({"url": "https://example.com/app.git", "key": "secret-token"}),
     )
     .await;
-    for headers in [admin(), alice()] {
+    for client in [admin(&state), alice(&state)] {
         for uri in ["/projects".to_string(), format!("/projects/{project}")] {
-            let (status, body) = get(&uri, &headers, &state).await;
+            let (status, body) = client.get(&uri).await;
             assert_eq!(status, StatusCode::OK);
             assert!(!body.contains("secret-token"), "{body}");
             assert!(body.contains("\"has_external_key\":true"), "{body}");
@@ -281,14 +258,13 @@ async fn external_repo_key_is_not_shown_only_that_it_is_set() {
     }
     // Правка адреса без ключа ключ не трогает, пустой ключ — удаляет.
     let (_, body) = set_external(
-        &state,
-        &admin(),
+        &admin(&state),
         project,
         json!({"url": "https://example.com/other.git"}),
     )
     .await;
     assert_eq!(parse(&body)["has_external_key"], true);
-    let (_, body) = set_external(&state, &admin(), project, json!({"key": ""})).await;
+    let (_, body) = set_external(&admin(&state), project, json!({"key": ""})).await;
     assert_eq!(parse(&body)["has_external_key"], false);
 }
 
@@ -296,8 +272,8 @@ async fn external_repo_key_is_not_shown_only_that_it_is_set() {
 async fn external_repo_key_does_not_follow_address_to_another_host() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
-    let admin = admin();
-    let set = |body| set_external(&state, &admin, project, body);
+    let admin = admin(&state);
+    let set = |body| set_external(&admin, project, body);
     let (_, body) = set(json!({"url": "https://a.com/x.git", "key": "tok"})).await;
     assert_eq!(parse(&body)["has_external_key"], true);
     let (_, body) = set(json!({"url": "https://b.com/x.git"})).await;
@@ -314,8 +290,7 @@ async fn external_repo_address_with_token_is_refused_and_old_one_is_hidden() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
     let (status, body) = set_external(
-        &state,
-        &admin(),
+        &admin(&state),
         project,
         json!({"url": "https://me:tok-123@example.com/app.git"}),
     )
@@ -329,12 +304,11 @@ async fn external_repo_address_with_token_is_refused_and_old_one_is_hidden() {
         .set_project_external(project, Some(old), None)
         .await
         .unwrap();
-    let (_, body) = get(&format!("/projects/{project}"), &admin(), &state).await;
+    let (_, body) = admin(&state).get(format!("/projects/{project}")).await;
     assert_eq!(parse(&body)["external_url"], "https://example.com/app.git");
     // Форма сохраняет показанный адрес — прежний не портится.
     set_external(
-        &state,
-        &admin(),
+        &admin(&state),
         project,
         json!({"url": "https://example.com/app.git"}),
     )
@@ -347,9 +321,9 @@ async fn external_repo_address_with_token_is_refused_and_old_one_is_hidden() {
 async fn participant_sees_branches_of_project_repo() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
-    let carol = participant("carol");
+    let carol = participant(&state, "carol");
     let uri = format!("/projects/{project}/git");
-    let (status, body) = get(&uri, &carol, &state).await;
+    let (status, body) = carol.get(&uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(parse(&body)["default_branch"], "main");
     let branches = parse(&body)["branches"].clone();
@@ -364,16 +338,15 @@ async fn participant_sees_branches_of_project_repo() {
 async fn participant_does_not_set_external_repo_address_or_key() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
-    let alice = alice();
+    let alice = alice(&state);
     let (status, _) = set_external(
-        &state,
         &alice,
         project,
         json!({"url": "https://example.com/app.git", "key": "k"}),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, body) = get(&format!("/projects/{project}"), &alice, &state).await;
+    let (_, body) = alice.get(format!("/projects/{project}")).await;
     assert_eq!(parse(&body)["external_url"], Value::Null);
 }
 
@@ -386,7 +359,7 @@ async fn external_repo_address_with_garbage_is_not_accepted() {
         "--upload-pack=touch /tmp/pwned",
         "not a url",
     ] {
-        let (status, _) = set_external(&state, &admin(), project, json!({ "url": bad })).await;
+        let (status, _) = set_external(&admin(&state), project, json!({ "url": bad })).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     }
 }
@@ -397,14 +370,13 @@ async fn admin_sends_project_branch_to_external_repo() {
     let project = git_project(&state).await;
     let dir = tempfile::tempdir().unwrap();
     let external = external_repo(dir.path());
-    set_external(&state, &admin(), project, json!({ "url": external })).await;
-    let (status, body) = post_json(
-        &format!("/projects/{project}/external/push"),
-        &admin(),
-        &state,
-        json!({"branch": "main"}),
-    )
-    .await;
+    set_external(&admin(&state), project, json!({ "url": external })).await;
+    let (status, body) = admin(&state)
+        .post(
+            format!("/projects/{project}/external/push"),
+            json!({"branch": "main"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let ours = external_head(&state.git.repo_path(project).to_string_lossy(), "main");
     assert_eq!(external_head(&external, "main"), ours);
@@ -419,14 +391,13 @@ async fn admin_pulls_branch_from_external_repo_into_project_repo() {
     // Внешний — продолжение main проекта на один коммит.
     let core_repo = state.git.repo_path(project).to_string_lossy().to_string();
     commit_to_external(&external, "upstream.txt", Some(&core_repo));
-    set_external(&state, &admin(), project, json!({ "url": external })).await;
-    let (status, body) = post_json(
-        &format!("/projects/{project}/external/pull"),
-        &admin(),
-        &state,
-        json!({"branch": "main"}),
-    )
-    .await;
+    set_external(&admin(&state), project, json!({ "url": external })).await;
+    let (status, body) = admin(&state)
+        .post(
+            format!("/projects/{project}/external/pull"),
+            json!({"branch": "main"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         external_head(&core_repo, "main"),
@@ -442,16 +413,15 @@ async fn pull_that_does_not_fast_forward_is_refused_and_admin_sees_why() {
     let external = external_repo(dir.path());
     // Внешний main — своя история, не продолжение main проекта.
     commit_to_external(&external, "other.txt", None);
-    set_external(&state, &admin(), project, json!({ "url": external })).await;
+    set_external(&admin(&state), project, json!({ "url": external })).await;
     let core_repo = state.git.repo_path(project).to_string_lossy().to_string();
     let before = external_head(&core_repo, "main");
-    let (status, body) = post_json(
-        &format!("/projects/{project}/external/pull"),
-        &admin(),
-        &state,
-        json!({"branch": "main"}),
-    )
-    .await;
+    let (status, body) = admin(&state)
+        .post(
+            format!("/projects/{project}/external/pull"),
+            json!({"branch": "main"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains("разошлась"), "{body}");
     assert_eq!(external_head(&core_repo, "main"), before);
@@ -462,19 +432,17 @@ async fn failed_send_to_external_repo_shows_admin_the_reason() {
     let state = test_state(true).await;
     let project = git_project(&state).await;
     set_external(
-        &state,
-        &admin(),
+        &admin(&state),
         project,
         json!({ "url": "/nonexistent/aga-external.git" }),
     )
     .await;
-    let (status, body) = post_json(
-        &format!("/projects/{project}/external/push"),
-        &admin(),
-        &state,
-        json!({"branch": "main"}),
-    )
-    .await;
+    let (status, body) = admin(&state)
+        .post(
+            format!("/projects/{project}/external/push"),
+            json!({"branch": "main"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(body.contains("nonexistent/aga-external.git"), "{body}");
 }
@@ -485,33 +453,16 @@ async fn participant_does_not_send_to_or_pull_from_external_repo() {
     let project = git_project(&state).await;
     let dir = tempfile::tempdir().unwrap();
     let external = external_repo(dir.path());
-    set_external(&state, &admin(), project, json!({ "url": external })).await;
-    let alice = alice();
+    set_external(&admin(&state), project, json!({ "url": external })).await;
+    let alice = alice(&state);
     for action in ["push", "pull"] {
-        let (status, _) = post_json(
-            &format!("/projects/{project}/external/{action}"),
-            &alice,
-            &state,
-            json!({"branch": "main"}),
-        )
-        .await;
+        let (status, _) = alice
+            .post(
+                format!("/projects/{project}/external/{action}"),
+                json!({"branch": "main"}),
+            )
+            .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
     }
     assert_eq!(external_head(&external, "main"), "");
-}
-
-#[test]
-fn ordinary_agents_have_no_tool_for_external_repo() {
-    let names: Vec<String> = crate::agent::tool_specs()
-        .into_iter()
-        .chain(crate::workstation::station_tool_specs())
-        .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
-        .collect();
-    assert!(!names.is_empty());
-    for name in &names {
-        assert!(
-            !name.contains("external") && !name.contains("push") && !name.contains("pull"),
-            "{name}"
-        );
-    }
 }

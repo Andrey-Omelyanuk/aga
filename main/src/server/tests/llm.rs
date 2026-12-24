@@ -6,7 +6,7 @@ use super::*;
 #[tokio::test]
 async fn llm_connection_generation_params_validated_and_returned() {
     let state = test_state(true).await;
-    let admin = auth_headers("bob", &["admin"]);
+    let admin = admin(&state);
     let base = |extra: Value| {
         let mut v = json!({"name": "o", "api_url": "http://l/v1", "model_name": "m"});
         v.as_object_mut()
@@ -20,16 +20,15 @@ async fn llm_connection_generation_params_validated_and_returned() {
         json!({"temperature": 2.5}),
         json!({"temperature": -0.1}),
     ] {
-        let (status, _) = post_json("/llms", &admin, &state, base(bad.clone())).await;
+        let (status, _) = admin.post("/llms", base(bad.clone())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     }
-    let (status, body) = post_json(
-        "/llms",
-        &admin,
-        &state,
-        base(json!({"max_tokens": 8192, "temperature": 0.2})),
-    )
-    .await;
+    let (status, body) = admin
+        .post(
+            "/llms",
+            base(json!({"max_tokens": 8192, "temperature": 0.2})),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"max_tokens\":8192"), "{body}");
     assert!(body.contains("\"temperature\":0.2"), "{body}");
@@ -38,19 +37,18 @@ async fn llm_connection_generation_params_validated_and_returned() {
 #[tokio::test]
 async fn created_llm_connection_listed_via_api() {
     let state = test_state(true).await;
-    let headers = auth_headers("bob", &["admin"]);
-    let (status, body) = post_json(
-        "/llms",
-        &headers,
-        &state,
-        json!({
-            "name": "ollama",
-            "api_url": "http://llm:11434/v1",
-            "api_key": "secret-key",
-            "model_name": "qwen3:0.6b"
-        }),
-    )
-    .await;
+    let admin = admin(&state);
+    let (status, body) = admin
+        .post(
+            "/llms",
+            json!({
+                "name": "ollama",
+                "api_url": "http://llm:11434/v1",
+                "api_key": "secret-key",
+                "model_name": "qwen3:0.6b"
+            }),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("ollama"));
     assert!(body.contains("http://llm:11434/v1"));
@@ -60,8 +58,8 @@ async fn created_llm_connection_listed_via_api() {
     assert!(body.contains("\"has_api_key\":true"), "{body}");
     // Созданное подключение видно в списке любому участнику: название,
     // url и модель, но не ключ.
-    let alice = alice();
-    let (status, body) = get("/llms", &alice, &state).await;
+    let alice = alice(&state);
+    let (status, body) = alice.get("/llms").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("ollama"));
     assert!(body.contains("http://llm:11434/v1"));
@@ -76,33 +74,29 @@ async fn created_llm_connection_listed_via_api() {
 #[tokio::test]
 async fn updated_llm_connection_changes_url_and_key_via_api() {
     let state = test_state(true).await;
-    let headers = auth_headers("bob", &["admin"]);
-    let (status, body) = post_json(
-        "/llms",
-        &headers,
-        &state,
-        json!({
-            "name": "ollama",
-            "api_url": "http://old/v1",
-            "api_key": "old-key",
-            "model_name": "qwen3:0.6b"
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let id = parse(&body)["id"].as_i64().unwrap();
-    let (status, body) = patch_json(
-        &format!("/llms/{id}"),
-        &headers,
-        &state,
-        json!({
-            "name": "ollama2",
-            "api_url": "http://new/v1",
-            "api_key": "new-key",
-            "model_name": "qwen3:1b"
-        }),
-    )
-    .await;
+    let admin = admin(&state);
+    let id = admin
+        .create(
+            "/llms",
+            json!({
+                "name": "ollama",
+                "api_url": "http://old/v1",
+                "api_key": "old-key",
+                "model_name": "qwen3:0.6b"
+            }),
+        )
+        .await;
+    let (status, body) = admin
+        .patch(
+            format!("/llms/{id}"),
+            json!({
+                "name": "ollama2",
+                "api_url": "http://new/v1",
+                "api_key": "new-key",
+                "model_name": "qwen3:1b"
+            }),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("http://new/v1"));
     assert!(!body.contains("new-key"), "{body}");
@@ -119,32 +113,30 @@ async fn updated_llm_connection_changes_url_and_key_via_api() {
     };
     assert_eq!(key(state.clone()).await.as_deref(), Some("new-key"));
     // Форма правки ключа не знает: без поля (или null) ключ остаётся.
-    let (status, _) = patch_json(
-        &format!("/llms/{id}"),
-        &headers,
-        &state,
-        json!({
-            "name": "ollama2",
-            "api_url": "http://new/v1",
-            "model_name": "qwen3:1b"
-        }),
-    )
-    .await;
+    let (status, _) = admin
+        .patch(
+            format!("/llms/{id}"),
+            json!({
+                "name": "ollama2",
+                "api_url": "http://new/v1",
+                "model_name": "qwen3:1b"
+            }),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(key(state.clone()).await.as_deref(), Some("new-key"));
     // Пустая строка — удалить ключ.
-    let (status, body) = patch_json(
-        &format!("/llms/{id}"),
-        &headers,
-        &state,
-        json!({
-            "name": "ollama2",
-            "api_url": "http://new/v1",
-            "api_key": "",
-            "model_name": "qwen3:1b"
-        }),
-    )
-    .await;
+    let (status, body) = admin
+        .patch(
+            format!("/llms/{id}"),
+            json!({
+                "name": "ollama2",
+                "api_url": "http://new/v1",
+                "api_key": "",
+                "model_name": "qwen3:1b"
+            }),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"has_api_key\":false"), "{body}");
     assert_eq!(key(state.clone()).await, None);
@@ -153,115 +145,92 @@ async fn updated_llm_connection_changes_url_and_key_via_api() {
 #[tokio::test]
 async fn deleted_llm_connection_disappears_from_list_via_api() {
     let state = test_state(true).await;
-    let headers = auth_headers("bob", &["admin"]);
-    let (status, body) = post_json(
-        "/llms",
-        &headers,
-        &state,
-        json!({
-            "name": "ollama",
-            "api_url": "http://llm:11434/v1",
-            "api_key": null,
-            "model_name": "qwen3:0.6b"
-        }),
-    )
-    .await;
+    let admin = admin(&state);
+    let id = admin
+        .create(
+            "/llms",
+            json!({
+                "name": "ollama",
+                "api_url": "http://llm:11434/v1",
+                "api_key": null,
+                "model_name": "qwen3:0.6b"
+            }),
+        )
+        .await;
+    let (status, _) = admin.delete(format!("/llms/{id}")).await;
     assert_eq!(status, StatusCode::OK);
-    let id = parse(&body)["id"].as_i64().unwrap();
-    let (status, _) = delete_json(&format!("/llms/{id}"), &headers, &state).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, body) = get("/llms", &headers, &state).await;
+    let (status, body) = admin.get("/llms").await;
     assert_eq!(status, StatusCode::OK);
     assert!(!body.contains("ollama"));
-    let (status, _) = delete_json(&format!("/llms/{id}"), &headers, &state).await;
+    let (status, _) = admin.delete(format!("/llms/{id}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn llm_connections_require_authentication() {
     let state = test_state(true).await;
-    let headers = HeaderMap::new();
-    let (status, _) = get("/llms", &headers, &state).await;
+    let client = anonymous(&state);
+    let (status, _) = client.get("/llms").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = post_json(
-        "/llms",
-        &headers,
-        &state,
-        json!({
-            "name": "ollama",
-            "api_url": "http://llm:11434/v1",
-            "api_key": null,
-            "model_name": "qwen3:0.6b"
-        }),
-    )
-    .await;
+    let (status, _) = client
+        .post(
+            "/llms",
+            json!({
+                "name": "ollama",
+                "api_url": "http://llm:11434/v1",
+                "api_key": null,
+                "model_name": "qwen3:0.6b"
+            }),
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn default_llm_set_and_cleared_via_api() {
     let state = test_state(true).await;
-    let headers = auth_headers("bob", &["admin"]);
-    let (status, body) = post_json(
-        "/llms",
-        &headers,
-        &state,
-        json!({
-            "name": "ollama",
-            "api_url": "http://llm:11434/v1",
-            "api_key": null,
-            "model_name": "qwen3:0.6b"
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let id = parse(&body)["id"].as_i64().unwrap();
+    let admin = admin(&state);
+    let id = admin
+        .create(
+            "/llms",
+            json!({
+                "name": "ollama",
+                "api_url": "http://llm:11434/v1",
+                "api_key": null,
+                "model_name": "qwen3:0.6b"
+            }),
+        )
+        .await;
     // Выбор дефолтной LLM: подключение отмечено, снять выбор можно.
-    let (status, body) = post_json(
-        "/settings/llm-default",
-        &headers,
-        &state,
-        json!({ "llm_id": id }),
-    )
-    .await;
+    let (status, body) = admin
+        .post("/settings/llm-default", json!({ "llm_id": id }))
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("ollama"));
-    let (status, body) = get("/llms", &headers, &state).await;
+    let (status, body) = admin.get("/llms").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"is_default\":true"));
-    let (status, body) = post_json(
-        "/settings/llm-default",
-        &headers,
-        &state,
-        json!({ "llm_id": null }),
-    )
-    .await;
+    let (status, body) = admin
+        .post("/settings/llm-default", json!({ "llm_id": null }))
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "null");
-    let (status, body) = get("/llms", &headers, &state).await;
+    let (status, body) = admin.get("/llms").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"is_default\":false"));
     // Несуществующее подключение дефолтным не становится.
-    let (status, _) = post_json(
-        "/settings/llm-default",
-        &headers,
-        &state,
-        json!({ "llm_id": 9999 }),
-    )
-    .await;
+    let (status, _) = admin
+        .post("/settings/llm-default", json!({ "llm_id": 9999 }))
+        .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn default_llm_requires_authentication() {
     let state = test_state(true).await;
-    let headers = HeaderMap::new();
-    let (status, _) = post_json(
-        "/settings/llm-default",
-        &headers,
-        &state,
-        json!({ "llm_id": null }),
-    )
-    .await;
+    let client = anonymous(&state);
+    let (status, _) = client
+        .post("/settings/llm-default", json!({ "llm_id": null }))
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

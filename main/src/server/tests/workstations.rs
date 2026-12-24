@@ -5,9 +5,9 @@ use super::*;
 #[tokio::test]
 async fn workstations_listed_with_state() {
     let state = test_state(true).await;
-    let headers = alice();
+    let alice = alice(&state);
     state.chat_store.create_workstation("ws-1").await.unwrap();
-    let (status, body) = get("/workstations", &headers, &state).await;
+    let (status, body) = alice.get("/workstations").await;
     assert_eq!(status, StatusCode::OK);
     let workstations: Vec<Value> = serde_json::from_str(&body).unwrap();
     assert_eq!(workstations.len(), 1);
@@ -19,10 +19,11 @@ async fn workstations_listed_with_state() {
 async fn station_list_has_no_holder_guests_or_project() {
     let state = test_state(true).await;
     state.chat_store.create_workstation("ws-1").await.unwrap();
-    let (_, body) = get("/workstations", &admin(), &state).await;
+    let (_, body) = admin(&state).get("/workstations").await;
     let list: Vec<Value> = serde_json::from_str(&body).unwrap();
     for field in [
         "holder_id",
+        "holder_name",
         "guests",
         "project_id",
         "project_name",
@@ -38,18 +39,18 @@ async fn human_admin_does_not_manage_stations_and_asks_admin_agent() {
     let ws = state.chat_store.create_workstation("ws-1").await.unwrap();
     // Человек-админ сам станции не создаёт, не удаляет, не отпускает и не
     // помечает упавшими — это работа агента-админа по просьбе.
-    let (status, _) = post_json("/workstations", &admin(), &state, json!({"name": "w1"})).await;
+    let (status, _) = admin(&state)
+        .post("/workstations", json!({"name": "w1"}))
+        .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-    let (status, _) = delete_json(&format!("/workstations/{}", ws.id), &admin(), &state).await;
+    let (status, _) = admin(&state)
+        .delete(format!("/workstations/{}", ws.id))
+        .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     for action in ["release", "down"] {
-        let (status, _) = post_json(
-            &format!("/workstations/{}/{action}", ws.id),
-            &admin(),
-            &state,
-            json!({}),
-        )
-        .await;
+        let (status, _) = admin(&state)
+            .post(format!("/workstations/{}/{action}", ws.id), json!({}))
+            .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
     }
     assert!(state
@@ -63,19 +64,16 @@ async fn human_admin_does_not_manage_stations_and_asks_admin_agent() {
 #[tokio::test]
 async fn workstation_tree_requires_authentication() {
     let state = test_state(true).await;
-    let (status, _) = get("/workstations/1/tree", &HeaderMap::new(), &state).await;
+    let (status, _) = anonymous(&state).get("/workstations/1/tree").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn workstation_file_requires_authentication() {
     let state = test_state(true).await;
-    let (status, _) = get(
-        "/workstations/1/file?path=README.md",
-        &HeaderMap::new(),
-        &state,
-    )
-    .await;
+    let (status, _) = anonymous(&state)
+        .get("/workstations/1/file?path=README.md")
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -83,9 +81,9 @@ async fn workstation_file_requires_authentication() {
 async fn participant_browses_any_workstation_content() {
     let mut state = test_state(true).await;
     state.cluster.kubectl = "/nonexistent-kubectl".into();
-    let headers = alice();
+    let alice = alice(&state);
     state.chat_store.create_workstation("ws-1").await.unwrap();
-    let (status, _) = get("/workstations/1/tree", &headers, &state).await;
+    let (status, _) = alice.get("/workstations/1/tree").await;
     assert_ne!(status, StatusCode::UNAUTHORIZED);
     assert_ne!(status, StatusCode::FORBIDDEN);
 }
@@ -93,37 +91,36 @@ async fn participant_browses_any_workstation_content() {
 #[tokio::test]
 async fn missing_workstation_content_returns_not_found() {
     let state = test_state(true).await;
-    let headers = alice();
-    let (status, _) = get("/workstations/99/tree", &headers, &state).await;
+    let alice = alice(&state);
+    let (status, _) = alice.get("/workstations/99/tree").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn no_write_route_for_project_files() {
     let state = test_state(true).await;
-    let headers = alice();
-    let (status, _) = post_json(
-        "/workstations/1/file",
-        &headers,
-        &state,
-        json!({"path": "README.md", "content": "x"}),
-    )
-    .await;
+    let alice = alice(&state);
+    let (status, _) = alice
+        .post(
+            "/workstations/1/file",
+            json!({"path": "README.md", "content": "x"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[tokio::test]
 async fn workstation_changes_requires_authentication() {
     let state = test_state(true).await;
-    let (status, _) = get("/workstations/1/changes", &HeaderMap::new(), &state).await;
+    let (status, _) = anonymous(&state).get("/workstations/1/changes").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn missing_workstation_changes_returns_not_found() {
     let state = test_state(true).await;
-    let headers = alice();
-    let (status, _) = get("/workstations/99/changes", &headers, &state).await;
+    let alice = alice(&state);
+    let (status, _) = alice.get("/workstations/99/changes").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -131,9 +128,9 @@ async fn missing_workstation_changes_returns_not_found() {
 async fn participant_browses_any_workstation_changes() {
     let mut state = test_state(true).await;
     state.cluster.kubectl = "/nonexistent-kubectl".into();
-    let headers = alice();
+    let alice = alice(&state);
     state.chat_store.create_workstation("ws-1").await.unwrap();
-    let (status, _) = get("/workstations/1/changes", &headers, &state).await;
+    let (status, _) = alice.get("/workstations/1/changes").await;
     assert_ne!(status, StatusCode::UNAUTHORIZED);
     assert_ne!(status, StatusCode::FORBIDDEN);
 }
@@ -141,40 +138,31 @@ async fn participant_browses_any_workstation_changes() {
 #[tokio::test]
 async fn no_write_route_for_changes() {
     let state = test_state(true).await;
-    let headers = alice();
-    let (status, _) = post_json(
-        "/workstations/1/changes",
-        &headers,
-        &state,
-        json!({"message": "push"}),
-    )
-    .await;
+    let alice = alice(&state);
+    let (status, _) = alice
+        .post("/workstations/1/changes", json!({"message": "push"}))
+        .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[tokio::test]
 async fn person_opens_session_by_project_without_choosing_station() {
     let state = test_state(true).await;
-    let alice = alice();
-    let team = create_team(&alice, &state).await;
-    let project_id = create(
-        "/projects",
-        &alice,
-        &state,
-        json!({"name": "s", "team_id": team}),
-    )
-    .await;
-    let (status, body) = post_json(
-        "/sessions",
-        &alice,
-        &state,
-        json!({"project_id": project_id, "title": "фича"}),
-    )
-    .await;
+    let alice = alice(&state);
+    let team = alice.team().await;
+    let project_id = alice
+        .create("/projects", json!({"name": "s", "team_id": team}))
+        .await;
+    let (status, body) = alice
+        .post(
+            "/sessions",
+            json!({"project_id": project_id, "title": "фича"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parse(&body)["project_id"], project_id);
     assert_eq!(parse(&body)["title"], "фича");
-    let (status, _) = post_json("/sessions", &alice, &state, json!({"project_id": 999})).await;
+    let (status, _) = alice.post("/sessions", json!({"project_id": 999})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -187,22 +175,14 @@ async fn opening_session_neither_takes_station_nor_deploys_project() {
         .set_workstation_state(ws.id, "ready")
         .await
         .unwrap();
-    let alice = alice();
-    let team = create_team(&alice, &state).await;
-    let project_id = create(
-        "/projects",
-        &alice,
-        &state,
-        json!({"name": "s", "team_id": team}),
-    )
-    .await;
-    let (status, body) = post_json(
-        "/sessions",
-        &alice,
-        &state,
-        json!({"project_id": project_id}),
-    )
-    .await;
+    let alice = alice(&state);
+    let team = alice.team().await;
+    let project_id = alice
+        .create("/projects", json!({"name": "s", "team_id": team}))
+        .await;
+    let (status, body) = alice
+        .post("/sessions", json!({"project_id": project_id}))
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert!(parse(&body).get("workstation_id").is_none());
     let station = state

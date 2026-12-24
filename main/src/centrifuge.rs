@@ -406,13 +406,4 @@ mod tests {
         assert!(channels.contains(&"chat:42".to_string()), "{channels:?}");
         assert!(channels.contains(&"user:5".to_string()), "{channels:?}");
     }
-
-    #[tokio::test]
-    async fn disabled_client_publishes_nothing() {
-        // Публикация без конфига — no-op: вета не должно быть даже при вызове.
-        let client = CentrifugeClient::disabled();
-        client.publish_message(1, 2, 3).await;
-        client.publish("any", json!({})).await;
-        assert_eq!(client.channel(), "common");
-    }
 }

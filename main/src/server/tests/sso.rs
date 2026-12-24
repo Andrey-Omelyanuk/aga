@@ -26,13 +26,9 @@ async fn login_redirects_with_absolute_redirect_uri_from_host() {
     let mut state = test_state(false).await;
     state.config.sso = Some(crate::config::SsoConfig {
         enabled: true,
-        jwks_url: None,
         authorize_url: Some("http://auth.localhost/realms/aga/protocol/openid-connect/auth".into()),
-        token_url: None,
-        end_session_url: None,
         client_id: Some("aga".into()),
-        client_secret: None,
-        users_url: None,
+        ..Default::default()
     });
     let router = create_router(state);
     let resp = router
@@ -67,13 +63,10 @@ async fn login_redirects_with_absolute_redirect_uri_from_host() {
 fn sso_for_login() -> crate::config::SsoConfig {
     crate::config::SsoConfig {
         enabled: true,
-        jwks_url: None,
         authorize_url: Some("http://auth.localhost/realms/aga/protocol/openid-connect/auth".into()),
-        token_url: None,
-        end_session_url: None,
         client_id: Some("aga".into()),
         client_secret: Some("aga-secret".into()),
-        users_url: None,
+        ..Default::default()
     }
 }
 
@@ -256,13 +249,8 @@ async fn callback_with_error_returns_bad_request() {
     let mut state = test_state(false).await;
     state.config.sso = Some(crate::config::SsoConfig {
         enabled: true,
-        jwks_url: None,
-        authorize_url: None,
-        token_url: None,
-        end_session_url: None,
         client_id: Some("aga".into()),
-        client_secret: None,
-        users_url: None,
+        ..Default::default()
     });
     let router = create_router(state);
     let resp = router
@@ -283,15 +271,11 @@ async fn logout_clears_cookie_and_redirects_to_keycloak_end_session() {
     let mut state = test_state(false).await;
     state.config.sso = Some(crate::config::SsoConfig {
         enabled: true,
-        jwks_url: None,
-        authorize_url: None,
-        token_url: None,
         end_session_url: Some(
             "http://auth.localhost/realms/aga/protocol/openid-connect/logout".into(),
         ),
         client_id: Some("aga".into()),
-        client_secret: None,
-        users_url: None,
+        ..Default::default()
     });
     let router = create_router(state);
     let resp = router
@@ -368,13 +352,10 @@ async fn mock_token_server(success: bool) -> String {
 fn sso_with_token_url(token_url: String) -> crate::config::SsoConfig {
     crate::config::SsoConfig {
         enabled: true,
-        jwks_url: None,
-        authorize_url: None,
         token_url: Some(token_url),
-        end_session_url: None,
         client_id: Some("aga".into()),
         client_secret: Some("aga-secret".into()),
-        users_url: None,
+        ..Default::default()
     }
 }
 

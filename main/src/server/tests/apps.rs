@@ -229,7 +229,7 @@ async fn aga_api_is_unavailable_at_publication_address() {
     let mut request = Request::builder()
         .uri("/projects")
         .header("host", "none.app.localhost");
-    for (k, v) in &admin() {
+    for (k, v) in &admin(&state).headers {
         request = request.header(k, v);
     }
     let (status, _) = ask(&state, request.body(Body::empty()).unwrap()).await;
@@ -266,21 +266,20 @@ async fn publications_made_before_project_freeze_keep_opening() {
     let (project, _) = project_with_session(&state).await;
     let port = app("shop").await;
     publish(&state, project, "shop", port).await;
-    let (status, body) = post_json(
-        &format!("/projects/{project}/frozen"),
-        &admin(),
-        &state,
-        json!({ "frozen": true }),
-    )
-    .await;
+    let (status, body) = admin(&state)
+        .post(
+            format!("/projects/{project}/frozen"),
+            json!({ "frozen": true }),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(open(&state, "shop.app.localhost", "/").await.0, 200);
 }
 
 /// Публикации проекта, как их видит участник вне его команды.
 async fn project_page(state: &AppState, project: i64) -> Value {
-    let carol = participant("carol");
-    let (status, body) = get(&format!("/projects/{project}/apps"), &carol, state).await;
+    let carol = participant(state, "carol");
+    let (status, body) = carol.get(format!("/projects/{project}/apps")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).unwrap()
 }
@@ -302,14 +301,11 @@ async fn any_participant_sees_project_publications_with_links() {
             "responds": true
         }])
     );
-    let (status, _) = get("/projects/999/apps", &alice(), &state).await;
+    let (status, _) = alice(&state).get("/projects/999/apps").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = get(
-        &format!("/projects/{project}/apps"),
-        &HeaderMap::new(),
-        &state,
-    )
-    .await;
+    let (status, _) = anonymous(&state)
+        .get(format!("/projects/{project}/apps"))
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 

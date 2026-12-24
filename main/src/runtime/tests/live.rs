@@ -5,7 +5,7 @@
 
 use std::process::Command;
 
-use super::stations::{admin_agent, st, tool};
+use super::stations::st;
 use super::*;
 
 /// Под станции: удаляется вместе с тестом, даже если тот упал.
@@ -40,9 +40,7 @@ impl Drop for Pod {
 
 /// Станция с двумя обычными агентами (alice, bob) и агентом-админом (ops).
 struct Live {
-    runtime: AgentRuntime,
-    chat: ChatStore,
-    chat_id: i64,
+    stand: Stand,
     ws: i64,
     asker: i64,
     _pod: Pod,
@@ -76,37 +74,37 @@ async fn obedient_llm() -> String {
 }
 
 async fn live() -> Live {
-    let (mut runtime, _, chat_id, platform, chat) = fixture("Готово").await;
-    use_llm(&platform, "obedient", obedient_llm().await).await;
-    let bob = user_id(&chat, "bob").await;
-    platform.create_agent(&spec(bob)).await.unwrap();
-    admin_agent(&runtime, chat_id, "ops").await;
-    let asker = human(&chat, "asker").await;
+    let mut stand = fixture("Готово").await;
+    use_llm(&stand.platform, "obedient", obedient_llm().await).await;
+    let bob = agent_spec(stand.bob);
+    stand.platform.create_agent(&bob).await.unwrap();
+    stand.admin_agent("ops").await;
+    let asker = human(&stand.chat, "asker").await;
 
     // Номер станции — имя её пода: случайный, чтобы не совпасть со станциями
     // стенда и соседними тестами.
     let ws = 1_000_000 + (uuid::Uuid::new_v4().as_u128() % 1_000_000_000) as i64;
-    let row = stations::ready_station(&chat, "live").await;
+    let row = stand.station("live").await;
     sqlx::query("UPDATE workstations SET id = ? WHERE id = ?")
         .bind(ws)
         .bind(row)
-        .execute(chat.pool())
+        .execute(stand.chat.pool())
         .await
         .unwrap();
 
     // Без своего kubeconfig стенда поды ушли бы в текущий контекст kubectl — а
     // это может быть любой кластер, в том числе рабочий.
     std::env::var("KUBECONFIG").expect("KUBECONFIG стенда: запускай через make test-station");
-    runtime.cluster = Cluster {
+    stand.runtime.cluster = Cluster {
         kubectl: "kubectl".into(),
         namespace: std::env::var("AGA_K8S_NAMESPACE").expect("AGA_K8S_NAMESPACE"),
     };
     // Адрес не открывается: проверяем, кому виден выданный команде доступ.
-    runtime.station_core_url = Some("http://core.invalid:8080".into());
+    stand.runtime.station_core_url = Some("http://core.invalid:8080".into());
     let image = std::env::var("AGA_WS_IMAGE").expect("AGA_WS_IMAGE");
     let pod = Pod {
-        namespace: runtime.cluster.namespace.clone(),
-        name: runtime.cluster.pod_name(ws),
+        namespace: stand.runtime.cluster.namespace.clone(),
+        name: stand.runtime.cluster.pod_name(ws),
     };
     // Рабочая папка — как после entrypoint; Docker станции здесь не нужен.
     let start = "mkdir -p /work && chown 1000:1000 /work && exec sleep 300";
@@ -129,9 +127,7 @@ async fn live() -> Live {
         "--timeout=90s",
     ]);
     Live {
-        runtime,
-        chat,
-        chat_id,
+        stand,
         ws,
         asker,
         _pod: pod,
@@ -144,10 +140,10 @@ impl Live {
     async fn run(&self, agent: &str, command: &str) -> String {
         let task = json!([st(self.ws), command]);
         let body = format!("@{agent} RUN {task}");
-        let msg = say(&self.chat, self.chat_id, self.asker, &body).await;
-        assert!(self.runtime.handle_message(msg.id).await, "{agent} молчит");
-        let author = user_id(&self.chat, agent).await;
-        let messages = self.chat.list_messages(self.chat_id).await.unwrap();
+        let msg = self.stand.say(self.asker, &body).await;
+        assert!(self.stand.handle(msg.id).await, "{agent} молчит");
+        let author = self.stand.user(agent).await;
+        let messages = self.stand.messages().await;
         let answer = messages
             .iter()
             .rev()
@@ -157,9 +153,8 @@ impl Live {
     }
 
     async fn admin_tool(&self, name: &str, agent: &str, folder: &str) -> String {
-        let ops = user_id(&self.chat, "ops").await;
         let args = json!({"station": st(self.ws), "agent": agent, "folder": folder});
-        tool(&self.runtime, ops, self.chat_id, true, name, args).await
+        self.stand.admin(name, args).await
     }
 
     async fn grant(&self, agent: &str, folder: &str) {
@@ -176,7 +171,7 @@ impl Live {
 
     /// Пользователь станции, под которым работает агент.
     async fn station_user(&self, agent: &str) -> String {
-        format!("agent-{}", user_id(&self.chat, agent).await)
+        format!("agent-{}", self.stand.user(agent).await)
     }
 
     /// Команда от пользователя станции агента мимо песочницы ядра: видно, что
@@ -198,17 +193,19 @@ const BACKGROUND: &str = "setsid sleep 271 >/dev/null 2>&1 </dev/null & echo з�
 #[ignore]
 async fn new_bot_runs_commands_in_granted_folder_without_tool_setup() {
     let live = live().await;
-    let mut bot = spec(
-        live.chat
+    let mut bot = agent_spec(
+        live.stand
+            .chat
             .insert_user("novice", "bot", false, None)
             .await
             .unwrap(),
     );
     bot.description = String::new();
-    live.runtime.platform.create_agent(&bot).await.unwrap();
-    let project = stations::project_of(&live.chat, live.chat_id).await;
-    let project = live.runtime.platform.get_project(project).await.unwrap();
-    live.runtime
+    live.stand.platform.create_agent(&bot).await.unwrap();
+    let project = live.stand.project;
+    let project = live.stand.platform.get_project(project).await.unwrap();
+    live.stand
+        .runtime
         .platform
         .add_team_member(project.unwrap().team_ids[0], bot.user_id, "novice", by(1))
         .await
@@ -484,8 +481,9 @@ async fn folder_granted_before_update_stays_available_to_agent() {
          && echo root > /work/old/r.txt",
     )
     .await;
-    let bob = user_id(&live.chat, "bob").await;
-    live.chat
+    let bob = live.stand.bob;
+    live.stand
+        .chat
         .grant_folder(live.ws, bob, "/work/old")
         .await
         .unwrap();
@@ -514,7 +512,8 @@ async fn people_see_files_created_on_station_by_any_agent() {
         let script = format!("mkdir -p {agent} && echo '{agent} был' > {agent}/note.txt");
         live.run(agent, &script).await;
     }
-    let executor = crate::workstation::executor_for_workstation(live.ws, &live.runtime.cluster);
+    let executor =
+        crate::workstation::executor_for_workstation(live.ws, &live.stand.runtime.cluster);
     for path in ["alice/note.txt", "bob/note.txt", "root.txt"] {
         let file = crate::project_files::read(&executor, "/work/project", path).await;
         assert!(file.is_ok(), "{path}: {:?}", file.err());
@@ -533,8 +532,8 @@ async fn missing_folder_is_not_granted_on_station_and_reason_is_visible() {
         answer.contains("доступ не выдан: папки /srv/none на станции нет"),
         "{answer}"
     );
-    let bob = user_id(&live.chat, "bob").await;
-    let folders = live.chat.station_folders(live.ws, bob).await.unwrap();
+    let bob = live.stand.bob;
+    let folders = live.stand.chat.station_folders(live.ws, bob).await.unwrap();
     assert!(folders.is_empty(), "{folders:?}");
     live.finish().await;
 }

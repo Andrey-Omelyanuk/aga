@@ -444,71 +444,35 @@ fn fake_stations(
     (stations, asked)
 }
 
-/// Прогон с командой `echo <секрет>` на станции, где у проекта есть этот
-/// секрет: (шаг в чат, запросы к модели, трасса).
-async fn run_printing_secret() -> (Step, Vec<Value>, String) {
+/// Секрет проекта, который есть на станции, в выводе команды — `***`.
+#[tokio::test]
+async fn secret_value_is_replaced_with_stars_in_chat_model_and_trace() {
     let secret = "s3cr3t-token-42";
-    let (url, bodies) = mock_llm(vec![
-        station_shell_call("c1", &format!("echo key={secret}"), Some("ws-1")),
-        json!("Готово"),
-    ])
-    .await;
+    let command = format!("echo key={secret}");
+    let (url, bodies) = mock_llm(vec![shell_call("c1", &command), json!("Готово")]).await;
     let store = store().await;
-    let root = temp_dir("station_secret");
     let stations = Arc::new(FakeStations {
         asked: Arc::default(),
         refuse: None,
         mcp_refuse: None,
         secrets: vec![secret.to_string()],
     });
-    let agent = Agent::new(
-        role(Some(url), true),
-        LlmClient::new(),
-        store.clone(),
-        stations,
-    )
-    .with_station_root(&root.to_string_lossy());
+    let role = role(Some(url), true);
+    let agent = Agent::new(role, LlmClient::new(), store.clone(), stations)
+        .with_station_root(&temp_dir("station_secret").to_string_lossy());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     agent.run("t-secret", task(), Some(tx)).await.unwrap();
-    let step = rx.recv().await.unwrap();
-    let trace = serde_json::to_string(&store.get_trace("t-secret").await.unwrap()).unwrap();
+
+    assert_eq!(rx.recv().await.unwrap().hidden, "key=***\n");
     let bodies = bodies.lock().unwrap().clone();
-    (step, bodies, trace)
-}
-
-#[tokio::test]
-async fn secret_value_is_replaced_with_stars_in_agent_step_in_chat() {
-    let (step, _, _) = run_printing_secret().await;
-    assert_eq!(step.hidden.trim(), "key=***");
-}
-
-#[tokio::test]
-async fn secret_value_is_replaced_with_stars_in_command_output_given_to_model() {
-    let (_, bodies, _) = run_printing_secret().await;
-    let second = serde_json::to_string(&bodies[1]).unwrap();
-    assert!(second.contains("key=***"), "{second}");
-    assert!(!second.contains("s3cr3t-token-42\\n"), "{second}");
-    assert!(!bodies[1]["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["role"] == "tool" && m["content"].as_str().unwrap_or("").contains("s3cr3t")));
-}
-
-#[tokio::test]
-async fn secret_value_is_replaced_with_stars_in_trace() {
-    let (_, _, trace) = run_printing_secret().await;
-    let trace: Value = serde_json::from_str(&trace).unwrap();
-    let outputs: Vec<&str> = trace["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["entry_type"] == "command_output")
-        .map(|e| e["content"].as_str().unwrap())
-        .collect();
-    // Вывод команды — со `***`; секрет остаётся только в самой команде
-    // агента (её написала модель — значение ей и так известно).
-    assert_eq!(outputs, vec!["key=***\n"]);
+    let last = bodies[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "tool");
+    assert_eq!(last["content"], "key=***\n");
+    // Секрет остаётся только в самой команде: её написала модель.
+    let trace = store.get_trace("t-secret").await.unwrap().unwrap();
+    let mut outputs = trace.entries.iter();
+    let output = outputs.find(|e| e.entry_type == "command_output");
+    assert_eq!(output.unwrap().content, "key=***\n");
 }
 
 #[test]

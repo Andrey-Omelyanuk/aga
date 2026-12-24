@@ -2,43 +2,31 @@
 //! узнают агенты-админы; CLI `aga env` со станции.
 
 use super::*;
+use crate::platform::AgentSpec;
+use crate::testing::agent_spec;
 
-async fn set_var(
-    state: &AppState,
-    headers: &HeaderMap,
-    project: i64,
-    name: &str,
-    value: &str,
-) -> StatusCode {
-    put_json(
-        &format!("/projects/{project}/env/{name}"),
-        headers,
-        state,
-        json!({ "value": value }),
-    )
-    .await
-    .0
+async fn set_var(client: &Client, project: i64, name: &str, value: &str) -> StatusCode {
+    client
+        .put(
+            format!("/projects/{project}/env/{name}"),
+            json!({ "value": value }),
+        )
+        .await
+        .0
 }
 
-async fn set_secret(
-    state: &AppState,
-    headers: &HeaderMap,
-    project: i64,
-    name: &str,
-    value: &str,
-) -> StatusCode {
-    put_json(
-        &format!("/projects/{project}/secrets/{name}"),
-        headers,
-        state,
-        json!({ "value": value }),
-    )
-    .await
-    .0
+async fn set_secret(client: &Client, project: i64, name: &str, value: &str) -> StatusCode {
+    client
+        .put(
+            format!("/projects/{project}/secrets/{name}"),
+            json!({ "value": value }),
+        )
+        .await
+        .0
 }
 
-async fn vars(state: &AppState, headers: &HeaderMap, project: i64) -> Vec<Value> {
-    let (status, body) = get(&format!("/projects/{project}/env"), headers, state).await;
+async fn vars(client: &Client, project: i64) -> Vec<Value> {
+    let (status, body) = client.get(format!("/projects/{project}/env")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     brief(&body)
 }
@@ -61,11 +49,11 @@ async fn team_member_sets_project_variable() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     assert_eq!(
-        set_var(&state, &alice(), project, "API_URL", "https://api").await,
+        set_var(&alice(&state), project, "API_URL", "https://api").await,
         StatusCode::OK
     );
     assert_eq!(
-        vars(&state, &alice(), project).await,
+        vars(&alice(&state), project).await,
         vec![json!({"name": "API_URL", "value": "https://api", "is_secret": false})]
     );
 }
@@ -74,21 +62,21 @@ async fn team_member_sets_project_variable() {
 async fn participant_outside_project_team_does_not_set_project_variable() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let carol = participant("carol");
+    let carol = participant(&state, "carol");
     assert_eq!(
-        set_var(&state, &carol, project, "API_URL", "x").await,
+        set_var(&carol, project, "API_URL", "x").await,
         StatusCode::FORBIDDEN
     );
-    assert!(vars(&state, &carol, project).await.is_empty());
+    assert!(vars(&carol, project).await.is_empty());
 }
 
 #[tokio::test]
 async fn project_variables_are_visible_to_any_participant() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    set_var(&state, &alice(), project, "MODE", "dev").await;
-    let carol = participant("carol");
-    let list = vars(&state, &carol, project).await;
+    set_var(&alice(&state), project, "MODE", "dev").await;
+    let carol = participant(&state, "carol");
+    let list = vars(&carol, project).await;
     assert_eq!(list[0]["name"], "MODE");
     assert_eq!(list[0]["value"], "dev");
 }
@@ -98,7 +86,7 @@ async fn admin_sets_project_secret() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     assert_eq!(
-        set_secret(&state, &admin(), project, "DB_PASSWORD", "pa55").await,
+        set_secret(&admin(&state), project, "DB_PASSWORD", "pa55").await,
         StatusCode::OK
     );
     assert_eq!(
@@ -112,13 +100,13 @@ async fn participant_does_not_set_project_secret_even_team_member() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     assert_eq!(
-        set_secret(&state, &alice(), project, "DB_PASSWORD", "x").await,
+        set_secret(&alice(&state), project, "DB_PASSWORD", "x").await,
         StatusCode::FORBIDDEN
     );
     // И переменной под именем секрета секрет не затереть.
-    set_secret(&state, &admin(), project, "TOKEN", "t0ken-value").await;
+    set_secret(&admin(&state), project, "TOKEN", "t0ken-value").await;
     assert_eq!(
-        set_var(&state, &alice(), project, "TOKEN", "x").await,
+        set_var(&alice(&state), project, "TOKEN", "x").await,
         StatusCode::CONFLICT
     );
     assert_eq!(
@@ -131,16 +119,16 @@ async fn participant_does_not_set_project_secret_even_team_member() {
 async fn human_admin_sees_project_secret_values() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    set_secret(&state, &admin(), project, "DB_PASSWORD", "pa55-word").await;
+    set_secret(&admin(&state), project, "DB_PASSWORD", "pa55-word").await;
     // Админ видит значение секрета.
-    let (_, body) = get(&format!("/projects/{project}/env"), &admin(), &state).await;
+    let (_, body) = admin(&state).get(format!("/projects/{project}/env")).await;
     assert_eq!(
         brief(&body),
         vec![json!({"name": "DB_PASSWORD", "value": "pa55-word", "is_secret": true})]
     );
     // Остальным — только имя.
-    for headers in [alice(), participant("carol")] {
-        let (_, body) = get(&format!("/projects/{project}/env"), &headers, &state).await;
+    for client in [alice(&state), participant(&state, "carol")] {
+        let (_, body) = client.get(format!("/projects/{project}/env")).await;
         assert!(!body.contains("pa55-word"), "{body}");
         assert_eq!(
             brief(&body),
@@ -155,7 +143,7 @@ async fn variable_with_bad_or_reserved_name_is_not_set() {
     let (project, _) = project_with_session(&state).await;
     for bad in ["1ABC", "A-B", "AGA_TOKEN", "GIT_CONFIG_COUNT"] {
         assert_eq!(
-            set_var(&state, &alice(), project, bad, "x").await,
+            set_var(&alice(&state), project, bad, "x").await,
             StatusCode::BAD_REQUEST,
             "{bad}"
         );
@@ -172,14 +160,9 @@ async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
         .unwrap();
     let id = state
         .platform
-        .create_agent(&crate::platform::AgentSpec {
-            user_id: uid,
+        .create_agent(&AgentSpec {
             description: "админ станций".into(),
-            max_iterations: 3,
-            llm_id: None,
-            skills: vec![],
-            mcp: vec![],
-            enabled: true,
+            ..agent_spec(uid)
         })
         .await
         .unwrap();
@@ -200,7 +183,7 @@ async fn admin_agent_gets_notification_when_project_variables_change() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     let _ = admin_agent(&state, "ops", project).await;
-    set_var(&state, &alice(), project, "MODE", "dev").await;
+    set_var(&alice(&state), project, "MODE", "dev").await;
     let last = state
         .chat_store
         .list_messages(chat)
@@ -208,7 +191,7 @@ async fn admin_agent_gets_notification_when_project_variables_change() {
         .unwrap()
         .pop()
         .unwrap();
-    assert_eq!(last.author_id, user_id(&state, &alice()).await);
+    assert_eq!(last.author_id, alice(&state).id().await);
     assert!(
         last.body
             .starts_with("@ops переменные проекта «app» изменились"),
@@ -224,21 +207,20 @@ async fn author_outside_teams_of_admin_bot_learns_nobody_handles_the_change() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     let _ = admin_agent(&state, "ops", project).await;
-    let bob = participant("bob");
-    let other = create_team(&bob, &state).await;
+    let bob = participant(&state, "bob");
+    let other = bob.team().await;
     state
         .platform
         .add_project_team(project, other)
         .await
         .unwrap();
-    for (headers, notice) in [(alice(), "sent"), (bob, "no_agent")] {
-        let (status, body) = put_json(
-            &format!("/projects/{project}/env/MODE"),
-            &headers,
-            &state,
-            json!({ "value": notice }),
-        )
-        .await;
+    for (client, notice) in [(alice(&state), "sent"), (bob, "no_agent")] {
+        let (status, body) = client
+            .put(
+                format!("/projects/{project}/env/MODE"),
+                json!({ "value": notice }),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(parse(&body)["notice"], notice);
     }
@@ -250,7 +232,7 @@ async fn admin_agent_notification_skips_closed_chat() {
     let state = test_state(true).await;
     let (project, closed) = project_with_session(&state).await;
     let _ = admin_agent(&state, "ops", project).await;
-    let alice_id = user_id(&state, &alice()).await;
+    let alice_id = alice(&state).id().await;
     let open = state
         .chat_store
         .open_session(project, None, alice_id)
@@ -261,7 +243,7 @@ async fn admin_agent_notification_skips_closed_chat() {
         .close_session(closed, alice_id)
         .await
         .unwrap();
-    set_var(&state, &alice(), project, "MODE", "dev").await;
+    set_var(&alice(&state), project, "MODE", "dev").await;
     let bodies = |messages: Vec<crate::chat::Message>| {
         messages
             .into_iter()
@@ -278,7 +260,7 @@ async fn admin_agent_gets_notification_when_project_secrets_change() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     let _ = admin_agent(&state, "ops", project).await;
-    set_secret(&state, &admin(), project, "TOKEN", "secret-value").await;
+    set_secret(&admin(&state), project, "TOKEN", "secret-value").await;
     let last = state
         .chat_store
         .list_messages(chat)
@@ -301,7 +283,7 @@ async fn admin_agent_gets_notification_when_project_secrets_change() {
 async fn agent_of_team_member_sets_project_variable() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let alice_id = user_id(&state, &alice()).await;
+    let alice_id = alice(&state).id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(
         &state,
@@ -323,7 +305,7 @@ async fn agent_of_team_member_sets_project_variable() {
 async fn agent_of_user_outside_project_team_does_not_set_project_variable() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let carol = user_id(&state, &participant("carol")).await;
+    let carol = participant(&state, "carol").id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(&state, &core, carol, chat, "aga env set API_URL x").await;
     assert!(!ok, "{out}");
@@ -340,8 +322,8 @@ async fn agent_of_user_outside_project_team_does_not_set_project_variable() {
 async fn agents_have_no_tool_to_set_secret() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    set_secret(&state, &admin(), project, "TOKEN", "t0ken-value").await;
-    let alice_id = user_id(&state, &alice()).await;
+    set_secret(&admin(&state), project, "TOKEN", "t0ken-value").await;
+    let alice_id = alice(&state).id().await;
     let core = serve(&state).await;
     // Секрет агент видит только именем и не может ни задать, ни затереть.
     let (ok, out) = on_station(&state, &core, alice_id, chat, "aga env ls").await;
@@ -386,41 +368,32 @@ async fn agents_have_no_tool_to_set_secret() {
 
 // === Удаление переменных и секретов ===
 
-async fn delete_env(
-    state: &AppState,
-    headers: &HeaderMap,
-    project: i64,
-    kind: &str,
-    name: &str,
-) -> (StatusCode, String) {
-    delete_json(
-        &format!("/projects/{project}/{kind}/{name}"),
-        headers,
-        state,
-    )
-    .await
+async fn delete_env(client: &Client, project: i64, kind: &str, name: &str) -> (StatusCode, String) {
+    client
+        .delete(format!("/projects/{project}/{kind}/{name}"))
+        .await
 }
 
 #[tokio::test]
 async fn team_member_deletes_variable_but_not_secret() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    set_var(&state, &alice(), project, "TYPO", "x").await;
-    set_secret(&state, &admin(), project, "TOKEN", "t0ken-value").await;
-    let carol = participant("carol");
-    let (status, _) = delete_env(&state, &carol, project, "env", "TYPO").await;
+    set_var(&alice(&state), project, "TYPO", "x").await;
+    set_secret(&admin(&state), project, "TOKEN", "t0ken-value").await;
+    let carol = participant(&state, "carol");
+    let (status, _) = delete_env(&carol, project, "env", "TYPO").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = delete_env(&state, &alice(), project, "secrets", "TOKEN").await;
+    let (status, _) = delete_env(&alice(&state), project, "secrets", "TOKEN").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // Секрет не удалить и под видом переменной.
-    let (status, body) = delete_env(&state, &alice(), project, "env", "TOKEN").await;
+    let (status, body) = delete_env(&alice(&state), project, "env", "TOKEN").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    let (status, body) = delete_env(&state, &alice(), project, "env", "TYPO").await;
+    let (status, body) = delete_env(&alice(&state), project, "env", "TYPO").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let left = vars(&state, &alice(), project).await;
+    let left = vars(&alice(&state), project).await;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0]["name"], "TOKEN");
-    let (status, _) = delete_env(&state, &alice(), project, "env", "TYPO").await;
+    let (status, _) = delete_env(&alice(&state), project, "env", "TYPO").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -428,37 +401,37 @@ async fn team_member_deletes_variable_but_not_secret() {
 async fn admin_deletes_secret() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    set_secret(&state, &admin(), project, "TOKEN", "t0ken-value").await;
-    let (status, body) = delete_env(&state, &admin(), project, "secrets", "TOKEN").await;
+    set_secret(&admin(&state), project, "TOKEN", "t0ken-value").await;
+    let (status, body) = delete_env(&admin(&state), project, "secrets", "TOKEN").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(vars(&state, &admin(), project).await.is_empty());
+    assert!(vars(&admin(&state), project).await.is_empty());
 }
 
 #[tokio::test]
 async fn frozen_project_keeps_its_variables() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    set_var(&state, &alice(), project, "MODE", "dev").await;
+    set_var(&alice(&state), project, "MODE", "dev").await;
     state
         .platform
         .set_project_frozen(project, true)
         .await
         .unwrap();
-    let (status, _) = delete_env(&state, &admin(), project, "env", "MODE").await;
+    let (status, _) = delete_env(&admin(&state), project, "env", "MODE").await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(vars(&state, &alice(), project).await.len(), 1);
+    assert_eq!(vars(&alice(&state), project).await.len(), 1);
 }
 
 #[tokio::test]
 async fn agent_of_team_member_deletes_project_variable() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    set_var(&state, &alice(), project, "TYPO", "x").await;
-    let alice_id = user_id(&state, &alice()).await;
+    set_var(&alice(&state), project, "TYPO", "x").await;
+    let alice_id = alice(&state).id().await;
     let core = serve(&state).await;
     let (ok, out) = on_station(&state, &core, alice_id, chat, "aga env rm TYPO").await;
     assert!(ok, "{out}");
-    assert!(vars(&state, &alice(), project).await.is_empty());
+    assert!(vars(&alice(&state), project).await.is_empty());
 }
 
 #[tokio::test]
@@ -466,17 +439,17 @@ async fn multiline_value_is_stored_as_is() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
     let pem = "-----BEGIN KEY-----\nabc\n-----END KEY-----";
-    set_secret(&state, &admin(), project, "KEY", pem).await;
-    assert_eq!(vars(&state, &admin(), project).await[0]["value"], pem);
+    set_secret(&admin(&state), project, "KEY", pem).await;
+    assert_eq!(vars(&admin(&state), project).await[0]["value"], pem);
 }
 
 #[tokio::test]
 async fn variable_shows_who_changed_it_last() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    set_var(&state, &admin(), project, "MODE", "dev").await;
-    set_var(&state, &alice(), project, "MODE", "prod").await;
-    let (_, body) = get(&format!("/projects/{project}/env"), &alice(), &state).await;
+    set_var(&admin(&state), project, "MODE", "dev").await;
+    set_var(&alice(&state), project, "MODE", "prod").await;
+    let (_, body) = alice(&state).get(format!("/projects/{project}/env")).await;
     let list = parse(&body);
     assert_eq!(list[0]["updated_by"], "alice");
     assert!(list[0]["updated_at"].is_string());
@@ -484,14 +457,13 @@ async fn variable_shows_who_changed_it_last() {
 
 // === Дойдёт ли новость до агента-админа ===
 
-async fn notice(state: &AppState, headers: &HeaderMap, project: i64) -> String {
-    let (status, body) = put_json(
-        &format!("/projects/{project}/env/MODE"),
-        headers,
-        state,
-        json!({ "value": "dev" }),
-    )
-    .await;
+async fn notice(client: &Client, project: i64) -> String {
+    let (status, body) = client
+        .put(
+            format!("/projects/{project}/env/MODE"),
+            json!({ "value": "dev" }),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     parse(&body)["notice"].as_str().unwrap().to_string()
 }
@@ -500,48 +472,43 @@ async fn notice(state: &AppState, headers: &HeaderMap, project: i64) -> String {
 async fn author_learns_whether_admin_agent_will_react() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    assert_eq!(notice(&state, &alice(), project).await, "no_agent");
+    assert_eq!(notice(&alice(&state), project).await, "no_agent");
     let (_, agent) = admin_agent(&state, "ops", project).await;
-    assert_eq!(notice(&state, &alice(), project).await, "sent");
+    assert_eq!(notice(&alice(&state), project).await, "sent");
     // Выключенный агент сообщение не прочтёт.
     state
         .platform
         .set_agent_enabled(agent, false)
         .await
         .unwrap();
-    assert_eq!(notice(&state, &alice(), project).await, "no_agent");
+    assert_eq!(notice(&alice(&state), project).await, "no_agent");
     state.platform.set_agent_enabled(agent, true).await.unwrap();
     // Все чаты закрыты — писать некуда.
-    let alice_id = user_id(&state, &alice()).await;
+    let alice_id = alice(&state).id().await;
     state
         .chat_store
         .close_session(chat, alice_id)
         .await
         .unwrap();
-    assert_eq!(notice(&state, &alice(), project).await, "no_chat");
+    assert_eq!(notice(&alice(&state), project).await, "no_chat");
 }
 
 #[tokio::test]
 async fn own_admin_agent_is_not_called_by_its_users_change() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let alice_id = user_id(&state, &alice()).await;
+    let alice_id = alice(&state).id().await;
     let agent = state
         .platform
-        .create_agent(&crate::platform::AgentSpec {
-            user_id: alice_id,
+        .create_agent(&AgentSpec {
             description: "админ станций".into(),
-            max_iterations: 3,
-            llm_id: None,
-            skills: vec![],
-            mcp: vec![],
-            enabled: true,
+            ..agent_spec(alice_id)
         })
         .await
         .unwrap();
     state.platform.set_agent_admin(agent, true).await.unwrap();
-    assert_eq!(notice(&state, &alice(), project).await, "no_agent");
-    assert_eq!(notice(&state, &admin(), project).await, "sent");
+    assert_eq!(notice(&alice(&state), project).await, "no_agent");
+    assert_eq!(notice(&admin(&state), project).await, "sent");
 }
 
 // === Что сейчас на станциях ===
@@ -550,7 +517,7 @@ async fn own_admin_agent_is_not_called_by_its_users_change() {
 async fn station_status_shows_stale_missing_deleted_and_foreign_variables() {
     let state = test_state(true).await;
     let (project, _) = project_with_session(&state).await;
-    let me = user_id(&state, &alice()).await;
+    let me = alice(&state).id().await;
     let chat = &state.chat_store;
     let ws = chat.create_workstation("build").await.unwrap().id;
     let empty = chat.create_workstation("other").await.unwrap().id;
@@ -574,10 +541,10 @@ async fn station_status_shows_stale_missing_deleted_and_foreign_variables() {
         ("SHARED", "ours"),
         ("NEW", "1"),
     ] {
-        set_var(&state, &alice(), project, name, value).await;
+        set_var(&alice(&state), project, name, value).await;
     }
-    let carol = participant("carol");
-    let (status, body) = get(&format!("/projects/{project}/env-stations"), &carol, &state).await;
+    let carol = participant(&state, "carol");
+    let (status, body) = carol.get(format!("/projects/{project}/env-stations")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     // Станции без переменных этого проекта нет, значений в ответе — тоже.
     assert_eq!(

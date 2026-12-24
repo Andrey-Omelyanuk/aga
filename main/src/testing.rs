@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use crate::chat::{Chat, ChatStore, Message, NewMessage};
-use crate::platform::{Actor, LlmConnectionSpec, PlatformStore};
+use crate::platform::{Actor, AgentSpec, LlmConnectionSpec, PlatformStore};
 
 thread_local! {
     static DIR: tempfile::TempDir = tempfile::Builder::new()
@@ -21,6 +21,19 @@ pub const ALICE: Actor = Actor {
     id: 1,
     name: "alice",
 };
+
+/// Агент пользователя `user_id`: включён, без своего подключения к LLM.
+pub fn agent_spec(user_id: i64) -> AgentSpec {
+    AgentSpec {
+        user_id,
+        description: format!("Правила агента {user_id}"),
+        max_iterations: 3,
+        llm_id: None,
+        skills: vec![],
+        mcp: vec![],
+        enabled: true,
+    }
+}
 
 /// Временный каталог текущего теста — вместо `std::env::temp_dir()`. Тест
 /// выполняется в своём потоке, и каталог удаляется вместе с ним, даже если

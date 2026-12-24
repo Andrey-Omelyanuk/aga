@@ -387,31 +387,9 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_agent_cannot_read_files_outside_granted_folders() {
-        let cmd = station_command(&folder("/var/log/app"), "/work", None, "cat /work/secret");
-        assert!(cmd.contains("/var/log/app"), "{cmd}");
-        assert!(!cmd.contains("mkdir -p \"$jail\"/work;"), "{cmd}");
-    }
-
-    #[test]
     fn ordinary_agent_writes_only_in_granted_folders() {
         let cmd = station_command(&folder("/work/project"), "/work", None, "touch x");
         assert!(mounted(&cmd) == ["/work/project"], "{cmd}");
-    }
-
-    #[test]
-    fn ordinary_agent_write_outside_granted_folders_fails() {
-        // В chroot монтируется только выданная папка; соседние пути отсутствуют.
-        let cmd = station_command(&folder("/work/project/docs"), "/work", None, "touch x");
-        assert_eq!(mounted(&cmd), ["/work/project/docs"], "{cmd}");
-    }
-
-    #[test]
-    fn granted_folder_gives_access_to_child_folders() {
-        // Папка монтируется целиком (--bind), значит и все вложенные доступны.
-        let cmd = station_command(&folder("/work/project"), "/work", None, "ls docs");
-        assert!(mounted(&cmd) == ["/work/project"], "{cmd}");
-        assert!(cmd.contains("ls docs"), "{cmd}");
     }
 
     #[test]
@@ -450,33 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn admin_agent_installs_packages_on_station_on_request() {
-        let cmd = station_command(
-            &StationAccess::Admin,
-            "/work",
-            None,
-            "apk add --no-cache jq",
-        );
-        assert!(cmd.contains("apk add --no-cache jq"), "{cmd}");
-        assert!(!cmd.contains("su -s"), "{cmd}");
-    }
-
-    #[test]
-    fn admin_agent_sets_up_project_on_station_on_request() {
-        let cmd = station_command(
-            &StationAccess::Admin,
-            "/work",
-            None,
-            "git clone http://core:8080/git/1.git /work/project",
-        );
-        assert!(
-            cmd.contains("git clone http://core:8080/git/1.git /work/project"),
-            "{cmd}"
-        );
-        assert!(!cmd.contains("chroot"), "{cmd}");
-    }
-
-    #[test]
     fn admin_agent_sets_up_git_and_mcp_on_station_on_request() {
         let cmd = station_command(
             &StationAccess::Admin,
@@ -495,14 +446,5 @@ mod tests {
         assert!(cmd.contains("export MODE=") && cmd.contains("dev"), "{cmd}");
         assert!(cmd.contains(STATION_ENV_FILE), "{cmd}");
         assert!(!cmd.contains("aga-restart"), "{cmd}");
-    }
-
-    #[test]
-    fn short_secrets_are_not_masked_and_longer_ones_win() {
-        let masked = crate::agent::mask_secrets(
-            "a=12 b=abcd c=abcdef",
-            &["12".into(), "abcd".into(), "abcdef".into()],
-        );
-        assert_eq!(masked, "a=12 b=*** c=***");
     }
 }

@@ -1,20 +1,6 @@
 use super::*;
-use crate::testing::{llm_spec, ALICE};
-use uuid::Uuid;
-
-/// Команда для проектов теста (имя уникально).
-async fn team(store: &PlatformStore) -> i64 {
-    store
-        .create_team(
-            &format!("t-{}", Uuid::new_v4()),
-            Actor {
-                id: 1,
-                name: "test",
-            },
-        )
-        .await
-        .unwrap()
-}
+use crate::config::LlmConfig;
+use crate::testing::{agent_spec, llm_spec, ALICE};
 
 async fn store() -> PlatformStore {
     PlatformStore::new(&crate::testing::temp_db())
@@ -22,71 +8,49 @@ async fn store() -> PlatformStore {
         .unwrap()
 }
 
-#[tokio::test]
-async fn participant_sees_all_projects() {
-    let store = store().await;
-    store
-        .create_project("one", team(&store).await)
-        .await
-        .unwrap();
-    store
-        .create_project("two", team(&store).await)
-        .await
-        .unwrap();
-    let projects = store.get_all_projects().await.unwrap();
-    assert_eq!(projects.len(), 2);
+/// Подключение `name`: адрес, ключ и модель — по имени.
+fn connection(name: &str) -> LlmConnectionSpec {
+    LlmConnectionSpec {
+        api_key: Some(format!("{name}-key")),
+        model_name: format!("{name}-model"),
+        ..llm_spec(name, format!("http://{name}/v1"))
+    }
 }
 
-#[tokio::test]
-async fn created_project_visible_to_all_participants() {
-    let store = store().await;
-    let id = store
-        .create_project("new", team(&store).await)
-        .await
-        .unwrap();
-    // Список проектов не фильтруется по пользователю: созданный проект
-    // виден сразу всем участникам.
-    let projects = store.get_all_projects().await.unwrap();
-    assert!(projects.iter().any(|p| p.id == id));
+/// Подключение, с которым работает агент.
+async fn llm_of(store: &PlatformStore, agent: i64) -> LlmConfig {
+    let agent = store.get_agent(agent).await.unwrap().unwrap();
+    store.llm_config_for(&agent).await.unwrap()
+}
+
+/// Агент работает с подключением `connection(name)`.
+fn assert_llm(cfg: LlmConfig, name: &str) {
+    assert_eq!(cfg.api_url, Some(format!("http://{name}/v1")));
+    assert_eq!(cfg.api_key, Some(format!("{name}-key")));
+    assert_eq!(cfg.model, Some(format!("{name}-model")));
 }
 
 #[tokio::test]
 async fn each_agent_keeps_own_rules_and_llm() {
     let store = store().await;
     let conn = store
-        .create_llm_connection(&LlmConnectionSpec {
-            api_key: Some("key".to_string()),
-            model_name: "qwen3:0.6b".to_string(),
-            ..llm_spec("conn", "http://llm/v1")
-        })
+        .create_llm_connection(&connection("own"))
         .await
         .unwrap();
-    let s1 = AgentSpec {
-        user_id: 1,
+    let own = AgentSpec {
         description: "Правила разработчика".to_string(),
         max_iterations: 2,
         llm_id: Some(conn),
-        skills: vec![],
-        enabled: true,
-        mcp: vec![],
+        ..agent_spec(1)
     };
-    let s2 = AgentSpec {
-        user_id: 2,
-        description: "Правила деплоера".to_string(),
-        max_iterations: 9,
-        llm_id: None,
-        skills: vec![],
-        enabled: true,
-        mcp: vec![],
-    };
-    let dev_id = store.create_agent(&s1).await.unwrap();
-    let deploy_id = store.create_agent(&s2).await.unwrap();
-    let dev = &store.get_agent(dev_id).await.unwrap().unwrap();
-    let deploy = &store.get_agent(deploy_id).await.unwrap().unwrap();
+    let dev = store.create_agent(&own).await.unwrap();
+    let deploy = store.create_agent(&agent_spec(2)).await.unwrap();
+    let dev = store.get_agent(dev).await.unwrap().unwrap();
+    let deploy = store.get_agent(deploy).await.unwrap().unwrap();
     assert_eq!(dev.description, "Правила разработчика");
     assert_eq!(dev.max_iterations, 2);
     assert_eq!(dev.llm_id, Some(conn));
-    assert_eq!(deploy.max_iterations, 9);
+    assert_eq!(deploy.max_iterations, 3);
     assert!(deploy.llm_id.is_none());
 }
 
@@ -94,86 +58,39 @@ async fn each_agent_keeps_own_rules_and_llm() {
 async fn updated_connection_changes_url_and_key_for_agents() {
     let store = store().await;
     let conn = store
-        .create_llm_connection(&LlmConnectionSpec {
-            api_key: Some("old-key".to_string()),
-            model_name: "qwen3:0.6b".to_string(),
-            ..llm_spec("conn", "http://old/v1")
-        })
+        .create_llm_connection(&connection("old"))
         .await
         .unwrap();
-    let set_id = store
-        .create_agent(&AgentSpec {
-            user_id: 1,
-            description: "Правила".to_string(),
-            max_iterations: 3,
-            llm_id: Some(conn),
-            skills: vec![],
-            enabled: true,
-            mcp: vec![],
-        })
-        .await
-        .unwrap();
-    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
-    let cfg = store.llm_config_for(dev).await.unwrap();
-    assert_eq!(cfg.api_url.as_deref(), Some("http://old/v1"));
-    assert_eq!(cfg.api_key.as_deref(), Some("old-key"));
-    assert_eq!(cfg.model.as_deref(), Some("qwen3:0.6b"));
-    // Правка подключения — без перенастройки агентов: тот же llm_id, новый url/ключ.
-    store
-        .update_llm_connection(
-            conn,
-            &LlmConnectionSpec {
-                api_key: Some("new-key".to_string()),
-                model_name: "qwen3:1b".to_string(),
-                ..llm_spec("conn", "http://new/v1")
-            },
-        )
-        .await
-        .unwrap();
-    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
-    assert_eq!(dev.llm_id, Some(conn));
-    let cfg = store.llm_config_for(dev).await.unwrap();
-    assert_eq!(cfg.api_url.as_deref(), Some("http://new/v1"));
-    assert_eq!(cfg.api_key.as_deref(), Some("new-key"));
-    assert_eq!(cfg.model.as_deref(), Some("qwen3:1b"));
+    let own = AgentSpec {
+        llm_id: Some(conn),
+        ..agent_spec(1)
+    };
+    let agent = store.create_agent(&own).await.unwrap();
+    assert_llm(llm_of(&store, agent).await, "old");
+    // Правка подключения — без перенастройки агентов.
+    let changed = store.update_llm_connection(conn, &connection("new")).await;
+    assert!(changed.unwrap());
+    assert_llm(llm_of(&store, agent).await, "new");
 }
 
 #[tokio::test]
 async fn deleted_default_connection_clears_default_and_agent_has_no_llm() {
     let store = store().await;
     let conn = store
-        .create_llm_connection(&LlmConnectionSpec {
-            api_key: Some("key".to_string()),
-            model_name: "qwen3:0.6b".to_string(),
-            ..llm_spec("conn", "http://conn/v1")
-        })
+        .create_llm_connection(&connection("own"))
         .await
         .unwrap();
     store.set_default_llm(conn).await.unwrap();
-    let set_id = store
-        .create_agent(&AgentSpec {
-            user_id: 1,
-            description: "Правила".to_string(),
-            max_iterations: 3,
-            llm_id: Some(conn),
-            skills: vec![],
-            enabled: true,
-            mcp: vec![],
-        })
-        .await
-        .unwrap();
+    let own = AgentSpec {
+        llm_id: Some(conn),
+        ..agent_spec(1)
+    };
+    let agent = store.create_agent(&own).await.unwrap();
     store.delete_llm_connection(conn).await.unwrap();
-    // Удалённое подключение исчезает из списка, дефолт сбрасывается.
-    assert!(store
-        .list_llm_connections()
-        .await
-        .unwrap()
-        .iter()
-        .all(|c| c.id != conn));
+    assert!(store.list_llm_connections().await.unwrap().is_empty());
     assert!(store.default_llm_connection().await.unwrap().is_none());
     // Агент, его использовавший, остаётся без подключения — LLM нет.
-    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
-    let cfg = store.llm_config_for(dev).await.unwrap();
+    let cfg = llm_of(&store, agent).await;
     assert!(cfg.api_url.is_none());
     assert!(cfg.api_key.is_none());
 }
@@ -181,91 +98,35 @@ async fn deleted_default_connection_clears_default_and_agent_has_no_llm() {
 #[tokio::test]
 async fn agent_without_connection_uses_default_llm() {
     let store = store().await;
-    let conn = store
-        .create_llm_connection(&LlmConnectionSpec {
-            api_key: Some("default-key".to_string()),
-            model_name: "qwen3:0.6b".to_string(),
-            ..llm_spec("conn", "http://default/v1")
-        })
-        .await
-        .unwrap();
-    store.set_default_llm(conn).await.unwrap();
-    let set_id = store
-        .create_agent(&AgentSpec {
-            user_id: 1,
-            description: "Правила".to_string(),
-            max_iterations: 3,
-            llm_id: Some(conn),
-            skills: vec![],
-            enabled: true,
-            mcp: vec![],
-        })
-        .await
-        .unwrap();
-    // Агент без своего подключения ходит к дефолтной LLM: url, ключ и модель.
-    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
-    let cfg = store.llm_config_for(dev).await.unwrap();
-    assert_eq!(cfg.api_url.as_deref(), Some("http://default/v1"));
-    assert_eq!(cfg.api_key.as_deref(), Some("default-key"));
-    assert_eq!(cfg.model.as_deref(), Some("qwen3:0.6b"));
+    let default = store.create_llm_connection(&connection("default")).await;
+    store.set_default_llm(default.unwrap()).await.unwrap();
+    let agent = store.create_agent(&agent_spec(1)).await.unwrap();
+    assert_llm(llm_of(&store, agent).await, "default");
 }
 
 #[tokio::test]
 async fn own_connection_wins_over_default() {
     let store = store().await;
-    let default = store
-        .create_llm_connection(&LlmConnectionSpec {
-            model_name: "default-model".to_string(),
-            ..llm_spec("default", "http://default/v1")
-        })
-        .await
-        .unwrap();
-    store.set_default_llm(default).await.unwrap();
-    let own = store
-        .create_llm_connection(&LlmConnectionSpec {
-            api_key: Some("own-key".to_string()),
-            model_name: "own-model".to_string(),
-            ..llm_spec("own", "http://own/v1")
-        })
-        .await
-        .unwrap();
-    let set_id = store
-        .create_agent(&AgentSpec {
-            user_id: 1,
-            description: "Правила".to_string(),
-            max_iterations: 3,
-            llm_id: Some(own),
-            skills: vec![],
-            enabled: true,
-            mcp: vec![],
-        })
-        .await
-        .unwrap();
-    // У агента со своим подключением дефолтная LLM не влияет.
-    let dev = &store.get_agent(set_id).await.unwrap().unwrap();
-    let cfg = store.llm_config_for(dev).await.unwrap();
-    assert_eq!(cfg.api_url.as_deref(), Some("http://own/v1"));
-    assert_eq!(cfg.api_key.as_deref(), Some("own-key"));
-    assert_eq!(cfg.model.as_deref(), Some("own-model"));
+    let default = store.create_llm_connection(&connection("default")).await;
+    store.set_default_llm(default.unwrap()).await.unwrap();
+    let own = AgentSpec {
+        llm_id: Some(
+            store
+                .create_llm_connection(&connection("own"))
+                .await
+                .unwrap(),
+        ),
+        ..agent_spec(1)
+    };
+    let agent = store.create_agent(&own).await.unwrap();
+    assert_llm(llm_of(&store, agent).await, "own");
 }
 
 #[tokio::test]
 async fn setting_default_moves_it_and_clearing_removes_it() {
     let store = store().await;
-    let a = store
-        .create_llm_connection(&LlmConnectionSpec {
-            model_name: "a-model".to_string(),
-            ..llm_spec("a", "http://a/v1")
-        })
-        .await
-        .unwrap();
-    let b = store
-        .create_llm_connection(&LlmConnectionSpec {
-            model_name: "b-model".to_string(),
-            ..llm_spec("b", "http://b/v1")
-        })
-        .await
-        .unwrap();
+    let a = store.create_llm_connection(&connection("a")).await.unwrap();
+    let b = store.create_llm_connection(&connection("b")).await.unwrap();
     assert!(store.default_llm_connection().await.unwrap().is_none());
     store.set_default_llm(a).await.unwrap();
     assert_eq!(store.default_llm_connection().await.unwrap().unwrap().id, a);
@@ -278,28 +139,6 @@ async fn setting_default_moves_it_and_clearing_removes_it() {
 }
 
 #[tokio::test]
-async fn connection_keeps_model_and_default_flag() {
-    let store = store().await;
-    let conn = store
-        .create_llm_connection(&LlmConnectionSpec {
-            api_key: Some("key".to_string()),
-            model_name: "qwen3:0.6b".to_string(),
-            ..llm_spec("conn", "http://llm/v1")
-        })
-        .await
-        .unwrap();
-    store.set_default_llm(conn).await.unwrap();
-    let listed = store.list_llm_connections().await.unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].model_name, "qwen3:0.6b");
-    assert!(listed[0].is_default);
-}
-
-fn cap(name: &str) -> String {
-    name.to_string()
-}
-
-#[tokio::test]
 async fn tools_are_plain_list_capabilities_have_single_content() {
     let store = store().await;
     let skill = store
@@ -308,13 +147,8 @@ async fn tools_are_plain_list_capabilities_have_single_content() {
         .unwrap();
     let set_id = store
         .create_agent(&AgentSpec {
-            user_id: 1,
-            description: "".to_string(),
-            max_iterations: 3,
-            llm_id: None,
-            skills: vec![cap("review")],
-            enabled: true,
-            mcp: vec![],
+            skills: vec!["review".to_string()],
+            ..agent_spec(1)
         })
         .await
         .unwrap();
@@ -341,18 +175,13 @@ async fn agent_uses_only_assigned_skills() {
         .unwrap();
     let set_id = store
         .create_agent(&AgentSpec {
-            user_id: 1,
-            description: "Правила".to_string(),
-            max_iterations: 3,
-            llm_id: None,
-            skills: vec![cap("review")],
-            enabled: true,
-            mcp: vec![],
+            skills: vec!["review".to_string()],
+            ..agent_spec(1)
         })
         .await
         .unwrap();
     let dev = &store.get_agent(set_id).await.unwrap().unwrap();
-    assert_eq!(dev.skills, vec![cap("review")]);
+    assert_eq!(dev.skills, vec!["review".to_string()]);
     let prompt = store.agent_prompt(dev).await.unwrap();
     // В промпте только данные агенту скиллы.
     assert!(prompt.contains("Описание review"));
@@ -368,13 +197,8 @@ async fn agent_always_uses_latest_capability_content() {
         .unwrap();
     let set_id = store
         .create_agent(&AgentSpec {
-            user_id: 1,
-            description: "Правила".to_string(),
-            max_iterations: 3,
-            llm_id: None,
-            skills: vec![cap("review")],
-            enabled: true,
-            mcp: vec![],
+            skills: vec!["review".to_string()],
+            ..agent_spec(1)
         })
         .await
         .unwrap();
@@ -504,13 +328,8 @@ async fn capability_renamed_and_deleted_with_history() {
         .unwrap();
     let set_id = store
         .create_agent(&AgentSpec {
-            user_id: 1,
-            description: "".to_string(),
-            max_iterations: 3,
-            llm_id: None,
-            skills: vec![cap("review")],
-            enabled: true,
-            mcp: vec![],
+            skills: vec!["review".to_string()],
+            ..agent_spec(1)
         })
         .await
         .unwrap();

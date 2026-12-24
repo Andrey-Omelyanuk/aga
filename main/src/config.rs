@@ -33,7 +33,7 @@ impl Default for AuthConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct SsoConfig {
     /// Если включено — API принимает Bearer-токены и сопоставляет `sub` с chat_user.
     #[serde(default)]
