@@ -5,9 +5,6 @@
 use super::*;
 use chrono::Utc;
 
-const WORKSTATION_SELECT: &str =
-    "SELECT w.id, w.name, w.state, w.description, w.created_at FROM workstations w";
-
 impl ChatStore {
     /// Создать запись о станции: пустой, без описания.
     pub async fn create_workstation(&self, name: &str) -> Result<Workstation, sqlx::Error> {
@@ -22,7 +19,7 @@ impl ChatStore {
     }
 
     pub async fn get_workstation(&self, id: i64) -> Result<Option<Workstation>, sqlx::Error> {
-        sqlx::query_as(&format!("{WORKSTATION_SELECT} WHERE w.id = ?"))
+        sqlx::query_as("SELECT * FROM workstations WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -30,7 +27,7 @@ impl ChatStore {
 
     /// Все станции.
     pub async fn list_workstations(&self) -> Result<Vec<Workstation>, sqlx::Error> {
-        sqlx::query_as(&format!("{WORKSTATION_SELECT} ORDER BY w.id"))
+        sqlx::query_as("SELECT * FROM workstations ORDER BY id")
             .fetch_all(&self.pool)
             .await
     }
@@ -49,12 +46,11 @@ impl ChatStore {
                 return Ok(Some(ws));
             }
         }
-        let same_name: Vec<Workstation> = sqlx::query_as(
-            "SELECT id, name, state, description, created_at FROM workstations WHERE name = ?",
-        )
-        .bind(handle)
-        .fetch_all(&self.pool)
-        .await?;
+        let same_name: Vec<Workstation> =
+            sqlx::query_as("SELECT * FROM workstations WHERE name = ?")
+                .bind(handle)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(match same_name.as_slice() {
             [one] => Some(one.clone()),
             _ => None,
@@ -104,25 +100,15 @@ impl ChatStore {
             .await?
             .ok_or(StationError::NotFound)?;
         let folder = crate::scope::station_folder(folder).map_err(StationError::BadFolder)?;
-        let exists = sqlx::query(
-            "SELECT 1 FROM workstation_folders WHERE workstation_id = ? AND user_id = ? AND folder = ?",
+        sqlx::query(
+            "INSERT OR IGNORE INTO workstation_folders (workstation_id, user_id, folder) \
+             VALUES (?, ?, ?)",
         )
         .bind(ws.id)
         .bind(user_id)
         .bind(&folder)
-        .fetch_optional(&self.pool)
-        .await?
-        .is_some();
-        if !exists {
-            sqlx::query(
-                "INSERT INTO workstation_folders (workstation_id, user_id, folder) VALUES (?, ?, ?)",
-            )
-            .bind(ws.id)
-            .bind(user_id)
-            .bind(&folder)
-            .execute(&self.pool)
-            .await?;
-        }
+        .execute(&self.pool)
+        .await?;
         Ok(folder)
     }
 
@@ -216,7 +202,7 @@ impl ChatStore {
         .bind(project_id)
         .bind(name)
         .bind(value)
-        .bind(is_secret as i64)
+        .bind(is_secret)
         .bind(updated_by)
         .execute(&self.pool)
         .await?;
@@ -235,12 +221,9 @@ impl ChatStore {
 
     /// Переменные всех станций с проектом, от которого они переданы.
     pub async fn stations_env(&self) -> Result<Vec<StationVar>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT workstation_id, project_id, name, value FROM workstation_env \
-             ORDER BY workstation_id, name",
-        )
-        .fetch_all(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM workstation_env ORDER BY workstation_id, name")
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Окружение станции: (имя, значение) по порядку имён.
@@ -269,7 +252,7 @@ impl ChatStore {
     pub async fn issue_station_token(
         &self,
         user_id: i64,
-        chat_id: Option<i64>,
+        chat_id: i64,
         ttl: std::time::Duration,
     ) -> Result<String, sqlx::Error> {
         let token = format!(
@@ -299,16 +282,8 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Чей доступ: пользователь действующего токена, иначе None.
-    pub async fn station_token_user(&self, token: &str) -> Result<Option<i64>, sqlx::Error> {
-        Ok(self.station_token(token).await?.map(|(user, _)| user))
-    }
-
     /// Доступ команды: пользователь и чат, где работает агент.
-    pub async fn station_token(
-        &self,
-        token: &str,
-    ) -> Result<Option<(i64, Option<i64>)>, sqlx::Error> {
+    pub async fn station_token(&self, token: &str) -> Result<Option<(i64, i64)>, sqlx::Error> {
         sqlx::query_as(
             "SELECT user_id, chat_id FROM station_tokens WHERE token = ? AND expires_at > ?",
         )

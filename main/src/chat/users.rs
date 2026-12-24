@@ -85,6 +85,12 @@ impl ChatStore {
             .await
     }
 
+    /// Имя пользователя, а неизвестного — `#id`.
+    pub async fn user_name(&self, id: i64) -> Result<String, sqlx::Error> {
+        let user = self.get_user(id).await?;
+        Ok(user.map_or_else(|| format!("#{id}"), |u| u.name))
+    }
+
     pub async fn find_user_by_name(&self, name: &str) -> Result<Option<ChatUser>, sqlx::Error> {
         sqlx::query_as("SELECT * FROM chat_users WHERE name = ?")
             .bind(name)

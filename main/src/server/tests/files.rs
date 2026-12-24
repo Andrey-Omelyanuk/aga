@@ -345,6 +345,20 @@ async fn file_downloads_by_address_with_secret_part_without_login() {
 }
 
 #[tokio::test]
+async fn address_opens_file_with_percent_and_cyrillic_in_name() {
+    let state = test_state(true).await;
+    let (project, _) = project_with_session(&state).await;
+    let path = format!("/files/project/{project}?path=%D0%BE%D1%82%D1%87%D1%91%D1%82%20100%25.txt");
+    let (_, body) = put_bytes(&path, &alice(), &state, b"hello").await;
+    assert_eq!(parse(&body)["name"], "отчёт 100%.txt");
+    let address = parse(&body)["address"].as_str().unwrap().to_string();
+    assert!(!address.contains(' '), "{address}");
+    let (status, bytes) = get_raw(&address, &state).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"hello");
+}
+
+#[tokio::test]
 async fn folder_address_with_secret_part_shows_its_contents() {
     let state = test_state(true).await;
     let (address, dir) = addressed_file(&state).await;

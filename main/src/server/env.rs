@@ -41,19 +41,17 @@
 //! заглушкой.
 
 use axum::{
-    body::Bytes,
     extract::{Path, State},
-    http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    http::StatusCode,
     Json,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::projects::{log, refuse_frozen};
-use super::{can_write_project, Admin, AppError, AppState, User};
+use super::{can_write_project, Admin, AppError, AppState, Found, Station, User};
 use crate::chat::NewMessage;
-use crate::platform::{EnvError, Project, ProjectAction};
+use crate::platform::{Project, ProjectAction};
 
 #[derive(Deserialize)]
 pub struct ValueRequest {
@@ -92,93 +90,50 @@ pub struct EnvChanged {
     pub notice: Notice,
 }
 
-fn env_error(e: EnvError) -> AppError {
-    match e {
-        EnvError::BadName(_) => AppError::Text(StatusCode::BAD_REQUEST, e.to_string()),
-        EnvError::IsSecret(_) | EnvError::IsVariable(_) => {
-            AppError::Text(StatusCode::CONFLICT, e.to_string())
-        }
-        EnvError::Db(e) => AppError::internal(e),
-    }
-}
-
 /// Агентам-админам — сообщение в чате проекта об изменении переменных или
 /// секретов: новые значения они передают на станции и перезапускают их.
 /// Значения секретов в сообщение не попадают. Возвращает, дойдёт ли новость.
 async fn notify_admin_agents(
     state: &AppState,
-    project_id: i64,
+    project: &Project,
     actor: i64,
     what: &str,
     by_agent: bool,
-) -> Notice {
-    let agents = match state.platform.list_admin_agents().await {
-        Ok(agents) if !agents.is_empty() => agents,
-        Ok(_) => return Notice::NoAgent,
-        Err(e) => {
-            tracing::warn!("оповещение агентов-админов: {e}");
-            return Notice::NoAgent;
-        }
-    };
-    let Ok(Some(chat)) = state.chat_store.first_project_chat(project_id).await else {
-        return Notice::NoChat;
+) -> Result<Notice, AppError> {
+    let agents = state.platform.list_admin_agents().await?;
+    if agents.is_empty() {
+        return Ok(Notice::NoAgent);
+    }
+    let Some(chat) = state.chat_store.first_project_chat(project.id).await? else {
+        return Ok(Notice::NoChat);
     };
     let mut notice = Notice::NoAgent;
-    let project = state
-        .platform
-        .get_project(project_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|p| p.name)
-        .unwrap_or_default();
     for agent in agents {
-        let name = state
-            .chat_store
-            .get_user(agent.user_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|u| u.name)
-            .unwrap_or_else(|| format!("#{}", agent.user_id));
         let body = format!(
-            "@{name} {what} проекта «{project}» изменились — передай новые значения на станции \
-             и перезапусти их (restart_station)."
+            "@{} {what} проекта «{}» изменились — передай новые значения на станции \
+             и перезапусти их (restart_station).",
+            state.chat_store.user_name(agent.user_id).await?,
+            project.name
         );
         let message = NewMessage {
             by_agent,
             ..body.as_str().into()
         };
-        match state.chat_store.send_message(chat, actor, message).await {
-            Ok(Some(msg)) => {
-                state.centrifuge.publish_message(chat, msg.id, actor).await;
-                // То же правило, по которому рантайм решает, отвечать ли агенту.
-                if agent.user_id != actor
-                    && crate::access::agent_answers(
-                        &state.chat_store,
-                        &state.platform,
-                        chat,
-                        &agent,
-                        actor,
-                    )
-                    .await
-                {
-                    notice = Notice::Sent;
-                }
-            }
-            Ok(None) => {}
-            Err(e) => tracing::warn!("оповещение агента-админа {name}: {e}"),
+        let sent = state.chat_store.send_message(chat, actor, message).await?;
+        let Some(message) = sent else { continue };
+        state
+            .centrifuge
+            .publish_message(chat, message.id, actor)
+            .await;
+        // То же правило, по которому рантайм решает, отвечать ли агенту.
+        let (chats, platform) = (&state.chat_store, &state.platform);
+        if agent.user_id != actor
+            && crate::access::agent_answers(chats, platform, chat, &agent, actor).await
+        {
+            notice = Notice::Sent;
         }
     }
-    notice
-}
-
-async fn find_project(state: &AppState, id: i64) -> Result<Project, AppError> {
-    Ok(state
-        .platform
-        .get_project(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?)
+    Ok(notice)
 }
 
 /// Переменные и секреты проекта: любому участнику; значения секретов видит
@@ -188,7 +143,7 @@ pub(super) async fn list_env(
     State(state): State<AppState>,
     Path(project_id): Path<i64>,
 ) -> Result<Json<Vec<VarView>>, AppError> {
-    find_project(&state, project_id).await?;
+    state.platform.get_project(project_id).await.found()?;
     let is_admin = state.chat_store.is_super_user(user_id).await?;
     let vars = state
         .platform
@@ -197,7 +152,7 @@ pub(super) async fn list_env(
     let mut views = Vec::with_capacity(vars.len());
     for var in vars {
         let author = match var.updated_by {
-            Some(id) => state.chat_store.get_user(id).await?.map(|u| u.name),
+            Some(id) => Some(state.chat_store.user_name(id).await?),
             None => None,
         };
         views.push(VarView {
@@ -247,7 +202,7 @@ pub(super) async fn env_on_stations(
     State(state): State<AppState>,
     Path(project_id): Path<i64>,
 ) -> Result<Json<Vec<StationEnvView>>, AppError> {
-    find_project(&state, project_id).await?;
+    state.platform.get_project(project_id).await.found()?;
     let vars = state.platform.project_env(project_id).await?;
     let mut stations: std::collections::BTreeMap<i64, Vec<crate::chat::StationVar>> =
         Default::default();
@@ -291,59 +246,54 @@ pub(super) async fn env_on_stations(
 }
 
 /// Правка переменной или секрета: новое значение или удаление (`None`).
-/// Записи для удаления нет — 404. Пишет историю проекта (без значения) и
-/// оповещает агентов-админов.
+/// Переменную меняет член команды проекта (иначе 403), секрет — только админ
+/// (его проверяет хендлер); замороженный проект не меняется (409), записи для
+/// удаления нет — 404. Пишет историю проекта (без значения) и оповещает
+/// агентов-админов.
 async fn change(
     state: &AppState,
-    project_id: i64,
+    project: &Project,
     name: &str,
     value: Option<&str>,
     is_secret: bool,
     actor: i64,
     by_agent: bool,
-) -> Result<Notice, AppError> {
+) -> Result<EnvChanged, AppError> {
+    refuse_frozen(project)?;
+    if !is_secret && !can_write_project(state, project.id, actor).await {
+        let reason = "менять переменные проекта может только член его команды";
+        return Err(AppError::Text(StatusCode::FORBIDDEN, reason.into()));
+    }
     let store = &state.platform;
-    let action = match value {
-        Some(value) => {
-            store
-                .set_project_var(project_id, name, value, is_secret, actor)
-                .await
-                .map_err(env_error)?;
-            if is_secret {
-                ProjectAction::SecretSet
-            } else {
-                ProjectAction::VariableSet
-            }
-        }
-        None => {
-            if !store
-                .delete_project_var(project_id, name, is_secret)
-                .await
-                .map_err(env_error)?
-            {
-                return Err(AppError::Text(
-                    StatusCode::NOT_FOUND,
-                    format!("у проекта нет {name}"),
-                ));
-            }
-            if is_secret {
-                ProjectAction::SecretDeleted
-            } else {
-                ProjectAction::VariableDeleted
-            }
-        }
+    if let Some(value) = value {
+        store
+            .set_project_var(project.id, name, value, is_secret, actor)
+            .await?;
+    } else if !store
+        .delete_project_var(project.id, name, is_secret)
+        .await?
+    {
+        let reason = format!("у проекта нет {name}");
+        return Err(AppError::Text(StatusCode::NOT_FOUND, reason));
+    }
+    let (action, what) = match (value.is_some(), is_secret) {
+        (true, true) => (ProjectAction::SecretSet, "секреты"),
+        (false, true) => (ProjectAction::SecretDeleted, "секреты"),
+        (true, false) => (ProjectAction::VariableSet, "переменные"),
+        (false, false) => (ProjectAction::VariableDeleted, "переменные"),
     };
-    log(state, project_id, actor, action, name).await?;
-    let what = if is_secret {
-        "секреты"
-    } else {
-        "переменные"
-    };
-    Ok(notify_admin_agents(state, project_id, actor, what, by_agent).await)
+    log(state, project.id, actor, action, name).await?;
+    // Значение уже изменено: сбой оповещения правку не отменяет.
+    let notice = notify_admin_agents(state, project, actor, what, by_agent)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("оповещение агентов-админов: {e:?}");
+            Notice::NoAgent
+        });
+    Ok(EnvChanged { notice })
 }
 
-/// Правка из интерфейса: переменную меняет член команды проекта (иначе 403),
-/// секрет — только админ (его проверяет хендлер); замороженный проект не меняется (409).
+/// Правка из интерфейса.
 async fn change_from_web(
     state: &AppState,
     user_id: i64,
@@ -352,12 +302,9 @@ async fn change_from_web(
     value: Option<&str>,
     is_secret: bool,
 ) -> Result<Json<EnvChanged>, AppError> {
-    refuse_frozen(&find_project(state, project_id).await?)?;
-    if !is_secret && !can_write_project(state, project_id, user_id).await {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    let notice = change(state, project_id, name, value, is_secret, user_id, false).await?;
-    Ok(Json(EnvChanged { notice }))
+    let project = state.platform.get_project(project_id).await.found()?;
+    let changed = change(state, &project, name, value, is_secret, user_id, false);
+    Ok(Json(changed.await?))
 }
 
 /// Задать переменную проекта: член команды проекта.
@@ -400,121 +347,45 @@ pub(super) async fn delete_secret(
 
 // === Станция: CLI `aga env` ===
 
-fn text(code: StatusCode, body: impl Into<String>) -> Response {
-    (
-        code,
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        format!("{}\n", body.into()),
-    )
-        .into_response()
-}
-
-/// Проект чата, где работает агент (доступ команды), и пользователь агента.
-async fn station_project(state: &AppState, headers: &HeaderMap) -> Result<(i64, i64), AppError> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
-        .unwrap_or("");
-    let Ok(Some((user_id, chat_id))) = state.chat_store.station_token(token).await else {
-        return Err(AppError::Text(
-            StatusCode::UNAUTHORIZED,
-            "нужен доступ команды агента на станции (AGA_TOKEN): он выдаётся на время команды"
-                .into(),
-        ));
-    };
-    let project = match chat_id {
-        Some(chat) => state
-            .chat_store
-            .project_id_for_chat(chat)
-            .await
-            .ok()
-            .flatten(),
-        None => None,
-    };
-    match project {
-        Some(project) => Ok((user_id, project)),
-        None => Err(AppError::Text(
-            StatusCode::NOT_FOUND,
-            "у чата нет проекта — переменных проекта нет".into(),
-        )),
-    }
-}
-
 /// `GET /station/env`: переменные проекта строками `ИМЯ=значение`, секреты —
 /// `ИМЯ=***`.
-pub(super) async fn station_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let (_, project) = match station_project(&state, &headers).await {
-        Ok(p) => p,
-        Err(e) => return e.into_response(),
-    };
-    match state.platform.project_vars(project).await {
-        Ok(vars) => text(
-            StatusCode::OK,
-            vars.iter()
-                .map(|v| format!("{}={}", v.name, v.value.as_deref().unwrap_or("***")))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ),
-        Err(e) => AppError::internal(e).into_response(),
-    }
-}
-
-/// Правка переменной проекта со станции (`None` — удалить). Секрет так не
-/// изменить — его ведёт только админ.
-async fn change_from_station(
-    state: &AppState,
-    headers: &HeaderMap,
-    name: &str,
-    value: Option<&str>,
-) -> Result<(), AppError> {
-    let (user_id, project) = station_project(state, headers).await?;
-    refuse_frozen(&find_project(state, project).await?)?;
-    if !can_write_project(state, project, user_id).await {
-        return Err(AppError::Text(
-            StatusCode::FORBIDDEN,
-            "менять переменные проекта может только член его команды".into(),
-        ));
-    }
-    change(state, project, name, value, false, user_id, true).await?;
-    Ok(())
+pub(super) async fn station_list(
+    station: Station,
+    State(state): State<AppState>,
+) -> Result<String, AppError> {
+    let project = station.project(&state).await?;
+    let vars = state.platform.project_vars(project.id).await?;
+    Ok(vars
+        .iter()
+        .map(|v| format!("{}={}\n", v.name, v.value.as_deref().unwrap_or("***")))
+        .collect())
 }
 
 /// `PUT /station/env/:name` (тело — значение): задать переменную проекта.
+/// Секрет так не изменить — его ведёт только админ.
 pub(super) async fn station_set(
+    station: Station,
     State(state): State<AppState>,
     Path(name): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let value = String::from_utf8_lossy(&body)
-        .trim_end_matches('\n')
-        .to_string();
-    match change_from_station(&state, &headers, &name, Some(&value)).await {
-        Ok(()) => text(
-            StatusCode::OK,
-            format!(
-                "{name} задана; на станциях проекта она будет после перезапуска (restart_station)"
-            ),
-        ),
-        Err(e) => e.into_response(),
-    }
+    body: String,
+) -> Result<String, AppError> {
+    let project = station.project(&state).await?;
+    let value = Some(body.trim_end_matches('\n'));
+    change(&state, &project, &name, value, false, station.user_id, true).await?;
+    Ok(format!(
+        "{name} задана; на станциях проекта она будет после перезапуска (restart_station)\n"
+    ))
 }
 
 /// `DELETE /station/env/:name`: удалить переменную проекта.
 pub(super) async fn station_delete(
+    station: Station,
     State(state): State<AppState>,
     Path(name): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    match change_from_station(&state, &headers, &name, None).await {
-        Ok(()) => text(
-            StatusCode::OK,
-            format!(
-                "{name} удалена; со станций проекта она уйдёт после перезапуска (restart_station)"
-            ),
-        ),
-        Err(e) => e.into_response(),
-    }
+) -> Result<String, AppError> {
+    let project = station.project(&state).await?;
+    change(&state, &project, &name, None, false, station.user_id, true).await?;
+    Ok(format!(
+        "{name} удалена; со станций проекта она уйдёт после перезапуска (restart_station)\n"
+    ))
 }

@@ -17,9 +17,12 @@ impl AgentRuntime {
                 return false;
             }
         };
-        let user_name = match self.chat_store.get_user(job.author_id).await {
-            Ok(Some(user)) => user.name,
-            _ => format!("#{}", job.author_id),
+        let user_name = match self.chat_store.user_name(job.author_id).await {
+            Ok(name) => name,
+            Err(e) => {
+                tracing::error!("runtime: имя пользователя {}: {e}", job.author_id);
+                return false;
+            }
         };
 
         let native = role_config.llm.native_tools;

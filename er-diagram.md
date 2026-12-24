@@ -251,7 +251,7 @@ erDiagram
     workstations ||--o{ workstation_env : "окружение"
     projects ||..o{ workstation_env : "от какого проекта"
     chat_users ||--o{ station_tokens : "от чьего имени"
-    chats |o..o{ station_tokens : "чат агента"
+    chats ||..o{ station_tokens : "чат агента"
 
     workstations {
         integer id PK

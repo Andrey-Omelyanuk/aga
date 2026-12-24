@@ -28,11 +28,11 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{merge_secret, ActiveUser, Admin, AppError, AppState, User};
+use super::{merge_secret, ActiveUser, Admin, AppError, AppState, Found, User};
 use crate::git_host::{
     check_branch, key_target, public_url, Branch, External, GitError, GitHost, NotReady,
 };
-use crate::platform::{Actor, ProjectAction, ProjectHistoryEntry};
+use crate::platform::{Actor, Project, ProjectAction, ProjectHistoryEntry};
 
 #[derive(Serialize)]
 pub struct ProjectInfo {
@@ -52,8 +52,8 @@ pub struct ProjectInfo {
     pub frozen: bool,
 }
 
-impl From<crate::platform::Project> for ProjectInfo {
-    fn from(p: crate::platform::Project) -> Self {
+impl From<Project> for ProjectInfo {
+    fn from(p: Project) -> Self {
         Self {
             id: p.id,
             git_path: p
@@ -126,22 +126,20 @@ pub(super) async fn create_project(
     if !is_super && !state.platform.is_team_member(team_id, user_id).await? {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    refuse_taken_name(&state, &name).await?;
-    let project_id = state.platform.create_project(&name, team_id).await?;
-    log(&state, project_id, user_id, ProjectAction::Created, &name).await?;
-    Ok(Json(project(&state, project_id).await?.into()))
+    refuse_taken_name(&state, name).await?;
+    let project_id = state.platform.create_project(name, team_id).await?;
+    log(&state, project_id, user_id, ProjectAction::Created, name).await?;
+    view(&state, project_id).await
 }
 
 /// Имя проекта из запроса: без пробелов по краям, 1–128 байт, иначе 400.
-fn project_name(name: &str) -> Result<String, AppError> {
+fn project_name(name: &str) -> Result<&str, AppError> {
     let name = name.trim();
     if name.is_empty() || name.len() > 128 {
-        return Err(AppError::Text(
-            StatusCode::BAD_REQUEST,
-            "имя проекта пустое или слишком длинное".into(),
-        ));
+        let reason = "имя проекта пустое или слишком длинное";
+        return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
     }
-    Ok(name.to_string())
+    Ok(name)
 }
 
 async fn refuse_taken_name(state: &AppState, name: &str) -> Result<(), AppError> {
@@ -162,12 +160,7 @@ pub(super) async fn log(
     action: ProjectAction,
     detail: &str,
 ) -> Result<(), AppError> {
-    let name = state
-        .chat_store
-        .get_user(actor)
-        .await?
-        .map(|u| u.name)
-        .unwrap_or_else(|| format!("#{actor}"));
+    let name = state.chat_store.user_name(actor).await?;
     let actor = Actor {
         id: actor,
         name: &name,
@@ -192,16 +185,16 @@ pub(super) async fn rename_project(
     State(state): State<AppState>,
     Json(payload): Json<RenameProjectRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let current = project(&state, id).await?;
+    let current = state.platform.get_project(id).await.found()?;
     refuse_frozen(&current)?;
     let name = project_name(&payload.name)?;
     if name != current.name {
-        refuse_taken_name(&state, &name).await?;
-        state.platform.rename_project(id, &name).await?;
+        refuse_taken_name(&state, name).await?;
+        state.platform.rename_project(id, name).await?;
         let detail = format!("{} → {name}", current.name);
         log(&state, id, admin, ProjectAction::Renamed, &detail).await?;
     }
-    Ok(Json(project(&state, id).await?.into()))
+    view(&state, id).await
 }
 
 /// История проекта, последние правки — первыми. Видна любому участнику.
@@ -210,16 +203,12 @@ pub(super) async fn project_history(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ProjectHistoryEntry>>, AppError> {
-    project(&state, id).await?;
+    state.platform.get_project(id).await.found()?;
     Ok(Json(state.platform.project_history(id).await?))
 }
 
-async fn project(state: &AppState, id: i64) -> Result<crate::platform::Project, AppError> {
-    Ok(state
-        .platform
-        .get_project(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?)
+async fn view(state: &AppState, id: i64) -> Result<Json<ProjectInfo>, AppError> {
+    Ok(Json(state.platform.get_project(id).await.found()?.into()))
 }
 
 pub(super) async fn get_project(
@@ -227,7 +216,7 @@ pub(super) async fn get_project(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    Ok(Json(project(&state, id).await?.into()))
+    view(&state, id).await
 }
 
 #[derive(Deserialize)]
@@ -236,7 +225,7 @@ pub struct FrozenRequest {
 }
 
 /// Отказ правки замороженного проекта: его можно только читать.
-pub(super) fn refuse_frozen(project: &crate::platform::Project) -> Result<(), AppError> {
+pub(super) fn refuse_frozen(project: &Project) -> Result<(), AppError> {
     if project.frozen {
         return Err(AppError::Text(
             StatusCode::CONFLICT,
@@ -257,7 +246,7 @@ pub(super) async fn set_project_frozen(
     State(state): State<AppState>,
     Json(payload): Json<FrozenRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    if project(&state, id).await?.frozen != payload.frozen {
+    if state.platform.get_project(id).await.found()?.frozen != payload.frozen {
         state
             .platform
             .set_project_frozen(id, payload.frozen)
@@ -269,7 +258,7 @@ pub(super) async fn set_project_frozen(
         };
         log(&state, id, admin, action, "").await?;
     }
-    Ok(Json(project(&state, id).await?.into()))
+    view(&state, id).await
 }
 
 // === Команды проекта ===
@@ -282,14 +271,14 @@ pub(super) async fn add_project_team(
     State(state): State<AppState>,
     Json(payload): Json<AddTeamRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    refuse_frozen(&project(&state, id).await?)?;
+    refuse_frozen(&state.platform.get_project(id).await.found()?)?;
     let Some(team) = state.platform.get_team(payload.team_id).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
     };
     if state.platform.add_project_team(id, team.id).await? {
         log(&state, id, admin, ProjectAction::TeamAdded, &team.name).await?;
     }
-    Ok(Json(project(&state, id).await?.into()))
+    view(&state, id).await
 }
 
 /// Убрать команду у проекта: только глобальный админ (403). Команды у проекта
@@ -299,16 +288,12 @@ pub(super) async fn remove_project_team(
     Path((id, team_id)): Path<(i64, i64)>,
     State(state): State<AppState>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let current = project(&state, id).await?;
+    let current = state.platform.get_project(id).await.found()?;
     refuse_frozen(&current)?;
     if !current.team_ids.contains(&team_id) {
         return Err(StatusCode::NOT_FOUND.into());
     }
-    let team = state
-        .platform
-        .get_team(team_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let team = state.platform.get_team(team_id).await.found()?;
     if !state.platform.remove_project_team(id, team_id).await? {
         return Err(AppError::Text(
             StatusCode::CONFLICT,
@@ -316,7 +301,7 @@ pub(super) async fn remove_project_team(
         ));
     }
     log(&state, id, admin, ProjectAction::TeamRemoved, &team.name).await?;
-    Ok(Json(project(&state, id).await?.into()))
+    view(&state, id).await
 }
 
 // === Git проекта в ядре и внешний репозиторий ===
@@ -328,7 +313,7 @@ pub(super) async fn create_project_git(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let p = project(&state, id).await?;
+    let p = state.platform.get_project(id).await.found()?;
     refuse_frozen(&p)?;
     if p.has_git {
         return Err(StatusCode::CONFLICT.into());
@@ -340,7 +325,7 @@ pub(super) async fn create_project_git(
         .map_err(|e| AppError::internal(format!("git-репозиторий проекта {id}: {e}")))?;
     state.platform.set_project_git(id).await?;
     log(&state, id, admin, ProjectAction::GitCreated, "").await?;
-    Ok(Json(project(&state, id).await?.into()))
+    view(&state, id).await
 }
 
 /// Ветки репозитория проекта в ядре.
@@ -357,7 +342,7 @@ pub(super) async fn project_branches(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<BranchesInfo>, AppError> {
-    if !project(&state, id).await?.has_git {
+    if !state.platform.get_project(id).await.found()?.has_git {
         return Err(StatusCode::NOT_FOUND.into());
     }
     let (default_branch, branches) = state
@@ -381,7 +366,7 @@ pub(super) async fn set_project_external(
     State(state): State<AppState>,
     Json(payload): Json<SetExternalRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let current = project(&state, id).await?;
+    let current = state.platform.get_project(id).await.found()?;
     refuse_frozen(&current)?;
     let url = match payload.url.map(|u| u.trim().to_string()) {
         None => current.external_url.clone(),
@@ -418,15 +403,12 @@ pub(super) async fn set_project_external(
         .await?;
     let detail = url.as_deref().map(public_url).unwrap_or_default();
     log(&state, id, admin, ProjectAction::External, &detail).await?;
-    Ok(Json(project(&state, id).await?.into()))
+    view(&state, id).await
 }
 
 /// Внешний репозиторий проекта для обмена веткой. Нет git в ядре или
 /// внешнего адреса — 409 с причиной; плохая ветка — 400.
-fn external_ready<'a>(
-    project: &'a crate::platform::Project,
-    branch: &str,
-) -> Result<External<'a>, AppError> {
+fn external_ready<'a>(project: &'a Project, branch: &str) -> Result<External<'a>, AppError> {
     check_branch(branch)
         .and_then(|()| External::of(project))
         .map_err(|e| {
@@ -447,7 +429,7 @@ pub(super) async fn push_project_external(
     Json(payload): Json<BranchRequest>,
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
-    let p = project(&state, id).await?;
+    let p = state.platform.get_project(id).await.found()?;
     let external = external_ready(&p, branch)?;
     state
         .git
@@ -467,7 +449,7 @@ pub(super) async fn pull_project_external(
     Json(payload): Json<BranchRequest>,
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
-    let p = project(&state, id).await?;
+    let p = state.platform.get_project(id).await.found()?;
     let external = external_ready(&p, branch)?;
     // Подтягивание меняет репозиторий проекта; отправка — нет, её можно.
     refuse_frozen(&p)?;

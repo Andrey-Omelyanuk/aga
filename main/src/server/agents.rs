@@ -15,8 +15,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{ActiveUser, Admin, AppError, AppState, User};
-use crate::platform::{AgentDef, AgentError, AgentSpec};
+use super::{ActiveUser, Admin, AppError, AppState, Found, User};
+use crate::platform::{AgentDef, AgentSpec};
 
 /// Агент в API: настройки плюс имя пользователя, за которого он отвечает.
 #[derive(Serialize)]
@@ -26,16 +26,14 @@ pub struct AgentView {
     pub user_name: String,
 }
 
-async fn view(state: &AppState, agent: AgentDef) -> AgentView {
-    let user_name = state
-        .chat_store
-        .get_user(agent.user_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|u| u.name)
-        .unwrap_or_else(|| format!("#{}", agent.user_id));
-    AgentView { agent, user_name }
+async fn view(state: &AppState, agent: AgentDef) -> Result<AgentView, AppError> {
+    let user_name = state.chat_store.user_name(agent.user_id).await?;
+    Ok(AgentView { agent, user_name })
+}
+
+async fn agent_view(state: &AppState, id: i64) -> Result<Json<AgentView>, AppError> {
+    let agent = state.platform.get_agent(id).await.found()?;
+    Ok(Json(view(state, agent).await?))
 }
 
 /// Может ли `me` настраивать агента пользователя `owner`: свой агент — да;
@@ -50,20 +48,13 @@ async fn can_configure(state: &AppState, me: i64, owner: i64) -> Result<bool, Ap
     Ok(user.kind == crate::chat::USER_BOT && state.chat_store.is_super_user(me).await?)
 }
 
-fn agent_error(e: AgentError) -> AppError {
-    match e {
-        AgentError::UserTaken => StatusCode::CONFLICT.into(),
-        AgentError::Db(e) => AppError::internal(e),
-    }
-}
-
 pub(super) async fn list_agents(
     _: User,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AgentView>>, AppError> {
     let mut result = Vec::new();
     for agent in state.platform.list_agents().await? {
-        result.push(view(&state, agent).await);
+        result.push(view(&state, agent).await?);
     }
     Ok(Json(result))
 }
@@ -73,12 +64,7 @@ pub(super) async fn get_agent(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<AgentView>, AppError> {
-    let agent = state
-        .platform
-        .get_agent(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(view(&state, agent).await))
+    agent_view(&state, id).await
 }
 
 /// Привязать агента: пользователь — к себе, глобальный админ — к боту; иначе
@@ -91,17 +77,8 @@ pub(super) async fn create_agent(
     if !can_configure(&state, me, spec.user_id).await? {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    let id = state
-        .platform
-        .create_agent(&spec)
-        .await
-        .map_err(agent_error)?;
-    let agent = state
-        .platform
-        .get_agent(id)
-        .await?
-        .ok_or_else(|| AppError::internal(format!("created agent {id} not found")))?;
-    Ok(Json(view(&state, agent).await))
+    let id = state.platform.create_agent(&spec).await?;
+    agent_view(&state, id).await
 }
 
 /// Заменить настройки агента целиком: его пользователь или (для бота)
@@ -113,31 +90,15 @@ pub(super) async fn update_agent(
     State(state): State<AppState>,
     Json(spec): Json<AgentSpec>,
 ) -> Result<Json<AgentView>, AppError> {
-    let agent = state
-        .platform
-        .get_agent(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let agent = state.platform.get_agent(id).await.found()?;
     if !can_configure(&state, me, agent.user_id).await? {
         return Err(StatusCode::FORBIDDEN.into());
     }
     if spec.user_id != agent.user_id {
         return Err(StatusCode::BAD_REQUEST.into());
     }
-    if !state
-        .platform
-        .update_agent(id, &spec)
-        .await
-        .map_err(agent_error)?
-    {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
-    let agent = state
-        .platform
-        .get_agent(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(view(&state, agent).await))
+    state.platform.update_agent(id, &spec).await?;
+    agent_view(&state, id).await
 }
 
 #[derive(Deserialize)]
@@ -154,11 +115,7 @@ pub(super) async fn set_agent_enabled(
     State(state): State<AppState>,
     Json(payload): Json<SetEnabledRequest>,
 ) -> Result<Json<AgentView>, AppError> {
-    let agent = state
-        .platform
-        .get_agent(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let agent = state.platform.get_agent(id).await.found()?;
     let allowed = agent.user_id == me
         || (state.chat_store.is_super_user(me).await?
             && (!payload.enabled || can_configure(&state, me, agent.user_id).await?));
@@ -169,12 +126,7 @@ pub(super) async fn set_agent_enabled(
         .platform
         .set_agent_enabled(id, payload.enabled)
         .await?;
-    let agent = state
-        .platform
-        .get_agent(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(view(&state, agent).await))
+    agent_view(&state, id).await
 }
 
 #[derive(Deserialize)]
@@ -190,13 +142,7 @@ pub(super) async fn set_agent_admin(
     State(state): State<AppState>,
     Json(payload): Json<SetAgentAdminRequest>,
 ) -> Result<Json<AgentView>, AppError> {
-    if !state.platform.set_agent_admin(id, payload.admin).await? {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
-    let agent = state
-        .platform
-        .get_agent(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(view(&state, agent).await))
+    let changed = state.platform.set_agent_admin(id, payload.admin);
+    changed.await.found()?;
+    agent_view(&state, id).await
 }

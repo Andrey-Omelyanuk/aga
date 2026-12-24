@@ -79,22 +79,16 @@ impl PlatformStore {
     }
 
     pub async fn get_llm_connection(&self, id: i64) -> Result<Option<LlmConnection>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, name, api_url, api_key, model, is_default, native_tools, max_tokens, temperature
-             FROM llm_connections WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM llm_connections WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     pub async fn list_llm_connections(&self) -> Result<Vec<LlmConnection>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, name, api_url, api_key, model, is_default, native_tools, max_tokens, temperature
-             FROM llm_connections ORDER BY id",
-        )
-        .fetch_all(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM llm_connections ORDER BY id")
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Сделать подключение дефолтной LLM: дефолт снимается с остальных (одна
@@ -123,11 +117,8 @@ impl PlatformStore {
 
     /// Дефолтная LLM (одна). None — дефолт не выбран.
     pub async fn default_llm_connection(&self) -> Result<Option<LlmConnection>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, name, api_url, api_key, model, is_default, native_tools, max_tokens, temperature
-             FROM llm_connections WHERE is_default = 1",
-        )
-        .fetch_optional(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM llm_connections WHERE is_default = 1")
+            .fetch_optional(&self.pool)
+            .await
     }
 }

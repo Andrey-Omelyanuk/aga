@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::{AppError, AppState, Author, User};
+use super::{AppError, AppState, Author, Found, User};
 use crate::platform::{CapabilityHistoryEntry, CapabilityItem, CapabilityKind};
 
 type Kind = Extension<CapabilityKind>;
@@ -45,10 +45,8 @@ pub(super) fn routes(kind: CapabilityKind) -> Router<AppState> {
 
 /// Запись каталога этого вида; нет — 404.
 async fn find(state: &AppState, kind: CapabilityKind, id: i64) -> Result<CapabilityItem, AppError> {
-    let item = state.platform.get_capability(id).await?;
-    Ok(item
-        .filter(|c| c.kind == kind)
-        .ok_or(StatusCode::NOT_FOUND)?)
+    let item = state.platform.get_capability(id).await;
+    item.map(|item| item.filter(|c| c.kind == kind)).found()
 }
 
 /// Имя без пробелов по краям: не годится — 400, занято в пределах вида другой
@@ -80,7 +78,7 @@ async fn list(
 }
 
 async fn create(
-    Author(actor, actor_name): Author,
+    author: Author,
     Extension(kind): Kind,
     State(state): State<AppState>,
     Json(payload): Json<CreateRequest>,
@@ -89,7 +87,7 @@ async fn create(
     check_name(&state, kind, name, 0).await?;
     let id = state
         .platform
-        .create_capability(kind, name, &payload.content, actor, &actor_name)
+        .create_capability(kind, name, &payload.content, author.actor())
         .await?;
     Ok(Json(find(&state, kind, id).await?))
 }
@@ -107,7 +105,7 @@ async fn view(
 /// Меняется только то, что отличается: веб-клиент шлёт форму целиком, и история
 /// заполнялась бы пустыми правками. Пустое имя — оставить прежнее.
 async fn update(
-    Author(actor, actor_name): Author,
+    author: Author,
     Extension(kind): Kind,
     Path(id): Path<i64>,
     State(state): State<AppState>,
@@ -120,13 +118,13 @@ async fn update(
         check_name(&state, kind, name, id).await?;
         state
             .platform
-            .rename_capability(id, name, actor, &actor_name)
+            .rename_capability(id, name, author.actor())
             .await?;
     }
     if let Some(content) = payload.content.filter(|c| *c != current.content) {
         state
             .platform
-            .update_capability_content(id, &content, actor, &actor_name)
+            .update_capability_content(id, &content, author.actor())
             .await?;
     }
     Ok(Json(find(&state, kind, id).await?))
@@ -134,21 +132,15 @@ async fn update(
 
 /// Мягкое удаление; уже удалённая запись — 404.
 async fn delete(
-    Author(actor, actor_name): Author,
+    author: Author,
     Extension(kind): Kind,
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<StatusCode, AppError> {
     find(&state, kind, id).await?;
-    let deleted = state
-        .platform
-        .delete_capability(id, actor, &actor_name)
-        .await?;
-    Ok(if deleted {
-        StatusCode::OK
-    } else {
-        StatusCode::NOT_FOUND
-    })
+    let deleted = state.platform.delete_capability(id, author.actor());
+    deleted.await.found()?;
+    Ok(StatusCode::OK)
 }
 
 /// История изменений записи: кто, когда и что сделал, по порядку.

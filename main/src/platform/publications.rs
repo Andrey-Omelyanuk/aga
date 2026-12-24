@@ -34,8 +34,6 @@ pub enum PublishError {
     Db(#[from] sqlx::Error),
 }
 
-const SELECT: &str = "SELECT name, project_id, workstation_id, port FROM publications";
-
 impl PlatformStore {
     /// Опубликовать приложение под именем. Занятое имя не перехватывается:
     /// перевести его на другое приложение (`replace`) можно только в пределах
@@ -93,7 +91,7 @@ impl PlatformStore {
     }
 
     pub async fn publication(&self, name: &str) -> Result<Option<Publication>, sqlx::Error> {
-        sqlx::query_as(&format!("{SELECT} WHERE name = ?"))
+        sqlx::query_as("SELECT * FROM publications WHERE name = ?")
             .bind(name)
             .fetch_optional(&self.pool)
             .await
@@ -101,7 +99,7 @@ impl PlatformStore {
 
     /// Все публикации стенда, по имени.
     pub async fn publications(&self) -> Result<Vec<Publication>, sqlx::Error> {
-        sqlx::query_as(&format!("{SELECT} ORDER BY name"))
+        sqlx::query_as("SELECT * FROM publications ORDER BY name")
             .fetch_all(&self.pool)
             .await
     }

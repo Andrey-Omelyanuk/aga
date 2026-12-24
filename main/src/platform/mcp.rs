@@ -4,20 +4,16 @@ impl PlatformStore {
     // === Каталог MCP-серверов ===
 
     pub async fn list_mcp_servers(&self) -> Result<Vec<McpServer>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, name, transport, url, command, api_key FROM mcp_servers ORDER BY id",
-        )
-        .fetch_all(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM mcp_servers ORDER BY id")
+            .fetch_all(&self.pool)
+            .await
     }
 
     pub async fn get_mcp_server(&self, id: i64) -> Result<Option<McpServer>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, name, transport, url, command, api_key FROM mcp_servers WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM mcp_servers WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// MCP-серверы по именам (порядок имён; неизвестные пропускаются).
@@ -38,13 +34,11 @@ impl PlatformStore {
         name: &str,
         exclude_id: i64,
     ) -> Result<bool, sqlx::Error> {
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM mcp_servers WHERE name = ? AND id != ?")
-                .bind(name)
-                .bind(exclude_id)
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(count > 0)
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM mcp_servers WHERE name = ? AND id != ?)")
+            .bind(name)
+            .bind(exclude_id)
+            .fetch_one(&self.pool)
+            .await
     }
 
     pub async fn create_mcp_server(&self, spec: &McpServerSpec) -> Result<i64, sqlx::Error> {

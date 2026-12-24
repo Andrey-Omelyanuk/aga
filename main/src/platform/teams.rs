@@ -17,7 +17,8 @@
 
 use super::*;
 
-/// Кто правит состав команды (имя — снимок для истории).
+/// Кто правит — для истории (имя — снимком: переименования учёток её не искажают).
+#[derive(Debug, Clone, Copy)]
 pub struct Actor<'a> {
     pub id: i64,
     pub name: &'a str,
@@ -40,13 +41,13 @@ impl PlatformStore {
             .bind(creator.id)
             .execute(&mut *tx)
             .await?;
-        Self::log_team(
+        log(
             &mut tx,
             id,
             TeamAction::Added,
             creator.id,
             creator.name,
-            &creator,
+            creator,
         )
         .await?;
         tx.commit().await?;
@@ -72,15 +73,15 @@ impl PlatformStore {
     }
 
     /// Состав команды по порядку появления пользователей в aga.
-    async fn team_members(&self, team_id: i64) -> Result<Vec<TeamMember>, sqlx::Error> {
-        sqlx::query_as("SELECT user_id FROM team_members WHERE team_id = ? ORDER BY user_id")
+    async fn team_members(&self, team_id: i64) -> Result<Vec<i64>, sqlx::Error> {
+        sqlx::query_scalar("SELECT user_id FROM team_members WHERE team_id = ? ORDER BY user_id")
             .bind(team_id)
             .fetch_all(&self.pool)
             .await
     }
 
     pub async fn get_team(&self, team_id: i64) -> Result<Option<Team>, sqlx::Error> {
-        let team: Option<Team> = sqlx::query_as("SELECT id, name FROM teams WHERE id = ?")
+        let team: Option<Team> = sqlx::query_as("SELECT * FROM teams WHERE id = ?")
             .bind(team_id)
             .fetch_optional(&self.pool)
             .await?;
@@ -92,7 +93,7 @@ impl PlatformStore {
     }
 
     pub async fn list_teams(&self) -> Result<Vec<Team>, sqlx::Error> {
-        let mut teams: Vec<Team> = sqlx::query_as("SELECT id, name FROM teams ORDER BY id")
+        let mut teams: Vec<Team> = sqlx::query_as("SELECT * FROM teams ORDER BY id")
             .fetch_all(&self.pool)
             .await?;
         for team in &mut teams {
@@ -145,13 +146,13 @@ impl PlatformStore {
         if result.rows_affected() == 0 {
             return Err(TeamError::AlreadyMember);
         }
-        Self::log_team(
+        log(
             &mut tx,
             team_id,
             TeamAction::Added,
             user_id,
             user_name,
-            &actor,
+            actor,
         )
         .await?;
         tx.commit().await?;
@@ -175,51 +176,25 @@ impl PlatformStore {
         if result.rows_affected() == 0 {
             return Err(TeamError::NotFound);
         }
-        Self::log_team(
+        log(
             &mut tx,
             team_id,
             TeamAction::Removed,
             user_id,
             user_name,
-            &actor,
+            actor,
         )
         .await?;
         tx.commit().await?;
         Ok(())
     }
 
-    async fn log_team(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        team_id: i64,
-        action: TeamAction,
-        user_id: i64,
-        user_name: &str,
-        actor: &Actor<'_>,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO team_history (team_id, action, user_id, user_name, actor_id, actor_name)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(team_id)
-        .bind(action)
-        .bind(user_id)
-        .bind(user_name)
-        .bind(actor.id)
-        .bind(actor.name)
-        .execute(&mut **tx)
-        .await?;
-        Ok(())
-    }
-
     /// История состава команды по порядку: кто, когда и кого добавил или убрал.
     pub async fn team_history(&self, team_id: i64) -> Result<Vec<TeamHistoryEntry>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, action, user_id, user_name, actor_id, actor_name, created_at
-             FROM team_history WHERE team_id = ? ORDER BY id",
-        )
-        .bind(team_id)
-        .fetch_all(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM team_history WHERE team_id = ? ORDER BY id")
+            .bind(team_id)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Проекты, которые ведёт команда.
@@ -231,4 +206,27 @@ impl PlatformStore {
             .filter(|p| p.team_ids.contains(&team_id))
             .collect())
     }
+}
+
+async fn log(
+    tx: &mut sqlx::SqliteConnection,
+    team_id: i64,
+    action: TeamAction,
+    user_id: i64,
+    user_name: &str,
+    actor: Actor<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO team_history (team_id, action, user_id, user_name, actor_id, actor_name)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(team_id)
+    .bind(action)
+    .bind(user_id)
+    .bind(user_name)
+    .bind(actor.id)
+    .bind(actor.name)
+    .execute(tx)
+    .await?;
+    Ok(())
 }

@@ -6,7 +6,7 @@ use crate::chat::NewMessage;
 use crate::platform::{Actor, AgentSpec, CapabilityKind, LlmConnectionSpec};
 use crate::testing::{
     agent_says, agent_step, human, llm_spec, mock_llm, mock_llm_with, say, start_thread, temp_db,
-    temp_path, use_llm,
+    temp_path, use_llm, ALICE,
 };
 use serde_json::json;
 use serde_json::Value;
@@ -527,11 +527,11 @@ async fn agent_without_connection_uses_default_llm() {
 async fn bound_agent_applies_skills_and_tools() {
     let store = PlatformStore::new(&temp_db()).await.unwrap();
     let skill = store
-        .create_capability(CapabilityKind::Skill, "review", "Формат диффов", 1, "alice")
+        .create_capability(CapabilityKind::Skill, "review", "Формат диффов", ALICE)
         .await
         .unwrap();
     store
-        .update_capability_content(skill, "Прогон тестов и правки", 1, "alice")
+        .update_capability_content(skill, "Прогон тестов и правки", ALICE)
         .await
         .unwrap();
 
@@ -794,7 +794,7 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
         .await
         .unwrap();
     platform
-        .create_capability(CapabilityKind::Skill, "review", "Чеклист ревью", 1, "x")
+        .create_capability(CapabilityKind::Skill, "review", "Чеклист ревью", ALICE)
         .await
         .unwrap();
     let coder = human(&chat, "coder").await;

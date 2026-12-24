@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use crate::chat::{Chat, ChatStore, Message, NewMessage};
-use crate::platform::{LlmConnectionSpec, PlatformStore};
+use crate::platform::{Actor, LlmConnectionSpec, PlatformStore};
 
 thread_local! {
     static DIR: tempfile::TempDir = tempfile::Builder::new()
@@ -15,6 +15,12 @@ thread_local! {
         .tempdir()
         .unwrap();
 }
+
+/// Автор правок, когда тесту всё равно, кто он.
+pub const ALICE: Actor = Actor {
+    id: 1,
+    name: "alice",
+};
 
 /// Временный каталог текущего теста — вместо `std::env::temp_dir()`. Тест
 /// выполняется в своём потоке, и каталог удаляется вместе с ним, даже если

@@ -83,50 +83,44 @@ fn default_enabled() -> bool {
 }
 
 /// Отказ в сохранении агента.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum AgentError {
-    /// У пользователя уже есть агент (у пользователя не больше одного).
+    #[error("у пользователя уже есть агент")]
     UserTaken,
-    Db(String),
+    #[error("база данных: {0}")]
+    Db(sqlx::Error),
 }
 
+/// Уникален у агента только пользователь.
 impl From<sqlx::Error> for AgentError {
     fn from(e: sqlx::Error) -> Self {
-        AgentError::Db(e.to_string())
+        match e.as_database_error() {
+            Some(db) if db.is_unique_violation() => Self::UserTaken,
+            _ => Self::Db(e),
+        }
     }
 }
 
-/// Член команды: пользователь чата. Ролей внутри команды нет — только
-/// членство; состав ведёт глобальный админ.
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
-pub struct TeamMember {
-    pub user_id: i64,
-}
-
-/// Команда: её члены. Команда ведёт много проектов, у проекта — одна или
-/// несколько команд.
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+/// Команда. Ведёт много проектов, у проекта — одна или несколько команд.
+#[derive(Debug, Clone, FromRow)]
 pub struct Team {
     pub id: i64,
     pub name: String,
+    /// Пользователи — члены команды: ролей внутри неё нет, состав ведёт
+    /// глобальный админ.
     #[sqlx(skip)]
-    pub members: Vec<TeamMember>,
+    pub members: Vec<i64>,
 }
 
 /// Отказ в правке состава команды.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum TeamError {
-    /// Команды или члена команды нет.
+    #[error("команды или её члена нет")]
     NotFound,
-    /// Пользователь уже в команде.
+    #[error("пользователь уже в команде")]
     AlreadyMember,
-    Db(String),
-}
-
-impl From<sqlx::Error> for TeamError {
-    fn from(e: sqlx::Error) -> Self {
-        TeamError::Db(e.to_string())
-    }
+    #[error("база данных: {0}")]
+    Db(#[from] sqlx::Error),
 }
 
 /// Движение в составе команды: пользователя добавили или убрали.

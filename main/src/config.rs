@@ -127,7 +127,7 @@ impl Config {
     /// JWKS включённого SSO. SSO выключен — `Ok(None)`. Включён без `jwks_url` —
     /// ошибка запуска: молча открыть анонимный доступ вместо SSO нельзя.
     pub fn sso_jwks_url(&self) -> Result<Option<&str>, String> {
-        match self.sso.as_ref().filter(|s| s.enabled) {
+        match self.enabled_sso() {
             None => Ok(None),
             Some(sso) => match sso.jwks_url.as_deref().map(str::trim) {
                 Some(url) if !url.is_empty() => Ok(Some(url)),
@@ -141,9 +141,9 @@ impl Config {
         self.auth.local
     }
 
-    /// Включён ли SSO (Keycloak) — опционально, по умолчанию выключен.
-    pub fn sso_enabled(&self) -> bool {
-        self.sso.as_ref().map(|s| s.enabled).unwrap_or(false)
+    /// SSO (Keycloak), если он включён: по умолчанию — нет.
+    pub fn enabled_sso(&self) -> Option<&SsoConfig> {
+        self.sso.as_ref().filter(|s| s.enabled)
     }
 }
 

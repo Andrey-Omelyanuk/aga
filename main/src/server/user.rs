@@ -4,7 +4,8 @@
 
 use axum::{async_trait, extract::FromRequestParts, http::request::Parts, http::StatusCode};
 
-use super::{AppError, AppState};
+use super::{AppError, AppState, Found};
+use crate::platform::{Actor, Project};
 
 /// Вошедший пользователь (id): без SSO — аноним-суперпользователь, иначе —
 /// участник из токена. Недействительный токен — 401.
@@ -21,6 +22,31 @@ pub(super) struct Admin(pub i64);
 /// Активный пользователь с именем для истории: имя фиксируется в момент правки,
 /// чтобы историю не исказили переименования.
 pub(super) struct Author(pub i64, pub String);
+
+impl Author {
+    pub fn actor(&self) -> Actor<'_> {
+        Actor {
+            id: self.0,
+            name: &self.1,
+        }
+    }
+}
+
+/// Команда агента на станции (`Authorization: Bearer $AGA_TOKEN`): за какого
+/// пользователя и в каком чате работает агент. Доступ рантайм выдаёт на время
+/// команды; нет его — 401 с причиной.
+pub(super) struct Station {
+    pub user_id: i64,
+    pub chat_id: i64,
+}
+
+impl Station {
+    /// Проект чата, где работает агент.
+    pub async fn project(&self, state: &AppState) -> Result<Project, AppError> {
+        let chat = state.chat_store.get_chat(self.chat_id).await.found()?;
+        state.platform.get_project(chat.project_id).await.found()
+    }
+}
 
 #[async_trait]
 impl FromRequestParts<AppState> for User {
@@ -71,7 +97,22 @@ impl FromRequestParts<AppState> for Author {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let ActiveUser(id) = ActiveUser::from_request_parts(parts, state).await?;
-        let user = state.chat_store.get_user(id).await?;
-        Ok(Self(id, user.map_or_else(|| format!("#{id}"), |u| u.name)))
+        Ok(Self(id, state.chat_store.user_name(id).await?))
+    }
+}
+
+#[async_trait]
+impl FromRequestParts<AppState> for Station {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let token = crate::auth::bearer_token(&parts.headers).unwrap_or_default();
+        let access = state.chat_store.station_token(token.trim()).await?;
+        let (user_id, chat_id) = access.ok_or_else(|| {
+            let reason = "нужен доступ команды агента на станции (AGA_TOKEN): он выдаётся \
+                          на время команды";
+            AppError::Text(StatusCode::UNAUTHORIZED, reason.into())
+        })?;
+        Ok(Self { user_id, chat_id })
     }
 }

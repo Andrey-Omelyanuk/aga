@@ -39,14 +39,15 @@
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use serde::Deserialize;
 
-use super::{can_write_project, AppError, AppState, User};
-use crate::chat::files::{split_path, FileError};
+use super::projects::refuse_frozen;
+use super::{can_write, can_write_project, AppError, AppState, Found, Station, User};
+use crate::chat::files::split_path;
 use crate::chat::{FileArea, FileEntry, NewMessage, Resolved};
 
 #[derive(Deserialize)]
@@ -60,41 +61,30 @@ pub struct NameQuery {
     pub name: String,
 }
 
-fn text(code: StatusCode, body: impl Into<String>) -> Response {
-    (
-        code,
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        format!("{}\n", body.into()),
-    )
-        .into_response()
-}
-
-fn file_error(e: FileError) -> AppError {
-    match e {
-        FileError::BadPath(_) | FileError::IsDir(_) | FileError::NotDir(_) => {
-            AppError::Text(StatusCode::BAD_REQUEST, e.to_string())
-        }
-        FileError::NotFound(_) => AppError::Text(StatusCode::NOT_FOUND, e.to_string()),
-        FileError::Db(e) => AppError::internal(e),
+/// Область по её виду в адресе. Нити делят файлы со своим корневым чатом.
+async fn area_of(state: &AppState, kind: &str, owner: i64) -> Result<FileArea, AppError> {
+    match kind {
+        "project" => Ok(FileArea::Project(
+            state.platform.get_project(owner).await.found()?.id,
+        )),
+        "chat" => Ok(FileArea::Chat(
+            state.chat_store.get_chat(owner).await.found()?.root_id,
+        )),
+        "user" => Ok(FileArea::User(owner)),
+        _ => Err(StatusCode::NOT_FOUND.into()),
     }
 }
 
-/// В файлы замороженного проекта ничего не загружается (409 с причиной).
-async fn refuse_frozen_project(state: &AppState, project_id: i64) -> Result<(), AppError> {
-    match state.platform.get_project(project_id).await? {
-        Some(p) => super::projects::refuse_frozen(&p),
-        None => Ok(()),
+/// Папка или файл области. Корень файлов чата — все прикреплённые к сообщениям
+/// корневого чата и нитей, без папок.
+async fn resolve(state: &AppState, area: FileArea, path: &str) -> Result<Resolved, AppError> {
+    match area {
+        FileArea::Chat(root) if split_path(path)?.is_empty() => Ok(Resolved::Dir {
+            entry: None,
+            children: state.chat_store.chat_files(root).await?,
+        }),
+        _ => Ok(state.chat_store.list_files(area, path).await?),
     }
-}
-
-/// Корневой чат (нити делят файлы со своим корнем).
-async fn root_chat(state: &AppState, chat_id: i64) -> Result<i64, AppError> {
-    let chat = state
-        .chat_store
-        .get_chat(chat_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(chat.root_id)
 }
 
 /// Ответ со списком папки.
@@ -112,18 +102,11 @@ async fn store(
     message_id: Option<i64>,
 ) -> Result<FileEntry, AppError> {
     let content_type = crate::project_files::mime_for(path);
+    let size = bytes.len() as i64;
     let entry = state
         .chat_store
-        .write_file(
-            area,
-            path,
-            bytes.len() as i64,
-            &content_type,
-            user_id,
-            message_id,
-        )
-        .await
-        .map_err(file_error)?;
+        .write_file(area, path, size, &content_type, user_id, message_id)
+        .await?;
     state
         .files
         .put(&entry.blob_key, bytes.to_vec(), &content_type)
@@ -132,86 +115,81 @@ async fn store(
     Ok(entry)
 }
 
-// === Люди: по правам ===
-
-/// Область из пути запроса и проверка чтения: проект и чат — любой
-/// участник; личные — только сам пользователь (чужие — 404, их не видно).
-async fn readable_area(
+/// Загрузить файл по пути: в проект — член его команды (замороженный не
+/// меняется), в личные — сам пользователь. Тот же путь — перезапись. В файлы
+/// чата файл попадает только с сообщением.
+async fn upload(
     state: &AppState,
+    area: FileArea,
+    path: &str,
+    bytes: Bytes,
     user_id: i64,
-    area: &str,
-    owner: i64,
-) -> Result<FileArea, AppError> {
-    match area {
-        "project" => {
-            state
-                .platform
-                .get_project(owner)
-                .await?
-                .ok_or(StatusCode::NOT_FOUND)?;
-            Ok(FileArea::Project(owner))
+) -> Result<FileEntry, AppError> {
+    let allowed = match area {
+        FileArea::Project(id) => {
+            refuse_frozen(&state.platform.get_project(id).await.found()?)?;
+            can_write_project(state, id, user_id).await
         }
-        "chat" => Ok(FileArea::Chat(root_chat(state, owner).await?)),
-        "user" if owner == user_id => Ok(FileArea::User(owner)),
-        _ => Err(StatusCode::NOT_FOUND.into()),
+        FileArea::User(_) => state.chat_store.is_active(user_id).await?,
+        FileArea::Chat(_) => {
+            let reason = "в файлы чата файл попадает только с сообщением: aga chat attach <файл>";
+            return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
+        }
+    };
+    if !allowed {
+        let name = state.chat_store.user_name(user_id).await?;
+        let reason = format!("запись запрещена: @{name} не в команде проекта или деактивирован");
+        return Err(AppError::Text(StatusCode::FORBIDDEN, reason));
     }
+    store(state, area, path, bytes, user_id, None).await
 }
 
-/// Папка (с адресами детей) или запись файла.
+// === Люди: по правам ===
+
+/// Папка (с адресами детей) или запись файла. Файлы проекта и чата видит любой
+/// участник, личные — только сам пользователь (чужие — 404, их не видно).
 pub(super) async fn list_files(
     User(user_id): User,
     State(state): State<AppState>,
-    Path((area, owner)): Path<(String, i64)>,
+    Path((kind, owner)): Path<(String, i64)>,
     Query(q): Query<PathQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let area = readable_area(&state, user_id, &area, owner).await?;
-    if let FileArea::Chat(root) = area {
-        // Файлы чата — все прикреплённые к сообщениям корня и нитей.
-        let files = state.chat_store.chat_files(root).await?;
-        return Ok(Json(listing("", None, files)));
-    }
-    match state
-        .chat_store
-        .list_files(area, &q.path)
-        .await
-        .map_err(file_error)?
-    {
+    let area = own_area(&state, &kind, owner, user_id).await?;
+    match resolve(&state, area, &q.path).await? {
         Resolved::Dir { entry, children } => {
-            let address = match entry {
-                Some(e) => e.address,
-                None => state.chat_store.area_address(area).await?,
+            let address = match (entry, area) {
+                (Some(dir), _) => Some(dir.address),
+                (None, FileArea::Chat(_)) => None,
+                (None, _) => Some(state.chat_store.area_address(area).await?),
             };
-            Ok(Json(listing(&q.path, Some(address), children)))
+            Ok(Json(listing(&q.path, address, children)))
         }
         Resolved::File(entry) => Ok(Json(serde_json::to_value(entry).unwrap_or_default())),
     }
 }
 
-/// Загрузить файл по пути (тело — байты файла): в проект — член команды, в
-/// свои личные — сам пользователь. Тот же путь — перезапись.
+async fn own_area(
+    state: &AppState,
+    kind: &str,
+    owner: i64,
+    user_id: i64,
+) -> Result<FileArea, AppError> {
+    if kind == "user" && owner != user_id {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    area_of(state, kind, owner).await
+}
+
+/// Загрузить файл (тело — байты файла), см. `upload`.
 pub(super) async fn put_file(
     User(user_id): User,
     State(state): State<AppState>,
-    Path((area, owner)): Path<(String, i64)>,
+    Path((kind, owner)): Path<(String, i64)>,
     Query(q): Query<PathQuery>,
     body: Bytes,
 ) -> Result<Json<FileEntry>, AppError> {
-    let area = readable_area(&state, user_id, &area, owner).await?;
-    if let FileArea::Project(id) = area {
-        refuse_frozen_project(&state, id).await?;
-    }
-    let area = match area {
-        FileArea::Project(id) if can_write_project(&state, id, user_id).await => {
-            FileArea::Project(id)
-        }
-        FileArea::User(id) if state.chat_store.is_active(user_id).await? => FileArea::User(id),
-        // Файлы чата прикрепляют к сообщению (`PUT /messages/:id/files`).
-        FileArea::Chat(_) => return Err(StatusCode::BAD_REQUEST.into()),
-        _ => return Err(StatusCode::FORBIDDEN.into()),
-    };
-    Ok(Json(
-        store(&state, area, &q.path, body, user_id, None).await?,
-    ))
+    let area = own_area(&state, &kind, owner, user_id).await?;
+    Ok(Json(upload(&state, area, &q.path, body, user_id).await?))
 }
 
 /// Прикрепить файл к своему сообщению: автор сообщения, который может
@@ -223,15 +201,24 @@ pub(super) async fn attach_file(
     Query(q): Query<NameQuery>,
     body: Bytes,
 ) -> Result<Json<FileEntry>, AppError> {
-    let message = state
-        .chat_store
-        .get_message(message_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    if message.author_id != user_id || !super::can_write(&state, message.chat_id, user_id).await {
+    let message = state.chat_store.get_message(message_id).await.found()?;
+    if message.author_id != user_id || !can_write(&state, message.chat_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    attach(&state, message.chat_id, message_id, &q.name, body, user_id).await
+    let name = file_name(&q.name)?;
+    let entry = attach(&state, message.chat_id, message_id, &name, body, user_id).await?;
+    Ok(Json(entry))
+}
+
+/// Имя прикрепляемого файла: одно, без папок.
+fn file_name(name: &str) -> Result<String, AppError> {
+    match split_path(name)?.as_slice() {
+        [name] => Ok(name.to_string()),
+        _ => Err(AppError::Text(
+            StatusCode::BAD_REQUEST,
+            "имя файла — без папок".into(),
+        )),
+    }
 }
 
 async fn attach(
@@ -241,30 +228,15 @@ async fn attach(
     name: &str,
     body: Bytes,
     user_id: i64,
-) -> Result<Json<FileEntry>, AppError> {
-    let segments = split_path(name).map_err(file_error)?;
-    let [name] = segments.as_slice() else {
-        return Err(AppError::Text(
-            StatusCode::BAD_REQUEST,
-            "имя файла — без папок".into(),
-        ));
-    };
-    let root = root_chat(state, chat_id).await?;
+) -> Result<FileEntry, AppError> {
+    let area = area_of(state, "chat", chat_id).await?;
     let path = format!("m{message_id}/{name}");
-    let entry = store(
-        state,
-        FileArea::Chat(root),
-        &path,
-        body,
-        user_id,
-        Some(message_id),
-    )
-    .await?;
+    let entry = store(state, area, &path, body, user_id, Some(message_id)).await?;
     state
         .centrifuge
         .publish_message(chat_id, message_id, user_id)
         .await;
-    Ok(Json(entry))
+    Ok(entry)
 }
 
 // === Адрес с секретной частью: без входа ===
@@ -275,41 +247,18 @@ pub(super) async fn by_address(
     State(state): State<AppState>,
     Path(path): Path<String>,
 ) -> Result<Response, AppError> {
-    let Some(segments) = path
+    let segments: Vec<String> = path
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(percent_decode)
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Err(StatusCode::NOT_FOUND.into());
-    };
-    match state.chat_store.resolve_address(&segments).await? {
-        None => Err(StatusCode::NOT_FOUND.into()),
-        Some(Resolved::Dir { entry, children }) => {
-            let address = entry.as_ref().map(|e| e.address.clone());
-            let path = entry.map(|e| e.path).unwrap_or_default();
-            Ok(Json(listing(&path, address, children)).into_response())
+        .map(String::from)
+        .collect();
+    match state.chat_store.resolve_address(&segments).await.found()? {
+        Resolved::Dir { entry, children } => {
+            let (path, address) = entry.map(|e| (e.path, e.address)).unzip();
+            Ok(Json(listing(&path.unwrap_or_default(), address, children)).into_response())
         }
-        Some(Resolved::File(entry)) => download(&state, &entry).await,
+        Resolved::File(entry) => download(&state, &entry).await,
     }
-}
-
-/// Процентное декодирование сегмента пути (UTF-8); битая кодировка — None.
-fn percent_decode(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = s.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 async fn download(state: &AppState, entry: &FileEntry) -> Result<Response, AppError> {
@@ -319,70 +268,30 @@ async fn download(state: &AppState, entry: &FileEntry) -> Result<Response, AppEr
         .await
         .map_err(|e| AppError::internal(format!("хранилище файлов: {e}")))?
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, entry.content_type.clone()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!(
-                    "inline; filename*=UTF-8''{}",
-                    url::form_urlencoded::byte_serialize(entry.name.as_bytes()).collect::<String>()
-                ),
-            ),
-        ],
-        bytes,
-    )
-        .into_response())
+    let name: String = url::form_urlencoded::byte_serialize(entry.name.as_bytes()).collect();
+    let headers = [
+        (header::CONTENT_TYPE, entry.content_type.clone()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("inline; filename*=UTF-8''{name}"),
+        ),
+    ];
+    Ok((headers, bytes).into_response())
 }
 
 // === Станция: доступ команды агента, обычные пути ===
-
-/// Пользователь и чат доступа команды; без доступа — 401 текстом.
-async fn station_access(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<(i64, Option<i64>), AppError> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
-        .unwrap_or("");
-    match state.chat_store.station_token(token).await {
-        Ok(Some(access)) => Ok(access),
-        _ => Err(AppError::Text(
-            StatusCode::UNAUTHORIZED,
-            "нужен доступ команды агента на станции (AGA_TOKEN): он выдаётся на время команды"
-                .into(),
-        )),
-    }
-}
 
 /// Область станции: `project` — проект чата агента, `chat` — его чат,
 /// `me` — личные файлы пользователя агента.
 async fn station_area(
     state: &AppState,
     area: &str,
-    user_id: i64,
-    chat_id: Option<i64>,
+    station: &Station,
 ) -> Result<FileArea, AppError> {
-    let no_chat = || AppError::Text(StatusCode::NOT_FOUND, "команда идёт не из чата".into());
     match area {
-        "me" => Ok(FileArea::User(user_id)),
-        "project" => {
-            let chat_id = chat_id.ok_or_else(no_chat)?;
-            match state.chat_store.project_id_for_chat(chat_id).await {
-                Ok(Some(project)) => Ok(FileArea::Project(project)),
-                _ => Err(AppError::Text(
-                    StatusCode::NOT_FOUND,
-                    "у чата нет проекта — файлов проекта нет".into(),
-                )),
-            }
-        }
-        "chat" => {
-            let chat_id = chat_id.ok_or_else(no_chat)?;
-            root_chat(state, chat_id).await.map(FileArea::Chat)
-        }
+        "me" => Ok(FileArea::User(station.user_id)),
+        "chat" => area_of(state, "chat", station.chat_id).await,
+        "project" => Ok(FileArea::Project(station.project(state).await?.id)),
         other => Err(AppError::Text(
             StatusCode::NOT_FOUND,
             format!("нет области файлов `{other}`: project, chat или me"),
@@ -390,159 +299,64 @@ async fn station_area(
     }
 }
 
-/// Строка списка для станции: папка — с `/` на конце, файл — с размером.
-fn station_line(e: &FileEntry) -> String {
-    if e.is_dir {
-        format!("{}/", e.name)
-    } else {
-        format!("{}\t{}", e.name, e.size)
-    }
-}
-
-/// `GET /station/files/:area?path=`: папка — список строками, файл — байты.
+/// `GET /station/files/:area?path=`: папка — список строками (папка — с `/` на
+/// конце, файл — с размером), файл — байты.
 pub(super) async fn station_get(
+    station: Station,
     State(state): State<AppState>,
     Path(area): Path<String>,
     Query(q): Query<PathQuery>,
-    headers: HeaderMap,
-) -> Response {
-    let (user_id, chat_id) = match station_access(&state, &headers).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let area = match station_area(&state, &area, user_id, chat_id).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let resolved = if let FileArea::Chat(root) = area {
-        if split_path(&q.path).map(|s| s.is_empty()).unwrap_or(false) {
-            match state.chat_store.chat_files(root).await {
-                Ok(files) => Ok(Resolved::Dir {
-                    entry: None,
-                    children: files,
-                }),
-                Err(e) => Err(FileError::Db(e)),
-            }
-        } else {
-            state.chat_store.list_files(area, &q.path).await
-        }
-    } else {
-        state.chat_store.list_files(area, &q.path).await
-    };
-    match resolved {
-        Ok(Resolved::Dir { children, .. }) => text(
-            StatusCode::OK,
-            children
+) -> Result<Response, AppError> {
+    let area = station_area(&state, &area, &station).await?;
+    match resolve(&state, area, &q.path).await? {
+        Resolved::Dir { children, .. } => {
+            let line = |e: &FileEntry| match e.is_dir {
+                true => format!("{}/\n", e.name),
+                false => format!("{}\t{}\n", e.name, e.size),
+            };
+            Ok(children
                 .iter()
-                .map(station_line)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ),
-        Ok(Resolved::File(entry)) => download(&state, &entry)
-            .await
-            .unwrap_or_else(|e| e.into_response()),
-        Err(e) => file_error(e).into_response(),
+                .map(line)
+                .collect::<String>()
+                .into_response())
+        }
+        Resolved::File(entry) => download(&state, &entry).await,
     }
 }
 
-/// `PUT /station/files/:area?path=`: записать файл. Проект — член команды
-/// проекта, `me` — свои личные; в файлы чата — только `attach`.
+/// `PUT /station/files/:area?path=`: записать файл, см. `upload`.
 pub(super) async fn station_put(
+    station: Station,
     State(state): State<AppState>,
     Path(area): Path<String>,
     Query(q): Query<PathQuery>,
-    headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let (user_id, chat_id) = match station_access(&state, &headers).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let area = match station_area(&state, &area, user_id, chat_id).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let FileArea::Project(id) = area {
-        if let Err(e) = refuse_frozen_project(&state, id).await {
-            return e.into_response();
-        }
-    }
-    let allowed = match area {
-        FileArea::Project(id) => can_write_project(&state, id, user_id).await,
-        FileArea::User(_) => state.chat_store.is_active(user_id).await.unwrap_or(false),
-        FileArea::Chat(_) => {
-            return text(
-                StatusCode::BAD_REQUEST,
-                "в файлы чата файл попадает только с сообщением: aga chat attach <файл>",
-            )
-        }
-    };
-    if !allowed {
-        let name = state
-            .chat_store
-            .get_user(user_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|u| u.name)
-            .unwrap_or_default();
-        return text(
-            StatusCode::FORBIDDEN,
-            format!("запись запрещена: @{name} не в команде проекта"),
-        );
-    }
-    match store(&state, area, &q.path, body, user_id, None).await {
-        Ok(entry) => text(
-            StatusCode::OK,
-            format!("записано: {} ({} байт)", entry.path, entry.size),
-        ),
-        Err(e) => e.into_response(),
-    }
+) -> Result<String, AppError> {
+    let area = station_area(&state, &area, &station).await?;
+    let entry = upload(&state, area, &q.path, body, station.user_id).await?;
+    Ok(format!("записано: {} ({} байт)\n", entry.path, entry.size))
 }
 
 /// `POST /station/attach?name=`: новое сообщение пользователя агента в его
 /// чате с прикреплённым файлом (тело — байты файла).
 pub(super) async fn station_attach(
+    Station { user_id, chat_id }: Station,
     State(state): State<AppState>,
     Query(q): Query<NameQuery>,
-    headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let (user_id, chat_id) = match station_access(&state, &headers).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let Some(chat_id) = chat_id else {
-        return text(StatusCode::NOT_FOUND, "команда идёт не из чата");
-    };
-    if !super::can_write(&state, chat_id, user_id).await {
-        return text(StatusCode::FORBIDDEN, "в этот чат писать нельзя");
+) -> Result<String, AppError> {
+    let denied = || AppError::Text(StatusCode::FORBIDDEN, "в этот чат писать нельзя".into());
+    if !can_write(&state, chat_id, user_id).await {
+        return Err(denied());
     }
-    if let Err(e) = split_path(&q.name) {
-        return file_error(e).into_response();
-    }
-    let body_text = format!("📎 {}", q.name);
-    let message = match state
-        .chat_store
-        .send_message(
-            chat_id,
-            user_id,
-            NewMessage {
-                by_agent: true,
-                ..body_text.as_str().into()
-            },
-        )
-        .await
-    {
-        Ok(Some(m)) => m,
-        Ok(None) => return text(StatusCode::FORBIDDEN, "в этот чат писать нельзя"),
-        Err(e) => return AppError::internal(e).into_response(),
+    let name = file_name(&q.name)?;
+    let text = format!("📎 {name}");
+    let message = NewMessage {
+        by_agent: true,
+        ..text.as_str().into()
     };
-    match attach(&state, chat_id, message.id, &q.name, body, user_id).await {
-        Ok(Json(entry)) => text(
-            StatusCode::OK,
-            format!("прикреплено к сообщению #{}: {}", message.id, entry.name),
-        ),
-        Err(e) => e.into_response(),
-    }
+    let sent = state.chat_store.send_message(chat_id, user_id, message);
+    let id = sent.await?.ok_or_else(denied)?.id;
+    attach(&state, chat_id, id, &name, body, user_id).await?;
+    Ok(format!("прикреплено к сообщению #{id}: {name}\n"))
 }

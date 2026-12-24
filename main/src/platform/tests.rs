@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::llm_spec;
+use crate::testing::{llm_spec, ALICE};
 use uuid::Uuid;
 
 /// Команда для проектов теста (имя уникально).
@@ -303,7 +303,7 @@ fn cap(name: &str) -> String {
 async fn tools_are_plain_list_capabilities_have_single_content() {
     let store = store().await;
     let skill = store
-        .create_capability(CapabilityKind::Skill, "review", "v1", 1, "alice")
+        .create_capability(CapabilityKind::Skill, "review", "v1", ALICE)
         .await
         .unwrap();
     let set_id = store
@@ -332,23 +332,11 @@ async fn tools_are_plain_list_capabilities_have_single_content() {
 async fn agent_uses_only_assigned_skills() {
     let store = store().await;
     store
-        .create_capability(
-            CapabilityKind::Skill,
-            "review",
-            "Описание review",
-            1,
-            "alice",
-        )
+        .create_capability(CapabilityKind::Skill, "review", "Описание review", ALICE)
         .await
         .unwrap();
     store
-        .create_capability(
-            CapabilityKind::Skill,
-            "polish",
-            "Описание polish",
-            1,
-            "alice",
-        )
+        .create_capability(CapabilityKind::Skill, "polish", "Описание polish", ALICE)
         .await
         .unwrap();
     let set_id = store
@@ -375,7 +363,7 @@ async fn agent_uses_only_assigned_skills() {
 async fn agent_always_uses_latest_capability_content() {
     let store = store().await;
     let skill = store
-        .create_capability(CapabilityKind::Skill, "review", "Формат диффов", 1, "alice")
+        .create_capability(CapabilityKind::Skill, "review", "Формат диффов", ALICE)
         .await
         .unwrap();
     let set_id = store
@@ -399,14 +387,14 @@ async fn agent_always_uses_latest_capability_content() {
     // Правка содержимого подхватывается без настройки агента: версий и
     // фиксации нет — агент всегда берёт единственное текущее содержимое.
     store
-        .update_capability_content(skill, "Прогон тестов и правки", 1, "alice")
+        .update_capability_content(skill, "Прогон тестов и правки", ALICE)
         .await
         .unwrap();
     let prompt = store.agent_prompt(dev).await.unwrap();
     assert!(prompt.contains("Прогон тестов и правки"));
     assert!(!prompt.contains("Формат диффов"));
     // Удалённая запись агенту не раскрывается.
-    store.delete_capability(skill, 1, "alice").await.unwrap();
+    store.delete_capability(skill, ALICE).await.unwrap();
     assert!(!store
         .agent_prompt(dev)
         .await
@@ -418,18 +406,42 @@ async fn agent_always_uses_latest_capability_content() {
 async fn capability_actions_written_to_history_with_author() {
     let store = store().await;
     let skill = store
-        .create_capability(CapabilityKind::Skill, "review", "v1", 7, "alice")
+        .create_capability(
+            CapabilityKind::Skill,
+            "review",
+            "v1",
+            Actor {
+                id: 7,
+                name: "alice",
+            },
+        )
         .await
         .unwrap();
     store
-        .update_capability_content(skill, "v2", 7, "alice")
+        .update_capability_content(
+            skill,
+            "v2",
+            Actor {
+                id: 7,
+                name: "alice",
+            },
+        )
         .await
         .unwrap();
     store
-        .rename_capability(skill, "review2", 8, "bob")
+        .rename_capability(skill, "review2", Actor { id: 8, name: "bob" })
         .await
         .unwrap();
-    store.delete_capability(skill, 9, "carol").await.unwrap();
+    store
+        .delete_capability(
+            skill,
+            Actor {
+                id: 9,
+                name: "carol",
+            },
+        )
+        .await
+        .unwrap();
     let history = store.capability_history(skill).await.unwrap();
     // По порядку: создание, правка содержимого, переименование, удаление —
     // каждая правка с автором и временем.
@@ -451,7 +463,7 @@ async fn capability_actions_written_to_history_with_author() {
 async fn capability_name_taken_includes_active_and_deleted_but_not_self() {
     let store = store().await;
     let skill = store
-        .create_capability(CapabilityKind::Skill, "review", "v1", 1, "alice")
+        .create_capability(CapabilityKind::Skill, "review", "v1", ALICE)
         .await
         .unwrap();
     // Своё же имя не считается занятым — правка с тем же именем проходит.
@@ -462,7 +474,7 @@ async fn capability_name_taken_includes_active_and_deleted_but_not_self() {
     // Другая активная запись с тем же именем — занято.
     assert!(
         store
-            .create_capability(CapabilityKind::Skill, "taken", "x", 1, "alice")
+            .create_capability(CapabilityKind::Skill, "taken", "x", ALICE)
             .await
             .unwrap()
             > 0
@@ -473,10 +485,10 @@ async fn capability_name_taken_includes_active_and_deleted_but_not_self() {
         .unwrap());
     // Мягко удалённая запись имя занимает.
     let taken_id = store
-        .create_capability(CapabilityKind::Skill, "gone", "x", 1, "alice")
+        .create_capability(CapabilityKind::Skill, "gone", "x", ALICE)
         .await
         .unwrap();
-    store.delete_capability(taken_id, 1, "alice").await.unwrap();
+    store.delete_capability(taken_id, ALICE).await.unwrap();
     assert!(store
         .capability_name_taken(CapabilityKind::Skill, "gone", skill)
         .await
@@ -487,7 +499,7 @@ async fn capability_name_taken_includes_active_and_deleted_but_not_self() {
 async fn capability_renamed_and_deleted_with_history() {
     let store = store().await;
     let skill = store
-        .create_capability(CapabilityKind::Skill, "review", "v1", 1, "alice")
+        .create_capability(CapabilityKind::Skill, "review", "v1", ALICE)
         .await
         .unwrap();
     let set_id = store
@@ -504,7 +516,7 @@ async fn capability_renamed_and_deleted_with_history() {
         .unwrap();
     // Переименование: данные агенту сохраняются, содержимое на месте.
     assert!(store
-        .rename_capability(skill, "review2", 1, "alice")
+        .rename_capability(skill, "review2", ALICE)
         .await
         .unwrap());
     let item = store.get_capability(skill).await.unwrap().unwrap();
@@ -514,9 +526,9 @@ async fn capability_renamed_and_deleted_with_history() {
     let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     assert_eq!(dev.skills[0], "review2");
     // Переименование несуществующей способности — false.
-    assert!(!store.rename_capability(999, "x", 1, "alice").await.unwrap());
+    assert!(!store.rename_capability(999, "x", ALICE).await.unwrap());
     // Мягкое удаление: запись остаётся в «Удалённых» с сохранённой историей.
-    assert!(store.delete_capability(skill, 1, "alice").await.unwrap());
+    assert!(store.delete_capability(skill, ALICE).await.unwrap());
     let item = store.get_capability(skill).await.unwrap().unwrap();
     assert!(item.deleted);
     assert!(store
@@ -533,5 +545,5 @@ async fn capability_renamed_and_deleted_with_history() {
     // История переживает удаление: создание, переименование, удаление.
     assert_eq!(store.capability_history(skill).await.unwrap().len(), 3);
     // Повторное удаление — false.
-    assert!(!store.delete_capability(skill, 1, "alice").await.unwrap());
+    assert!(!store.delete_capability(skill, ALICE).await.unwrap());
 }

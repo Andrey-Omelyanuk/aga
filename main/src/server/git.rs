@@ -1,9 +1,8 @@
 //! Git проектов по smart HTTP для станций: `GET/POST /git/<id>.git/...` —
 //! `git http-backend` (CGI) над bare-репозиторием проекта в ядре.
 //!
-//! Вход — не токен SSO, а доступ команды агента (`Authorization: Bearer`,
-//! `ChatStore::station_token_user`): рантайм выдаёт его на время команды от
-//! имени пользователя агента. Права — права этого пользователя: клонировать
+//! Вход — не токен SSO, а доступ команды агента (`user::Station`): рантайм
+//! выдаёт его на время команды от имени пользователя агента. Права — права этого пользователя: клонировать
 //! и тянуть может любой (видимость открытая), пушить — член команды проекта
 //! (и глобальный админ); деактивированный не пушит. Отказ — текстом
 //! (`text/plain`): git показывает его агенту строкой `remote: …`.
@@ -13,104 +12,53 @@ use std::process::Stdio;
 use axum::{
     body::Body,
     extract::{Path, Request, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
+    http::{header, HeaderValue, StatusCode},
+    response::Response,
 };
 use futures_util::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use super::{can_write_project, AppState};
-
-/// Отказ текстом: git покажет его строкой `remote: …`.
-fn refuse(code: StatusCode, text: &str) -> Response {
-    (
-        code,
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        format!("{text}\n"),
-    )
-        .into_response()
-}
-
-/// Пользователь доступа команды из `Authorization: Bearer <токен>`.
-async fn station_user(state: &AppState, headers: &HeaderMap) -> Option<i64> {
-    let token = headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")?
-        .trim();
-    state
-        .chat_store
-        .station_token_user(token)
-        .await
-        .ok()
-        .flatten()
-}
+use super::{can_write_project, AppError, AppState, Station};
 
 pub(super) async fn git_http(
+    station: Station,
     State(state): State<AppState>,
     Path((repo, rest)): Path<(String, String)>,
     request: Request,
-) -> Response {
-    let Some(project_id) = repo
-        .strip_suffix(".git")
-        .and_then(|id| id.parse::<i64>().ok())
-    else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let headers = request.headers().clone();
-    let Some(user_id) = station_user(&state, &headers).await else {
-        return refuse(
-            StatusCode::UNAUTHORIZED,
-            "нужен доступ команды агента на станции (AGA_TOKEN): он выдаётся на время команды",
-        );
-    };
-    let project = match state.platform.get_project(project_id).await {
-        Ok(Some(p)) if p.has_git => p,
-        Ok(_) => {
-            return refuse(
-                StatusCode::NOT_FOUND,
-                "у проекта нет git-репозитория в ядре",
-            )
-        }
-        Err(e) => {
-            tracing::error!("git: проект {project_id}: {e}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
+) -> Result<Response, AppError> {
+    let project_id: Option<i64> = repo.strip_suffix(".git").and_then(|id| id.parse().ok());
+    let project_id = project_id.ok_or(StatusCode::NOT_FOUND)?;
+    let project = state.platform.get_project(project_id).await?;
+    let project = project.filter(|p| p.has_git).ok_or_else(|| {
+        let reason = "у проекта нет git-репозитория в ядре";
+        AppError::Text(StatusCode::NOT_FOUND, reason.into())
+    })?;
     let query = request.uri().query().unwrap_or("").to_string();
     let push = rest == "git-receive-pack"
         || (rest == "info/refs" && query.split('&').any(|p| p == "service=git-receive-pack"));
-    let user_name = match state.chat_store.get_user(user_id).await {
-        Ok(Some(u)) => u.name,
-        _ => format!("#{user_id}"),
-    };
-    if push && project.frozen {
-        return refuse(
-            StatusCode::FORBIDDEN,
-            &format!(
-                "push запрещён: проект «{}» заморожен — его можно только читать",
-                project.name
-            ),
-        );
-    }
-    if push && !can_write_project(&state, project_id, user_id).await {
-        return refuse(
-            StatusCode::FORBIDDEN,
-            &format!(
-                "push запрещён: @{user_name} не в команде проекта «{}» — пушить в его \
-                 репозиторий может только команда проекта",
-                project.name
-            ),
-        );
-    }
-    match http_backend(&state, project_id, &rest, &query, &user_name, request).await {
-        Ok(response) => response,
-        Err(e) => {
-            tracing::error!("git http-backend {repo}/{rest}: {e}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    let user_name = state.chat_store.user_name(station.user_id).await?;
+    if push {
+        let name = &project.name;
+        let refused = if project.frozen {
+            Some(format!(
+                "проект «{name}» заморожен — его можно только читать"
+            ))
+        } else if !can_write_project(&state, project_id, station.user_id).await {
+            Some(format!(
+                "@{user_name} не в команде проекта «{name}» — пушить в его репозиторий может \
+                 только команда проекта"
+            ))
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
+            let reason = format!("push запрещён: {reason}");
+            return Err(AppError::Text(StatusCode::FORBIDDEN, reason));
         }
     }
+    http_backend(&state, project_id, &rest, &query, &user_name, request)
+        .await
+        .map_err(|e| AppError::internal(format!("git http-backend {repo}/{rest}: {e}")))
 }
 
 /// Запуск `git http-backend` (CGI): тело запроса — в stdin, ответ — из

@@ -82,7 +82,7 @@ impl PlatformStore {
         .bind(project_id)
         .bind(name)
         .bind(value)
-        .bind(is_secret as i64)
+        .bind(is_secret)
         .bind(user_id)
         .execute(&self.pool)
         .await?;
@@ -109,7 +109,7 @@ impl PlatformStore {
         )
         .bind(project_id)
         .bind(name)
-        .bind(is_secret as i64)
+        .bind(is_secret)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
@@ -149,13 +149,11 @@ impl PlatformStore {
         project_id: i64,
         reveal_secrets: bool,
     ) -> Result<Vec<ProjectVar>, sqlx::Error> {
-        let mut vars: Vec<ProjectVar> = sqlx::query_as(
-            "SELECT name, value, is_secret, updated_by, updated_at FROM project_env \
-             WHERE project_id = ? ORDER BY name",
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await?;
+        let mut vars: Vec<ProjectVar> =
+            sqlx::query_as("SELECT * FROM project_env WHERE project_id = ? ORDER BY name")
+                .bind(project_id)
+                .fetch_all(&self.pool)
+                .await?;
         if !reveal_secrets {
             for var in vars.iter_mut().filter(|v| v.is_secret) {
                 var.value = None;

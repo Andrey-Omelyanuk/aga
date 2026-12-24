@@ -7,8 +7,9 @@
 //! ошибки через `?`. Код ответа (`StatusCode`) уходит как есть с пустым телом.
 //! Сбой хранилища или exec (`sqlx::Error`, git/Centrifugo/заголовки,
 //! `FileError::Exec`) — 500 без деталей наружу; причина и место `?`
-//! (`#[track_caller]`) пишутся в лог `tracing::error!`. Текстом ошибки отвечает
-//! только `GET /mcp-servers/:id/tools` (400/502). Ошибки прогонов агентов — ещё
+//! (`#[track_caller]`) пишутся в лог `tracing::error!`. Отказ, причину которого
+//! человек или агент должен увидеть, — текстом (`AppError::Text`). Записи нет —
+//! 404: `store.get_x(id).await.found()?`. Ошибки прогонов агентов — ещё
 //! и в БД (trace_entries с entry_type = "error").
 
 use std::fmt::Display;
@@ -19,13 +20,17 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
+use crate::centrifuge::CentrifugeError;
+use crate::chat::{SessionError, UserError};
+use crate::git_changes::ChangesError;
+use crate::platform::{AgentError, EnvError, TeamError};
+
 /// Ошибка хендлера.
 #[derive(Debug)]
 pub enum AppError {
     /// Ответ с этим кодом и пустым телом.
     Status(StatusCode),
-    /// Ответ с этим кодом и причиной текстом — для отказов, причину которых
-    /// человек должен увидеть (операции с внешним git-репозиторием).
+    /// Ответ с этим кодом и причиной текстом.
     Text(StatusCode, String),
     /// Внутренний сбой: клиенту — 500 без деталей, причина — в лог.
     Internal {
@@ -42,16 +47,6 @@ impl AppError {
         Self::Internal {
             cause: cause.to_string(),
             at: Location::caller(),
-        }
-    }
-
-    /// Та же ошибка для ручек, отвечающих текстом `(StatusCode, String)`
-    /// (проверка инструментов MCP-сервера): код прежний, тело — пустой текст;
-    /// причина внутреннего сбоя — в лог, как у `into_response`.
-    pub fn into_text(self) -> (StatusCode, String) {
-        match self {
-            Self::Text(code, text) => (code, text),
-            other => (other.into_status(), String::new()),
         }
     }
 
@@ -83,35 +78,94 @@ impl From<StatusCode> for AppError {
     }
 }
 
-/// Сбой БД (любое из хранилищ).
-impl From<sqlx::Error> for AppError {
+/// Сбои, причина которых клиенту не нужна: БД, подпись connection-JWT, git на
+/// станции, несобранный заголовок ответа.
+macro_rules! internal {
+    ($($error:ty),*) => {$(
+        impl From<$error> for AppError {
+            #[track_caller]
+            fn from(e: $error) -> Self {
+                Self::internal(e)
+            }
+        }
+    )*};
+}
+internal!(
+    sqlx::Error,
+    CentrifugeError,
+    ChangesError,
+    InvalidHeaderValue
+);
+
+/// Имя занято — 409.
+impl From<UserError> for AppError {
     #[track_caller]
-    fn from(e: sqlx::Error) -> Self {
-        Self::internal(e)
+    fn from(e: UserError) -> Self {
+        match e {
+            UserError::NameTaken => StatusCode::CONFLICT.into(),
+            UserError::Db(e) => Self::internal(e),
+        }
     }
 }
 
-/// Не подписался connection-JWT Centrifugo.
-impl From<crate::centrifuge::CentrifugeError> for AppError {
+impl From<SessionError> for AppError {
     #[track_caller]
-    fn from(e: crate::centrifuge::CentrifugeError) -> Self {
-        Self::internal(e)
+    fn from(e: SessionError) -> Self {
+        match e {
+            SessionError::NotFound => StatusCode::NOT_FOUND.into(),
+            SessionError::Forbidden => StatusCode::FORBIDDEN.into(),
+            SessionError::Db(e) => Self::internal(e),
+        }
     }
 }
 
-/// Сбой git в воркстейшне (страница Changes).
-impl From<crate::git_changes::ChangesError> for AppError {
+/// У пользователя уже есть агент — 409.
+impl From<AgentError> for AppError {
     #[track_caller]
-    fn from(e: crate::git_changes::ChangesError) -> Self {
-        Self::internal(e)
+    fn from(e: AgentError) -> Self {
+        match e {
+            AgentError::UserTaken => StatusCode::CONFLICT.into(),
+            AgentError::Db(e) => Self::internal(e),
+        }
     }
 }
 
-/// Не собрался заголовок ответа (Set-Cookie во входе через SSO).
-impl From<InvalidHeaderValue> for AppError {
+impl From<TeamError> for AppError {
     #[track_caller]
-    fn from(e: InvalidHeaderValue) -> Self {
-        Self::internal(e)
+    fn from(e: TeamError) -> Self {
+        match e {
+            TeamError::NotFound => StatusCode::NOT_FOUND.into(),
+            TeamError::AlreadyMember => StatusCode::CONFLICT.into(),
+            TeamError::Db(e) => Self::internal(e),
+        }
+    }
+}
+
+impl From<EnvError> for AppError {
+    #[track_caller]
+    fn from(e: EnvError) -> Self {
+        let code = match e {
+            EnvError::BadName(_) => StatusCode::BAD_REQUEST,
+            EnvError::IsSecret(_) | EnvError::IsVariable(_) => StatusCode::CONFLICT,
+            EnvError::Db(e) => return Self::internal(e),
+        };
+        Self::Text(code, e.to_string())
+    }
+}
+
+/// Файлы ядра: плохой путь — 400, файла нет — 404.
+impl From<crate::chat::files::FileError> for AppError {
+    #[track_caller]
+    fn from(e: crate::chat::files::FileError) -> Self {
+        use crate::chat::files::FileError;
+        let code = match e {
+            FileError::NotFound(_) => StatusCode::NOT_FOUND,
+            FileError::BadPath(_) | FileError::IsDir(_) | FileError::NotDir(_) => {
+                StatusCode::BAD_REQUEST
+            }
+            FileError::Db(e) => return Self::internal(e),
+        };
+        Self::Text(code, e.to_string())
     }
 }
 
@@ -126,5 +180,25 @@ impl From<crate::project_files::FileError> for AppError {
             FileError::NotFound => Self::Status(StatusCode::NOT_FOUND),
             FileError::Exec(_) => Self::internal(e),
         }
+    }
+}
+
+/// Запись, без которой хендлеру отвечать нечем: нет её — 404.
+pub(super) trait Found<T> {
+    fn found(self) -> Result<T, AppError>;
+}
+
+impl<T> Found<T> for Result<Option<T>, sqlx::Error> {
+    #[track_caller]
+    fn found(self) -> Result<T, AppError> {
+        self?.ok_or(StatusCode::NOT_FOUND.into())
+    }
+}
+
+/// Правка или удаление: хранилище отвечает, была ли запись.
+impl Found<()> for Result<bool, sqlx::Error> {
+    #[track_caller]
+    fn found(self) -> Result<(), AppError> {
+        self?.then_some(()).ok_or(StatusCode::NOT_FOUND.into())
     }
 }

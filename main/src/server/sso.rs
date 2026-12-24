@@ -42,14 +42,21 @@
 
 use axum::{
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Redirect, Response},
+    http::{
+        header::{COOKIE, HOST, SET_COOKIE},
+        HeaderMap, StatusCode,
+    },
+    response::{AppendHeaders, IntoResponse, Redirect, Response},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use url::Url;
+use uuid::Uuid;
 
+use super::chat::login_name;
 use super::{AppError, AppState};
 use crate::auth;
+use crate::config::SsoConfig;
 
 // === Вход веб-клиента: локальный и SSO ===
 
@@ -62,7 +69,7 @@ pub(super) async fn auth_config(
         first_admin_auth(&state).is_some() && !state.chat_store.has_password_users().await?;
     Ok(Json(serde_json::json!({
         "local_enabled": state.config.local_auth_enabled() && state.local_auth.is_some(),
-        "sso_enabled": state.config.sso_enabled(),
+        "sso_enabled": state.config.enabled_sso().is_some(),
         "needs_admin": needs_admin,
     })))
 }
@@ -72,7 +79,7 @@ fn first_admin_auth(state: &AppState) -> Option<&auth::LocalAuth> {
     state
         .local_auth
         .as_ref()
-        .filter(|_| state.config.local_auth_enabled() && !state.config.sso_enabled())
+        .filter(|_| state.config.local_auth_enabled() && state.config.enabled_sso().is_none())
 }
 
 /// Создать первого админа и сразу войти под ним (ответ — как у входа). Пустые
@@ -83,8 +90,8 @@ pub(super) async fn create_first_admin(
     Json(payload): Json<LocalLoginRequest>,
 ) -> Result<Response, AppError> {
     let local = first_admin_auth(&state).ok_or(StatusCode::NOT_FOUND)?;
-    let name = payload.username.trim();
-    if name.is_empty() || name.chars().any(char::is_whitespace) || payload.password.is_empty() {
+    let name = login_name(&payload.username)?;
+    if payload.password.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
     // До хеширования: оно дорогое, а роут открыт всем.
@@ -92,28 +99,42 @@ pub(super) async fn create_first_admin(
         return Err(StatusCode::CONFLICT.into());
     }
     let hash = auth::hash_password(&payload.password);
-    match state.chat_store.insert_first_admin(name, &hash).await {
-        Ok(Some(id)) => local_session(local, id),
-        Ok(None) | Err(crate::chat::UserError::NameTaken) => Err(StatusCode::CONFLICT.into()),
-        Err(crate::chat::UserError::Db(e)) => Err(AppError::internal(e)),
+    let created = state.chat_store.insert_first_admin(name, &hash).await?;
+    Ok(local_session(local, created.ok_or(StatusCode::CONFLICT)?))
+}
+
+/// Токены входа: ими отвечает Keycloak, их же получает веб-клиент.
+#[derive(Serialize, Deserialize)]
+struct Tokens {
+    access_token: String,
+    /// Живёт дольше access-токена: веб-клиент обновляет им токен молча
+    /// (`/auth/refresh`), не завися от SSO-куки Keycloak.
+    refresh_token: Option<String>,
+    expires_in: Option<i64>,
+}
+
+impl Tokens {
+    /// Cookie `aga_token` — для прямых клиентов API.
+    fn cookie(&self) -> String {
+        let token = &self.access_token;
+        format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax")
     }
 }
 
-/// Ответ успешного локального входа: пара токенов и cookie `aga_token` для
-/// прямых клиентов API.
-fn local_session(local: &auth::LocalAuth, user_id: i64) -> Result<Response, AppError> {
-    let token = local.access_token(user_id);
-    let mut resp = Json(serde_json::json!({
-        "access_token": token,
-        "refresh_token": local.refresh_token(user_id),
-        "expires_in": auth::LOCAL_ACCESS_TTL_SECS,
-    }))
-    .into_response();
-    resp.headers_mut().insert(
-        axum::http::header::SET_COOKIE,
-        format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax").parse()?,
-    );
-    Ok(resp)
+impl IntoResponse for Tokens {
+    fn into_response(self) -> Response {
+        ([(SET_COOKIE, self.cookie())], Json(self)).into_response()
+    }
+}
+
+/// Ответ успешного локального входа.
+fn local_session(local: &auth::LocalAuth, user_id: i64) -> Response {
+    let tokens = Tokens {
+        access_token: local.access_token(user_id),
+        refresh_token: Some(local.refresh_token(user_id)),
+        expires_in: Some(auth::LOCAL_ACCESS_TTL_SECS),
+    };
+    tokens.into_response()
 }
 
 #[derive(Deserialize)]
@@ -134,11 +155,8 @@ pub(super) async fn auth_local_login(
     if username.is_empty() || payload.password.is_empty() {
         return Err(StatusCode::UNAUTHORIZED.into());
     }
-    let user_id = auth::authenticate_local(&state.chat_store, username, &payload.password)
-        .await
-        .map_err(AppError::internal)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    local_session(local, user_id)
+    let user = auth::authenticate_local(&state.chat_store, username, &payload.password).await?;
+    Ok(local_session(local, user.ok_or(StatusCode::UNAUTHORIZED)?))
 }
 
 /// Абсолютный `redirect_uri` для SSO-флоу: `{scheme}://{host}/auth/callback`.
@@ -147,7 +165,7 @@ pub(super) async fn auth_local_login(
 /// резолвит в свой собственный хост (auth.localhost) — после входа браузер
 /// попадает на Keycloak и получает 404 "Page not found". Поэтому хост обязателен.
 fn sso_redirect_uri(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(axum::http::header::HOST)?.to_str().ok()?;
+    let host = headers.get(HOST)?.to_str().ok()?;
     let scheme = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -180,7 +198,7 @@ pub(super) fn pkce_challenge(verifier: &str) -> String {
 
 /// `state` и PKCE-верификатор, которые `/auth/login` положил в cookie.
 fn oauth_cookie(headers: &HeaderMap) -> Option<(String, String)> {
-    let cookie = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    let cookie = headers.get(COOKIE)?.to_str().ok()?;
     let value = cookie
         .split(';')
         .find_map(|part| part.trim().strip_prefix(&format!("{OAUTH_COOKIE}=")))?;
@@ -197,42 +215,55 @@ pub(super) async fn auth_login(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let sso = state
-        .config
-        .sso
-        .as_ref()
-        .filter(|s| s.enabled)
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let sso = state.config.enabled_sso().ok_or(StatusCode::NOT_FOUND)?;
     let authorize_url = sso.authorize_url.as_deref().ok_or(StatusCode::NOT_FOUND)?;
     let client_id = sso.client_id.as_deref().ok_or(StatusCode::NOT_FOUND)?;
     // Куда Keycloak вернёт после входа — абсолютный адрес из заголовка Host
     // (Origin при обычной навигации браузер не шлёт). Список допустимых
     // адресов держит Keycloak (redirectUris клиента в realm).
     let redirect_uri = sso_redirect_uri(&headers).ok_or(StatusCode::NOT_FOUND)?;
-    let oauth_state = uuid::Uuid::new_v4().simple().to_string();
+    let oauth_state = Uuid::new_v4().simple();
     // 64 символа [0-9a-f] — в пределах 43..128 из RFC 7636.
-    let verifier = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let mut url = url::Url::parse(authorize_url).map_err(|_| StatusCode::NOT_FOUND)?;
+    let verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let mut url = Url::parse(authorize_url).map_err(|_| StatusCode::NOT_FOUND)?;
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", client_id)
         .append_pair("redirect_uri", &redirect_uri)
         .append_pair("scope", "openid")
-        .append_pair("state", &oauth_state)
+        .append_pair("state", &oauth_state.to_string())
         .append_pair("code_challenge", &pkce_challenge(&verifier))
         .append_pair("code_challenge_method", "S256");
     let cookie = format!(
         "{OAUTH_COOKIE}={oauth_state}.{verifier}; Path=/auth/callback; HttpOnly; SameSite=Lax; Max-Age={OAUTH_COOKIE_TTL_SECS}{}",
         cookie_secure_attr(&redirect_uri)
     );
-    let mut resp = Redirect::temporary(url.as_str()).into_response();
-    resp.headers_mut()
-        .insert(axum::http::header::SET_COOKIE, cookie.parse()?);
-    Ok(resp)
+    Ok(([(SET_COOKIE, cookie)], Redirect::temporary(url.as_str())).into_response())
+}
+
+/// Получить токены у Keycloak. `refused` — ответ, когда он отказал: код уже
+/// использован или истёк, не сошёлся PKCE, refresh-токен недействителен. До
+/// Keycloak не достучаться или ответ не разобрать — 502.
+async fn exchange(
+    sso: &SsoConfig,
+    grant: &[(&str, &str)],
+    refused: StatusCode,
+) -> Result<Tokens, StatusCode> {
+    let token_url = sso.token_url.as_deref().ok_or(StatusCode::NOT_FOUND)?;
+    let client = [
+        ("client_id", sso.client_id.as_deref()),
+        ("client_secret", sso.client_secret.as_deref()),
+    ];
+    let mut form = grant.to_vec();
+    for (field, value) in client {
+        form.push((field, value.ok_or(StatusCode::NOT_FOUND)?));
+    }
+    let sent = reqwest::Client::new().post(token_url).form(&form).send();
+    let resp = sent.await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if !resp.status().is_success() {
+        return Err(refused);
+    }
+    resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
 /// Обработчик возврата из Keycloak: сверить `state` с cookie `aga_oauth`,
@@ -244,12 +275,7 @@ pub(super) async fn auth_callback(
     headers: HeaderMap,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response, AppError> {
-    let sso = state
-        .config
-        .sso
-        .as_ref()
-        .filter(|s| s.enabled)
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let sso = state.config.enabled_sso().ok_or(StatusCode::NOT_FOUND)?;
     // Keycloak вернул ошибку вместо кода (отказ, отменённый вход).
     if params.contains_key("error") {
         return Err(StatusCode::BAD_REQUEST.into());
@@ -259,59 +285,39 @@ pub(super) async fn auth_callback(
     if params.get("state") != Some(&expected_state) {
         return Err(StatusCode::BAD_REQUEST.into());
     }
-    let token_url = sso.token_url.as_deref().ok_or(StatusCode::NOT_FOUND)?;
-    let client_id = sso.client_id.as_deref().ok_or(StatusCode::NOT_FOUND)?;
-    let client_secret = sso.client_secret.as_deref().ok_or(StatusCode::NOT_FOUND)?;
     // Keycloak не эхоит redirect_uri в колбэке — вычисляем из Host так же,
     // как на authorize-шаге (значения должны совпасть).
     let redirect_uri = sso_redirect_uri(&headers).ok_or(StatusCode::BAD_REQUEST)?;
-
-    let client = reqwest::Client::new();
-    let resp = client
-        .post(token_url)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", &redirect_uri),
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-            ("code_verifier", &verifier),
-        ])
-        .send()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    if !resp.status().is_success() {
-        // invalid_grant: код уже использован, истёк или не сошёлся PKCE.
-        return Err(StatusCode::BAD_REQUEST.into());
-    }
-    let json: serde_json::Value = resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let token = json
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .ok_or(StatusCode::BAD_GATEWAY)?;
-    // Refresh-токен живёт дольше access-токена: веб-клиент обновляет им токен
-    // молча (`/auth/refresh`), не завися от SSO-куки Keycloak.
-    let refresh_token = json.get("refresh_token").and_then(|v| v.as_str());
+    let grant = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", &redirect_uri),
+        ("code_verifier", &verifier),
+    ];
+    let tokens = exchange(sso, &grant, StatusCode::BAD_REQUEST).await?;
 
     // Веб-клиент (front/) получает токены фрагментом URL — фрагмент не уходит
-    // на сервер и не остаётся в логах. Refresh-токен — вторым параметром,
-    // чтобы обновлять access-токен без повторного входа.
-    let fragment = match refresh_token {
-        Some(rt) => format!("#token={token}&refresh={rt}"),
-        None => format!("#token={token}"),
-    };
+    // на сервер и не остаётся в логах.
+    let refresh = tokens.refresh_token.as_ref();
+    let refresh = refresh.map(|rt| format!("&refresh={rt}"));
+    let target = format!(
+        "{}#token={}{}",
+        state.front_url,
+        tokens.access_token,
+        refresh.unwrap_or_default()
+    );
     let secure = cookie_secure_attr(&redirect_uri);
-    let mut resp = Redirect::temporary(&format!("{}{fragment}", state.front_url)).into_response();
-    // Cookie aga_token — для прямых клиентов api.localhost; cookie флоу входа
-    // одноразовая — стираем.
-    for cookie in [
-        format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax{secure}"),
-        format!("{OAUTH_COOKIE}=; Path=/auth/callback; HttpOnly; SameSite=Lax; Max-Age=0{secure}"),
-    ] {
-        resp.headers_mut()
-            .append(axum::http::header::SET_COOKIE, cookie.parse()?);
-    }
-    Ok(resp)
+    // Cookie флоу входа одноразовая — стираем.
+    let cookies = AppendHeaders([
+        (SET_COOKIE, format!("{}{secure}", tokens.cookie())),
+        (
+            SET_COOKIE,
+            format!(
+                "{OAUTH_COOKIE}=; Path=/auth/callback; HttpOnly; SameSite=Lax; Max-Age=0{secure}"
+            ),
+        ),
+    ]);
+    Ok((cookies, Redirect::temporary(&target)).into_response())
 }
 
 /// Выход: сбрасываем cookie `aga_token` (HttpOnly — JS его сам не удалит) и,
@@ -319,26 +325,18 @@ pub(super) async fn auth_callback(
 /// SSO-сессии, возврат на фронт), иначе — просто на фронт. Веб-клиент перед
 /// этим удаляет токен из localStorage.
 pub(super) async fn auth_logout(State(state): State<AppState>) -> Result<Response, AppError> {
-    let sso = state.config.sso.as_ref().filter(|s| s.enabled);
-    let target = match sso {
-        Some(s) => match s.end_session_url.as_deref() {
-            Some(end) => {
-                let mut url = url::Url::parse(end).map_err(|_| StatusCode::NOT_FOUND)?;
-                url.query_pairs_mut()
-                    .append_pair("client_id", s.client_id.as_deref().unwrap_or_default())
-                    .append_pair("post_logout_redirect_uri", &state.front_url);
-                url.to_string()
-            }
-            None => state.front_url.clone(),
-        },
-        None => state.front_url.clone(),
-    };
-    let mut resp = Redirect::temporary(&target).into_response();
-    resp.headers_mut().insert(
-        axum::http::header::SET_COOKIE,
-        "aga_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".parse()?,
-    );
-    Ok(resp)
+    let mut target = state.front_url.clone();
+    if let Some(sso) = state.config.enabled_sso() {
+        if let Some(end_session) = &sso.end_session_url {
+            let mut url = Url::parse(end_session).map_err(|_| StatusCode::NOT_FOUND)?;
+            url.query_pairs_mut()
+                .append_pair("client_id", sso.client_id.as_deref().unwrap_or_default())
+                .append_pair("post_logout_redirect_uri", &state.front_url);
+            target = url.into();
+        }
+    }
+    let cookie = "aga_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
+    Ok(([(SET_COOKIE, cookie)], Redirect::temporary(&target)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -355,68 +353,22 @@ pub(super) async fn auth_refresh(
     State(state): State<AppState>,
     Json(payload): Json<RefreshRequest>,
 ) -> Result<Response, AppError> {
+    let old = payload.refresh_token;
     // Локальный refresh-токен (HMAC-JWT из БД-секрета) — без Keycloak.
-    if let Some(local) = state.local_auth.as_ref() {
-        if let Some(user_id) = local.verify_refresh(&payload.refresh_token) {
-            let exists = state
-                .chat_store
-                .get_user(user_id)
-                .await
-                .map_err(AppError::internal)?
-                .is_some();
-            if !exists {
-                return Err(StatusCode::UNAUTHORIZED.into());
-            }
-            return local_session(local, user_id);
+    if let Some(local) = &state.local_auth {
+        if let Some(user_id) = local.verify_refresh(&old) {
+            let user = state.chat_store.get_user(user_id).await?;
+            return Ok(local_session(
+                local,
+                user.ok_or(StatusCode::UNAUTHORIZED)?.id,
+            ));
         }
     }
-    let sso = state
-        .config
-        .sso
-        .as_ref()
-        .filter(|s| s.enabled)
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let token_url = sso.token_url.as_deref().ok_or(StatusCode::NOT_FOUND)?;
-    let client_id = sso.client_id.as_deref().ok_or(StatusCode::NOT_FOUND)?;
-    let client_secret = sso.client_secret.as_deref().ok_or(StatusCode::NOT_FOUND)?;
-
-    let client = reqwest::Client::new();
-    let resp = client
-        .post(token_url)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &payload.refresh_token),
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-        ])
-        .send()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    if !resp.status().is_success() {
-        // Keycloak отвечает 400 с error=invalid_grant, когда refresh-токен
-        // недействителен или уже использован — для клиента это «войдите заново».
-        return Err(StatusCode::UNAUTHORIZED.into());
-    }
-    let json: serde_json::Value = resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let token = json
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .ok_or(StatusCode::BAD_GATEWAY)?;
-    // Keycloak ротирует refresh-токен — возвращаем новый, чтобы клиент сохранил.
-    let new_refresh = json
-        .get("refresh_token")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&payload.refresh_token);
-
-    let body = Json(serde_json::json!({
-        "access_token": token,
-        "refresh_token": new_refresh,
-        "expires_in": json.get("expires_in"),
-    }))
-    .into_response();
-    let mut resp = body;
-    let cookie = format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax");
-    resp.headers_mut()
-        .insert(axum::http::header::SET_COOKIE, cookie.parse()?);
-    Ok(resp)
+    let sso = state.config.enabled_sso().ok_or(StatusCode::NOT_FOUND)?;
+    let grant = [("grant_type", "refresh_token"), ("refresh_token", &old)];
+    // Отказ Keycloak для клиента — «войдите заново».
+    let mut tokens = exchange(sso, &grant, StatusCode::UNAUTHORIZED).await?;
+    // Keycloak ротирует refresh-токен; не прислал новый — остаётся прежний.
+    tokens.refresh_token.get_or_insert(old);
+    Ok(tokens.into_response())
 }

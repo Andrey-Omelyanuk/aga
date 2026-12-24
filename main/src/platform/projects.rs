@@ -9,9 +9,6 @@
 
 use super::*;
 
-const PROJECT_SELECT: &str = "SELECT id, name, has_git, external_url, external_key, \
-     frozen, created_at, updated_at FROM projects";
-
 impl PlatformStore {
     // === Методы для управления проектами ===
 
@@ -35,11 +32,10 @@ impl PlatformStore {
 
     /// Занято ли имя проекта.
     pub async fn project_name_taken(&self, name: &str) -> Result<bool, sqlx::Error> {
-        Ok(sqlx::query("SELECT 1 FROM projects WHERE name = ?")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM projects WHERE name = ?)")
             .bind(name)
-            .fetch_optional(&self.pool)
-            .await?
-            .is_some())
+            .fetch_one(&self.pool)
+            .await
     }
 
     /// Переименовать проект. Имя занято — ошибка уникальности (проверяйте
@@ -81,13 +77,10 @@ impl PlatformStore {
         &self,
         project_id: i64,
     ) -> Result<Vec<ProjectHistoryEntry>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, action, detail, actor_id, actor_name, created_at
-             FROM project_history WHERE project_id = ? ORDER BY id DESC",
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM project_history WHERE project_id = ? ORDER BY id DESC")
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Добавить проекту команду. Уже есть — false.
@@ -169,7 +162,7 @@ impl PlatformStore {
 
     /// Получить проект по ID
     pub async fn get_project(&self, project_id: i64) -> Result<Option<Project>, sqlx::Error> {
-        let project: Option<Project> = sqlx::query_as(&format!("{PROJECT_SELECT} WHERE id = ?"))
+        let project: Option<Project> = sqlx::query_as("SELECT * FROM projects WHERE id = ?")
             .bind(project_id)
             .fetch_optional(&self.pool)
             .await?;
@@ -188,7 +181,7 @@ impl PlatformStore {
     /// Получить все проекты
     pub async fn get_all_projects(&self) -> Result<Vec<Project>, sqlx::Error> {
         let mut projects: Vec<Project> =
-            sqlx::query_as(&format!("{PROJECT_SELECT} ORDER BY created_at, id"))
+            sqlx::query_as("SELECT * FROM projects ORDER BY created_at, id")
                 .fetch_all(&self.pool)
                 .await?;
         let links: Vec<(i64, i64)> =
@@ -213,7 +206,7 @@ impl PlatformStore {
         frozen: bool,
     ) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE projects SET frozen = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(frozen as i64)
+            .bind(frozen)
             .bind(project_id)
             .execute(&self.pool)
             .await?;

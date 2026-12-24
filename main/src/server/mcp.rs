@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::Serialize;
 
-use super::{merge_secret, new_secret, Admin, AppError, AppState, User};
+use super::{merge_secret, new_secret, Admin, AppError, AppState, Found, User};
 
 /// MCP-сервер наружу: ключ Bearer не отдаётся (только `has_api_key`).
 #[derive(Serialize)]
@@ -35,8 +35,9 @@ impl From<crate::platform::McpServer> for McpServerView {
 }
 
 async fn view(state: &AppState, id: i64) -> Result<Json<McpServerView>, AppError> {
-    let server = state.platform.get_mcp_server(id).await?;
-    Ok(Json(server.ok_or(StatusCode::NOT_FOUND)?.into()))
+    Ok(Json(
+        state.platform.get_mcp_server(id).await.found()?.into(),
+    ))
 }
 
 // === API каталога MCP-серверов ===
@@ -80,7 +81,7 @@ pub(super) async fn create_mcp_server(
     Json(mut spec): Json<crate::platform::McpServerSpec>,
 ) -> Result<Json<McpServerView>, AppError> {
     check_mcp_spec(&state, &spec, 0).await?;
-    spec.api_key = new_secret(spec.api_key.take());
+    spec.api_key = new_secret(spec.api_key);
     let id = state.platform.create_mcp_server(&spec).await?;
     view(&state, id).await
 }
@@ -92,15 +93,9 @@ pub(super) async fn update_mcp_server(
     Json(mut spec): Json<crate::platform::McpServerSpec>,
 ) -> Result<Json<McpServerView>, AppError> {
     check_mcp_spec(&state, &spec, id).await?;
-    let old = state
-        .platform
-        .get_mcp_server(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    spec.api_key = merge_secret(spec.api_key.take(), old.api_key);
-    if !state.platform.update_mcp_server(id, &spec).await? {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
+    let old = state.platform.get_mcp_server(id).await.found()?;
+    spec.api_key = merge_secret(spec.api_key, old.api_key);
+    state.platform.update_mcp_server(id, &spec).await?;
     view(&state, id).await
 }
 
@@ -109,34 +104,22 @@ pub(super) async fn delete_mcp_server(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<StatusCode, AppError> {
-    if state.platform.delete_mcp_server(id).await? {
-        Ok(StatusCode::OK)
-    } else {
-        Err(StatusCode::NOT_FOUND.into())
-    }
+    state.platform.delete_mcp_server(id).await.found()?;
+    Ok(StatusCode::OK)
 }
 
 /// Проверка http-сервера: подключиться и вернуть его инструменты. Сбой
 /// подключения — 502 с текстом ошибки. stdio-сервер запускается только в
-/// воркстейшне агента — отсюда не проверяется (400). Ошибки ручка отдаёт
-/// текстом (`(StatusCode, String)`), сбой БД — пустым текстом с 500 и
-/// причиной в логе (`AppError::into_text`).
+/// воркстейшне агента — отсюда не проверяется (400).
 pub(super) async fn mcp_server_tools(
     _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-) -> Result<Json<Vec<crate::mcp::McpTool>>, (StatusCode, String)> {
-    let server = state
-        .platform
-        .get_mcp_server(id)
-        .await
-        .map_err(|e| AppError::from(e).into_text())?
-        .ok_or((StatusCode::NOT_FOUND, String::new()))?;
+) -> Result<Json<Vec<crate::mcp::McpTool>>, AppError> {
+    let server = state.platform.get_mcp_server(id).await.found()?;
     if server.transport != "http" {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "stdio-сервер запускается в воркстейшне агента и отсюда не проверяется".into(),
-        ));
+        let reason = "stdio-сервер запускается в воркстейшне агента и отсюда не проверяется";
+        return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
     }
     // У http-сервера процесса нет — запуск не понадобится.
     let launch = |c: &str| {
@@ -147,12 +130,8 @@ pub(super) async fn mcp_server_tools(
             crate::agent::RunAs::Station,
         )
     };
-    let mut client = crate::mcp::McpClient::connect(&server, launch)
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-    client
-        .list_tools()
-        .await
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e))
+    let failed = |e| AppError::Text(StatusCode::BAD_GATEWAY, e);
+    let client = crate::mcp::McpClient::connect(&server, launch).await;
+    let tools = client.map_err(failed)?.list_tools().await;
+    Ok(Json(tools.map_err(failed)?))
 }

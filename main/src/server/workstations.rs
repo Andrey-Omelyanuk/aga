@@ -11,25 +11,22 @@
 //! станциями сам не управляет — просит агента-админа.
 
 use axum::{
-    body::Body,
     extract::{Path, Query, State},
-    http::{header::CONTENT_TYPE, HeaderValue, StatusCode},
+    http::header::CONTENT_TYPE,
     response::{IntoResponse, Response},
     Json,
 };
 use serde::Deserialize;
 
-use super::{AppError, AppState, User};
+use super::{AppError, AppState, Found, User};
+use crate::trace::TaskTrace;
 
 pub(super) async fn get_trace(
     _: User,
     Path(task_id): Path<String>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    match state.trace_store.get_trace(&task_id).await? {
-        Some(trace) => Ok(Json(serde_json::to_value(trace).unwrap())),
-        None => Err(StatusCode::NOT_FOUND.into()),
-    }
+) -> Result<Json<TaskTrace>, AppError> {
+    Ok(Json(state.trace_store.get_trace(&task_id).await.found()?))
 }
 
 pub(super) async fn list_workstations(
@@ -40,6 +37,15 @@ pub(super) async fn list_workstations(
 }
 
 // === Просмотр содержимого проекта в воркстейшне ===
+
+/// Исполнитель команд станции; нет её — 404.
+async fn station(state: &AppState, id: i64) -> Result<crate::agent::Executor, AppError> {
+    state.chat_store.get_workstation(id).await.found()?;
+    Ok(crate::workstation::executor_for_workstation(
+        Some(id),
+        &state.cluster,
+    ))
+}
 
 /// Относительный путь внутри проекта; пустой — корень.
 #[derive(Deserialize)]
@@ -59,10 +65,7 @@ pub(super) async fn workstation_tree(
     State(state): State<AppState>,
     Query(params): Query<ProjectFilePathQuery>,
 ) -> Result<Json<crate::project_files::Tree>, AppError> {
-    if state.chat_store.get_workstation(id).await?.is_none() {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
-    let executor = crate::workstation::executor_for_workstation(Some(id), &state.cluster);
+    let executor = station(&state, id).await?;
     let tree =
         crate::project_files::tree(&executor, crate::project_files::STATION_ROOT, &params.path)
             .await?;
@@ -77,10 +80,7 @@ pub(super) async fn workstation_file(
     State(state): State<AppState>,
     Query(params): Query<ProjectFilePathQuery>,
 ) -> Result<Response, AppError> {
-    if state.chat_store.get_workstation(id).await?.is_none() {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
-    let executor = crate::workstation::executor_for_workstation(Some(id), &state.cluster);
+    let executor = station(&state, id).await?;
     let content =
         crate::project_files::read(&executor, crate::project_files::STATION_ROOT, &params.path)
             .await?;
@@ -95,29 +95,17 @@ pub(super) async fn workstation_changes(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<crate::git_changes::ChangesSummary>, AppError> {
-    if state.chat_store.get_workstation(id).await?.is_none() {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
-    let executor = crate::workstation::executor_for_workstation(Some(id), &state.cluster);
+    let executor = station(&state, id).await?;
     let summary =
         crate::git_changes::changes(&executor, crate::project_files::PROJECT_ROOT).await?;
     Ok(Json(summary))
 }
 
 fn file_response(content: crate::project_files::FileContent) -> Response {
-    if content.mime.starts_with("text/") {
-        let text = String::from_utf8_lossy(&content.bytes).to_string();
-        let mut resp = (StatusCode::OK, text).into_response();
-        resp.headers_mut().insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
-        resp
+    let mime = if content.mime.starts_with("text/") {
+        "text/plain; charset=utf-8".into()
     } else {
-        let mut resp = Response::new(Body::from(content.bytes));
-        if let Ok(hv) = HeaderValue::from_str(&content.mime) {
-            resp.headers_mut().insert(CONTENT_TYPE, hv);
-        }
-        resp
-    }
+        content.mime
+    };
+    ([(CONTENT_TYPE, mime)], content.bytes).into_response()
 }

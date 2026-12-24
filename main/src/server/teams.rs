@@ -11,8 +11,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Admin, AppError, AppState, User};
-use crate::platform::{Actor, Team, TeamError, TeamHistoryEntry};
+use super::{Admin, AppError, AppState, Author, Found, User};
+use crate::platform::{Project, Team, TeamHistoryEntry};
 
 #[derive(Serialize)]
 pub struct MemberView {
@@ -39,60 +39,29 @@ pub struct TeamView {
 
 async fn view(state: &AppState, team: Team) -> Result<TeamView, AppError> {
     let mut members = Vec::new();
-    for m in team.members {
-        let user = state.chat_store.get_user(m.user_id).await?;
+    for id in team.members {
+        let user = state.chat_store.get_user(id).await.found()?;
         members.push(MemberView {
-            user_id: m.user_id,
-            name: user
-                .as_ref()
-                .map(|u| u.name.clone())
-                .unwrap_or_else(|| format!("#{}", m.user_id)),
-            kind: user.map(|u| u.kind).unwrap_or_else(|| "human".into()),
+            user_id: id,
+            name: user.name,
+            kind: user.kind,
         });
     }
-    let projects = state
-        .platform
-        .team_projects(team.id)
-        .await?
-        .into_iter()
-        .map(|p| TeamProjectView {
-            id: p.id,
-            name: p.name,
-        })
-        .collect();
+    let projects = state.platform.team_projects(team.id).await?;
     Ok(TeamView {
         id: team.id,
         name: team.name,
         members,
-        projects,
+        projects: projects
+            .into_iter()
+            .map(|Project { id, name, .. }| TeamProjectView { id, name })
+            .collect(),
     })
 }
 
-async fn team_view(state: &AppState, team_id: i64) -> Result<TeamView, AppError> {
-    let team = state
-        .platform
-        .get_team(team_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    view(state, team).await
-}
-
-/// Имя пользователя для истории (снимок на момент правки).
-async fn user_name(state: &AppState, user_id: i64) -> Result<String, AppError> {
-    Ok(state
-        .chat_store
-        .get_user(user_id)
-        .await?
-        .map(|u| u.name)
-        .unwrap_or_else(|| format!("#{user_id}")))
-}
-
-fn team_error(e: TeamError) -> AppError {
-    match e {
-        TeamError::NotFound => StatusCode::NOT_FOUND.into(),
-        TeamError::AlreadyMember => StatusCode::CONFLICT.into(),
-        TeamError::Db(e) => AppError::internal(e),
-    }
+async fn team_view(state: &AppState, id: i64) -> Result<Json<TeamView>, AppError> {
+    let team = state.platform.get_team(id).await.found()?;
+    Ok(Json(view(state, team).await?))
 }
 
 pub(super) async fn list_teams(
@@ -111,7 +80,7 @@ pub(super) async fn get_team(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<TeamView>, AppError> {
-    Ok(Json(team_view(&state, id).await?))
+    team_view(&state, id).await
 }
 
 #[derive(Deserialize)]
@@ -122,7 +91,8 @@ pub struct CreateTeamRequest {
 /// Создать команду: только глобальный админ (участник — 403), он становится
 /// её членом. Пустое имя — 400, занятое — 409.
 pub(super) async fn create_team(
-    Admin(admin): Admin,
+    _: Admin,
+    admin: Author,
     State(state): State<AppState>,
     Json(payload): Json<CreateTeamRequest>,
 ) -> Result<Json<TeamView>, AppError> {
@@ -133,18 +103,8 @@ pub(super) async fn create_team(
     if state.platform.team_name_taken(name).await? {
         return Err(StatusCode::CONFLICT.into());
     }
-    let admin_name = user_name(&state, admin).await?;
-    let id = state
-        .platform
-        .create_team(
-            name,
-            Actor {
-                id: admin,
-                name: &admin_name,
-            },
-        )
-        .await?;
-    Ok(Json(team_view(&state, id).await?))
+    let id = state.platform.create_team(name, admin.actor()).await?;
+    team_view(&state, id).await
 }
 
 #[derive(Deserialize)]
@@ -160,9 +120,7 @@ pub(super) async fn rename_team(
     State(state): State<AppState>,
     Json(payload): Json<RenameTeamRequest>,
 ) -> Result<Json<TeamView>, AppError> {
-    let Some(team) = state.platform.get_team(id).await? else {
-        return Err(StatusCode::NOT_FOUND.into());
-    };
+    let team = state.platform.get_team(id).await.found()?;
     let name = payload.name.trim();
     if name.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
@@ -170,10 +128,8 @@ pub(super) async fn rename_team(
     if name != team.name && state.platform.team_name_taken(name).await? {
         return Err(StatusCode::CONFLICT.into());
     }
-    if !state.platform.rename_team(id, name).await? {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
-    Ok(Json(team_view(&state, id).await?))
+    state.platform.rename_team(id, name).await?;
+    team_view(&state, id).await
 }
 
 #[derive(Deserialize)]
@@ -184,7 +140,8 @@ pub struct AddMemberRequest {
 /// Добавить пользователя в команду: только глобальный админ (иначе 403).
 /// Неизвестный пользователь — 400, уже в команде — 409.
 pub(super) async fn add_team_member(
-    Admin(admin): Admin,
+    _: Admin,
+    admin: Author,
     Path(id): Path<i64>,
     State(state): State<AppState>,
     Json(payload): Json<AddMemberRequest>,
@@ -192,46 +149,27 @@ pub(super) async fn add_team_member(
     let Some(user) = state.chat_store.get_user(payload.user_id).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
     };
-    let admin_name = user_name(&state, admin).await?;
     state
         .platform
-        .add_team_member(
-            id,
-            user.id,
-            &user.name,
-            Actor {
-                id: admin,
-                name: &admin_name,
-            },
-        )
-        .await
-        .map_err(team_error)?;
-    Ok(Json(team_view(&state, id).await?))
+        .add_team_member(id, user.id, &user.name, admin.actor())
+        .await?;
+    team_view(&state, id).await
 }
 
 /// Убрать пользователя из команды: только глобальный админ (иначе 403). Не
 /// член — 404.
 pub(super) async fn remove_team_member(
-    Admin(admin): Admin,
+    _: Admin,
+    admin: Author,
     Path((id, user_id)): Path<(i64, i64)>,
     State(state): State<AppState>,
 ) -> Result<Json<TeamView>, AppError> {
-    let admin_name = user_name(&state, admin).await?;
-    let removed_name = user_name(&state, user_id).await?;
+    let removed_name = state.chat_store.user_name(user_id).await?;
     state
         .platform
-        .remove_team_member(
-            id,
-            user_id,
-            &removed_name,
-            Actor {
-                id: admin,
-                name: &admin_name,
-            },
-        )
-        .await
-        .map_err(team_error)?;
-    Ok(Json(team_view(&state, id).await?))
+        .remove_team_member(id, user_id, &removed_name, admin.actor())
+        .await?;
+    team_view(&state, id).await
 }
 
 /// История состава команды: кто, когда и кого добавил или убрал. Видна
@@ -241,8 +179,6 @@ pub(super) async fn team_history(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<TeamHistoryEntry>>, AppError> {
-    if state.platform.get_team(id).await?.is_none() {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
+    state.platform.get_team(id).await.found()?;
     Ok(Json(state.platform.team_history(id).await?))
 }

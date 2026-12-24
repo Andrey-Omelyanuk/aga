@@ -36,13 +36,13 @@
 //! (`null`/нет поля) оставляет ключ, `""` — удаляет.
 
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
         HeaderValue, Method, StatusCode,
     },
     response::Response,
-    routing::{get, post},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use std::sync::Arc;
@@ -76,40 +76,8 @@ mod workstations;
 #[cfg(test)]
 mod tests;
 
-use agents::{
-    create_agent, get_agent, list_agents, set_agent_admin, set_agent_enabled, update_agent,
-};
-use chat::{
-    close_chat, connection_jwt, create_bot, create_local_user, get_chat, get_user,
-    list_chat_messages, list_chats, list_users, mark_chat_read, me, open_session,
-    post_message_to_parent, send_message, set_user_active, set_user_password, start_message_thread,
-};
-use error::AppError;
-use llm::{
-    create_llm_connection, delete_llm_connection, get_llm_connection, list_llm_connections,
-    set_llm_default, update_llm_connection,
-};
-use mcp::{
-    create_mcp_server, delete_mcp_server, get_mcp_server, list_mcp_servers, mcp_server_tools,
-    update_mcp_server,
-};
-use projects::{
-    add_project_team, create_project, create_project_git, get_project, list_projects,
-    project_branches, project_history, pull_project_external, push_project_external,
-    remove_project_team, rename_project, set_project_external, set_project_frozen,
-};
-use sso::{
-    auth_callback, auth_config, auth_local_login, auth_login, auth_logout, auth_refresh,
-    create_first_admin,
-};
-use teams::{
-    add_team_member, create_team, get_team, list_teams, remove_team_member, rename_team,
-    team_history,
-};
-use user::{ActiveUser, Admin, Author, User};
-use workstations::{
-    get_trace, list_workstations, workstation_changes, workstation_file, workstation_tree,
-};
+use error::{AppError, Found};
+use user::{ActiveUser, Admin, Author, Station, User};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -184,7 +152,7 @@ pub fn create_router(state: AppState) -> Router {
             "/git/:repo/*rest",
             get(git::git_http)
                 .post(git::git_http)
-                .layer(axum::extract::DefaultBodyLimit::disable()),
+                .layer(DefaultBodyLimit::disable()),
         )
         // Файлы по адресу с секретной частью — без входа: адрес и есть доступ.
         .route("/f/*path", get(files::by_address))
@@ -193,58 +161,73 @@ pub fn create_router(state: AppState) -> Router {
             "/station/files/:area",
             get(files::station_get)
                 .put(files::station_put)
-                .layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
+                .layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
         .route("/station/env", get(env::station_list))
         .route(
             "/station/env/:name",
-            axum::routing::put(env::station_set).delete(env::station_delete),
+            put(env::station_set).delete(env::station_delete),
         )
         .route(
             "/station/attach",
-            post(files::station_attach).layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
+            post(files::station_attach).layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
         // === Вход веб-клиента: локальный (логин/пароль) и опциональный SSO ===
-        .route("/auth/config", get(auth_config))
-        .route("/auth/first-admin", post(create_first_admin))
-        .route("/auth/login", get(auth_login).post(auth_local_login))
-        .route("/auth/callback", get(auth_callback))
-        .route("/auth/refresh", post(auth_refresh))
-        .route("/auth/logout", get(auth_logout));
+        .route("/auth/config", get(sso::auth_config))
+        .route("/auth/first-admin", post(sso::create_first_admin))
+        .route(
+            "/auth/login",
+            get(sso::auth_login).post(sso::auth_local_login),
+        )
+        .route("/auth/callback", get(sso::auth_callback))
+        .route("/auth/refresh", post(sso::auth_refresh))
+        .route("/auth/logout", get(sso::auth_logout));
     let protected = Router::new()
-        .route("/trace/:task_id", get(get_trace))
-        .route("/projects", get(list_projects).post(create_project))
+        .route("/trace/:task_id", get(workstations::get_trace))
+        .route(
+            "/projects",
+            get(projects::list_projects).post(projects::create_project),
+        )
         // Удаления проекта нет — админ его замораживает.
-        .route("/projects/:id", get(get_project).patch(rename_project))
-        .route("/projects/:id/history", get(project_history))
-        .route("/projects/:id/frozen", post(set_project_frozen))
-        .route("/projects/:id/teams", post(add_project_team))
+        .route(
+            "/projects/:id",
+            get(projects::get_project).patch(projects::rename_project),
+        )
+        .route("/projects/:id/history", get(projects::project_history))
+        .route("/projects/:id/frozen", post(projects::set_project_frozen))
+        .route("/projects/:id/teams", post(projects::add_project_team))
         .route(
             "/projects/:id/teams/:team_id",
-            axum::routing::delete(remove_project_team),
+            delete(projects::remove_project_team),
         )
         // Git проекта в ядре (заводит админ) и внешний репозиторий (ведёт админ).
         .route(
             "/projects/:id/git",
-            get(project_branches).post(create_project_git),
+            get(projects::project_branches).post(projects::create_project_git),
         )
         .route(
             "/projects/:id/external",
-            axum::routing::patch(set_project_external),
+            patch(projects::set_project_external),
         )
-        .route("/projects/:id/external/push", post(push_project_external))
-        .route("/projects/:id/external/pull", post(pull_project_external))
+        .route(
+            "/projects/:id/external/push",
+            post(projects::push_project_external),
+        )
+        .route(
+            "/projects/:id/external/pull",
+            post(projects::pull_project_external),
+        )
         // Переменные проекта (член команды) и секреты (админ).
         .route("/projects/:id/env", get(env::list_env))
         // Какие значения сейчас на станциях (без самих значений).
         .route("/projects/:id/env-stations", get(env::env_on_stations))
         .route(
             "/projects/:id/env/:name",
-            axum::routing::put(env::set_variable).delete(env::delete_variable),
+            put(env::set_variable).delete(env::delete_variable),
         )
         .route(
             "/projects/:id/secrets/:name",
-            axum::routing::put(env::set_secret).delete(env::delete_secret),
+            put(env::set_secret).delete(env::delete_secret),
         )
         // Опубликованные приложения проекта; публикует и снимает агент-админ.
         .route("/projects/:id/apps", get(apps::project_apps))
@@ -253,85 +236,102 @@ pub fn create_router(state: AppState) -> Router {
             "/files/:area/:owner",
             get(files::list_files)
                 .put(files::put_file)
-                .layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
+                .layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
         .route(
             "/messages/:id/files",
-            axum::routing::put(files::attach_file)
-                .layer(axum::extract::DefaultBodyLimit::max(FILE_MAX_BYTES)),
+            put(files::attach_file).layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
         // === Команды: члены без ролей, история состава (правит админ) ===
-        .route("/teams", get(list_teams).post(create_team))
-        .route("/teams/:id", get(get_team).patch(rename_team))
-        .route("/teams/:id/history", get(team_history))
-        .route("/teams/:id/members", post(add_team_member))
+        .route("/teams", get(teams::list_teams).post(teams::create_team))
+        .route("/teams/:id", get(teams::get_team).patch(teams::rename_team))
+        .route("/teams/:id/history", get(teams::team_history))
+        .route("/teams/:id/members", post(teams::add_team_member))
         .route(
             "/teams/:id/members/:user_id",
-            axum::routing::delete(remove_team_member),
+            delete(teams::remove_team_member),
         )
         // === Агенты: привязаны к пользователю, отвечают за него ===
-        .route("/agents", get(list_agents).post(create_agent))
+        .route(
+            "/agents",
+            get(agents::list_agents).post(agents::create_agent),
+        )
         // Удаления агента нет — его выключают.
-        .route("/agents/:id", get(get_agent).patch(update_agent))
-        .route("/agents/:id/enabled", post(set_agent_enabled))
-        .route("/agents/:id/admin", post(set_agent_admin))
+        .route(
+            "/agents/:id",
+            get(agents::get_agent).patch(agents::update_agent),
+        )
+        .route("/agents/:id/enabled", post(agents::set_agent_enabled))
+        .route("/agents/:id/admin", post(agents::set_agent_admin))
         // === Подключения к LLM ===
         // Имя, url API, ключ и модель. Агент ссылается на подключение;
         // без него агент ходит к дефолтной LLM (одно из подключений отмечается
         // на странице «LLM»; env-дефолта больше нет).
         .route(
             "/llms",
-            get(list_llm_connections).post(create_llm_connection),
+            get(llm::list_llm_connections).post(llm::create_llm_connection),
         )
         .route(
             "/llms/:id",
-            get(get_llm_connection)
-                .delete(delete_llm_connection)
-                .patch(update_llm_connection),
+            get(llm::get_llm_connection)
+                .delete(llm::delete_llm_connection)
+                .patch(llm::update_llm_connection),
         )
-        .route("/settings/llm-default", post(set_llm_default))
+        .route("/settings/llm-default", post(llm::set_llm_default))
         // === Каталог MCP-серверов ===
         // http (Streamable HTTP по url) или stdio (команда в воркстейшне
         // агента). Агент набора получает инструменты серверов по имени.
         .route(
             "/mcp-servers",
-            get(list_mcp_servers).post(create_mcp_server),
+            get(mcp::list_mcp_servers).post(mcp::create_mcp_server),
         )
         .route(
             "/mcp-servers/:id",
-            get(get_mcp_server)
-                .patch(update_mcp_server)
-                .delete(delete_mcp_server),
+            get(mcp::get_mcp_server)
+                .patch(mcp::update_mcp_server)
+                .delete(mcp::delete_mcp_server),
         )
-        .route("/mcp-servers/:id/tools", get(mcp_server_tools))
+        .route("/mcp-servers/:id/tools", get(mcp::mcp_server_tools))
         // === Каталог: скиллы агентов и сокращения для сообщений ===
         .nest("/skills", capabilities::routes(CapabilityKind::Skill))
         .nest("/shortcuts", capabilities::routes(CapabilityKind::Shortcut))
         // === Модель чата ===
-        .route("/users", get(list_users).post(create_bot))
-        .route("/users/local", post(create_local_user))
-        .route("/users/me", get(me))
-        .route("/users/:id", get(get_user))
-        .route("/users/:id/active", post(set_user_active))
-        .route("/users/:id/password", post(set_user_password))
-        .route("/connection-jwt/", get(connection_jwt))
-        .route("/chats", get(list_chats))
-        .route("/chats/:id", get(get_chat))
-        .route("/chats/:id/close", post(close_chat))
-        .route("/chats/:id/read", post(mark_chat_read))
+        .route("/users", get(chat::list_users).post(chat::create_bot))
+        .route("/users/local", post(chat::create_local_user))
+        .route("/users/me", get(chat::me))
+        .route("/users/:id", get(chat::get_user))
+        .route("/users/:id/active", post(chat::set_user_active))
+        .route("/users/:id/password", post(chat::set_user_password))
+        .route("/connection-jwt/", get(chat::connection_jwt))
+        .route("/chats", get(chat::list_chats))
+        .route("/chats/:id", get(chat::get_chat))
+        .route("/chats/:id/close", post(chat::close_chat))
+        .route("/chats/:id/read", post(chat::mark_chat_read))
         // Сессия — чат проекта; станцию под работу занимает агент.
-        .route("/sessions", post(open_session))
+        .route("/sessions", post(chat::open_session))
         .route(
             "/chats/:id/messages",
-            get(list_chat_messages).post(send_message),
+            get(chat::list_chat_messages).post(chat::send_message),
         )
-        .route("/messages/:id/thread", post(start_message_thread))
-        .route("/messages/:id/to-parent", post(post_message_to_parent))
-        .route("/workstations", get(list_workstations))
+        .route("/messages/:id/thread", post(chat::start_message_thread))
+        .route(
+            "/messages/:id/to-parent",
+            post(chat::post_message_to_parent),
+        )
+        .route("/workstations", get(workstations::list_workstations))
         // === Просмотр содержимого проекта в воркстейшне ===
-        .route("/workstations/:id/tree", get(workstation_tree))
-        .route("/workstations/:id/file", get(workstation_file))
-        .route("/workstations/:id/changes", get(workstation_changes))
+        .route(
+            "/workstations/:id/tree",
+            get(workstations::workstation_tree),
+        )
+        .route(
+            "/workstations/:id/file",
+            get(workstations::workstation_file),
+        )
+        .route(
+            "/workstations/:id/changes",
+            get(workstations::workstation_changes),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_token,

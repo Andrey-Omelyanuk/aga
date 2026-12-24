@@ -249,7 +249,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ядро работает, файлы отвечают ошибкой, пока хранилище не поднимется.
     let files = blobs::Blobs::from_env(&db_path);
     tokio::spawn(prepare_files(files.clone()));
-    if local_auth.is_none() && !config.sso_enabled() {
+    if local_auth.is_none() && config.enabled_sso().is_none() {
         tracing::warn!(
             "Ни локальный вход, ни SSO не включены — API работает под аноним-суперпользователем"
         );

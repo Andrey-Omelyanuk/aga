@@ -69,7 +69,7 @@ pub(super) async fn on_station(
     state: &AppState,
     core: &str,
     user: i64,
-    chat: impl Into<Option<i64>>,
+    chat: i64,
     script: &str,
 ) -> (bool, String) {
     let root = tempfile::tempdir().unwrap();
@@ -87,7 +87,7 @@ pub(super) async fn on_station(
     .unwrap();
     let token = state
         .chat_store
-        .issue_station_token(user, chat.into(), std::time::Duration::from_secs(60))
+        .issue_station_token(user, chat, std::time::Duration::from_secs(60))
         .await
         .unwrap();
     let access = CoreAccess {

@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS station_tokens (
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES chat_users(id),
     -- Чат агента: по нему видны проект и файлы чата.
-    chat_id INTEGER,
+    chat_id INTEGER NOT NULL,
     expires_at DATETIME NOT NULL
 );
 

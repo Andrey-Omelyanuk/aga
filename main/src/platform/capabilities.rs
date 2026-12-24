@@ -44,7 +44,7 @@ impl PlatformStore {
         deleted: bool,
     ) -> Result<Vec<CapabilityItem>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT id, kind, name, content, deleted FROM capabilities \
+            "SELECT * FROM capabilities \
              WHERE kind = ? AND deleted = ? ORDER BY id",
         )
         .bind(kind)
@@ -57,7 +57,7 @@ impl PlatformStore {
         &self,
         capability_id: i64,
     ) -> Result<Option<CapabilityItem>, sqlx::Error> {
-        sqlx::query_as("SELECT id, kind, name, content, deleted FROM capabilities WHERE id = ?")
+        sqlx::query_as("SELECT * FROM capabilities WHERE id = ?")
             .bind(capability_id)
             .fetch_optional(&self.pool)
             .await
@@ -73,15 +73,14 @@ impl PlatformStore {
         name: &str,
         exclude_id: i64,
     ) -> Result<bool, sqlx::Error> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM capabilities WHERE kind = ? AND name = ? AND id != ?",
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM capabilities WHERE kind = ? AND name = ? AND id != ?)",
         )
         .bind(kind)
         .bind(name)
         .bind(exclude_id)
         .fetch_one(&self.pool)
-        .await?;
-        Ok(count > 0)
+        .await
     }
 
     /// Создать запись каталога с единственным текущим содержимым и записать
@@ -91,8 +90,7 @@ impl PlatformStore {
         kind: CapabilityKind,
         name: &str,
         content: &str,
-        actor_id: i64,
-        actor_name: &str,
+        actor: Actor<'_>,
     ) -> Result<i64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query("INSERT INTO capabilities (kind, name, content) VALUES (?, ?, ?)")
@@ -102,15 +100,7 @@ impl PlatformStore {
             .execute(&mut *tx)
             .await?;
         let id = result.last_insert_rowid();
-        log(
-            &mut tx,
-            id,
-            CapabilityAction::Create,
-            actor_id,
-            actor_name,
-            None,
-        )
-        .await?;
+        log(&mut tx, id, CapabilityAction::Create, actor, None).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -121,8 +111,7 @@ impl PlatformStore {
         &self,
         id: i64,
         content: &str,
-        actor_id: i64,
-        actor_name: &str,
+        actor: Actor<'_>,
     ) -> Result<bool, sqlx::Error> {
         let update = sqlx::query("UPDATE capabilities SET content = ? WHERE id = ?")
             .bind(content)
@@ -131,15 +120,7 @@ impl PlatformStore {
         if update.execute(&mut *tx).await?.rows_affected() == 0 {
             return Ok(false);
         }
-        log(
-            &mut tx,
-            id,
-            CapabilityAction::Update,
-            actor_id,
-            actor_name,
-            None,
-        )
-        .await?;
+        log(&mut tx, id, CapabilityAction::Update, actor, None).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -149,8 +130,7 @@ impl PlatformStore {
         &self,
         id: i64,
         name: &str,
-        actor_id: i64,
-        actor_name: &str,
+        actor: Actor<'_>,
     ) -> Result<bool, sqlx::Error> {
         let rename = sqlx::query("UPDATE capabilities SET name = ? WHERE id = ?")
             .bind(name)
@@ -159,20 +139,14 @@ impl PlatformStore {
         if rename.execute(&mut *tx).await?.rows_affected() == 0 {
             return Ok(false);
         }
-        let action = CapabilityAction::Rename;
-        log(&mut tx, id, action, actor_id, actor_name, Some(name)).await?;
+        log(&mut tx, id, CapabilityAction::Rename, actor, Some(name)).await?;
         tx.commit().await?;
         Ok(true)
     }
 
     /// Мягкое удаление записи: остаётся в списке «Удалённые», история
     /// сохраняется. Возвращает false, если записи нет или она уже удалена.
-    pub async fn delete_capability(
-        &self,
-        id: i64,
-        actor_id: i64,
-        actor_name: &str,
-    ) -> Result<bool, sqlx::Error> {
+    pub async fn delete_capability(&self, id: i64, actor: Actor<'_>) -> Result<bool, sqlx::Error> {
         let delete =
             sqlx::query("UPDATE capabilities SET deleted = 1 WHERE id = ? AND deleted = 0")
                 .bind(id);
@@ -180,15 +154,7 @@ impl PlatformStore {
         if delete.execute(&mut *tx).await?.rows_affected() == 0 {
             return Ok(false);
         }
-        log(
-            &mut tx,
-            id,
-            CapabilityAction::Delete,
-            actor_id,
-            actor_name,
-            None,
-        )
-        .await?;
+        log(&mut tx, id, CapabilityAction::Delete, actor, None).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -198,14 +164,10 @@ impl PlatformStore {
         &self,
         capability_id: i64,
     ) -> Result<Vec<CapabilityHistoryEntry>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, action, actor_id, actor_name, created_at, detail, content
-             FROM capability_history
-             WHERE capability_id = ? ORDER BY id",
-        )
-        .bind(capability_id)
-        .fetch_all(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM capability_history WHERE capability_id = ? ORDER BY id")
+            .bind(capability_id)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Содержимое записи каталога: единственное текущее содержимое (версий
@@ -227,11 +189,10 @@ impl PlatformStore {
 
 /// Запись истории после действия `action` — с содержимым, каким оно стало.
 async fn log(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::SqliteConnection,
     id: i64,
     action: CapabilityAction,
-    actor_id: i64,
-    actor_name: &str,
+    actor: Actor<'_>,
     detail: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -240,11 +201,11 @@ async fn log(
          SELECT id, ?, ?, ?, ?, content FROM capabilities WHERE id = ?",
     )
     .bind(action)
-    .bind(actor_id)
-    .bind(actor_name)
+    .bind(actor.id)
+    .bind(actor.name)
     .bind(detail)
     .bind(id)
-    .execute(&mut **tx)
+    .execute(tx)
     .await?;
     Ok(())
 }

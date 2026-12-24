@@ -103,6 +103,10 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // Сокращения (Shortcut): слово `/имя` в сообщении добавляет этот текст в
     // скрытую часть. Агентам не даются — это заметка к сообщению.
     use CapabilityKind::{Shortcut, Skill};
+    let by_alice = Actor {
+        id: alice,
+        name: "alice",
+    };
     for (kind, name, content) in [
         (
             Skill,
@@ -131,7 +135,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         ),
     ] {
         platform
-            .create_capability(kind, name, content, alice, "alice")
+            .create_capability(kind, name, content, by_alice)
             .await?;
     }
 
@@ -173,13 +177,13 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // создатель — член команды. core ведёт backend и mobile, ui —
     // UI-библиотеку; все боты opencode — на подключении opencode-go, какой бы
     // ни была дефолтная LLM. Каждое добавление пишется в историю команды.
-    let by_bob = || Actor {
+    let by_bob = Actor {
         id: bob,
         name: "bob",
     };
-    let core = platform.create_team("core", by_bob()).await?;
-    let ui = platform.create_team("ui", by_bob()).await?;
-    let oc = platform.create_team("opencode", by_bob()).await?;
+    let core = platform.create_team("core", by_bob).await?;
+    let ui = platform.create_team("ui", by_bob).await?;
+    let oc = platform.create_team("opencode", by_bob).await?;
     for (team, user, name) in [
         (core, alice, "alice"),
         (core, coder, "coder"),
@@ -191,7 +195,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         (oc, critic, "critic"),
     ] {
         platform
-            .add_team_member(team, user, name, by_bob())
+            .add_team_member(team, user, name, by_bob)
             .await
             .map_err(|e| format!("команда {team}, {name}: {e:?}"))?;
     }

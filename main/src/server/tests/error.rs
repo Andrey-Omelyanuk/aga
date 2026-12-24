@@ -75,15 +75,19 @@ fn file_errors_map_to_status_codes() {
     );
 }
 
-/// Ручки с текстовыми ошибками получают тот же код и пустой текст.
+/// Записи нет — 404, сбой БД остаётся внутренним.
 #[test]
-fn text_form_keeps_code_with_empty_text() {
-    assert_eq!(
-        AppError::from(StatusCode::NOT_FOUND).into_text(),
-        (StatusCode::NOT_FOUND, String::new())
-    );
-    assert_eq!(
-        AppError::from(sqlx::Error::RowNotFound).into_text(),
-        (StatusCode::INTERNAL_SERVER_ERROR, String::new())
-    );
+fn missing_record_is_404_and_db_failure_is_not() {
+    let missing: Result<Option<i64>, sqlx::Error> = Ok(None);
+    assert!(matches!(
+        missing.found(),
+        Err(AppError::Status(StatusCode::NOT_FOUND))
+    ));
+    let nothing_changed: Result<bool, sqlx::Error> = Ok(false);
+    assert!(matches!(
+        nothing_changed.found(),
+        Err(AppError::Status(StatusCode::NOT_FOUND))
+    ));
+    let failed: Result<Option<i64>, sqlx::Error> = Err(sqlx::Error::RowNotFound);
+    assert!(matches!(failed.found(), Err(AppError::Internal { .. })));
 }

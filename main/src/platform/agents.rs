@@ -26,11 +26,6 @@
 use super::*;
 use crate::config::LlmConfig;
 
-/// Нарушение UNIQUE(user_id) — у пользователя уже есть агент.
-fn user_taken(e: &sqlx::Error) -> bool {
-    matches!(e, sqlx::Error::Database(db) if db.is_unique_violation())
-}
-
 impl PlatformStore {
     // === Агенты: привязаны к пользователю, отвечают за него ===
 
@@ -44,18 +39,11 @@ impl PlatformStore {
         )
         .bind(spec.user_id)
         .bind(&spec.description)
-        .bind(spec.max_iterations as i64)
+        .bind(spec.max_iterations)
         .bind(spec.llm_id)
         .bind(spec.enabled)
         .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            if user_taken(&e) {
-                AgentError::UserTaken
-            } else {
-                e.into()
-            }
-        })?;
+        .await?;
         let id = result.last_insert_rowid();
         Self::link_agent(&mut tx, id, spec).await?;
         tx.commit().await?;
@@ -73,19 +61,12 @@ impl PlatformStore {
         )
         .bind(spec.user_id)
         .bind(&spec.description)
-        .bind(spec.max_iterations as i64)
+        .bind(spec.max_iterations)
         .bind(spec.llm_id)
         .bind(spec.enabled)
         .bind(id)
         .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            if user_taken(&e) {
-                AgentError::UserTaken
-            } else {
-                e.into()
-            }
-        })?;
+        .await?;
         if result.rows_affected() == 0 {
             tx.rollback().await?;
             return Ok(false);
@@ -147,7 +128,7 @@ impl PlatformStore {
     /// Назначить или снять с агента флаг админа. Агента нет — false.
     pub async fn set_agent_admin(&self, id: i64, is_admin: bool) -> Result<bool, sqlx::Error> {
         let result = sqlx::query("UPDATE agents SET is_admin = ? WHERE id = ?")
-            .bind(is_admin as i64)
+            .bind(is_admin)
             .bind(id)
             .execute(&self.pool)
             .await?;

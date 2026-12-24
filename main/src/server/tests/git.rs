@@ -33,7 +33,7 @@ async fn git_project(state: &AppState) -> i64 {
 
 /// Команда агента пользователя `user` на станции вне чата.
 async fn on_station(state: &AppState, core: &str, user: i64, script: &str) -> (bool, String) {
-    super::fixtures::on_station(state, core, user, None, script).await
+    super::fixtures::on_station(state, core, user, 0, script).await
 }
 
 const CLONE_AND_PUSH: &str = "git clone -q \"$AGA_URL/git/$PROJECT.git\" project && cd project \
@@ -116,7 +116,7 @@ async fn revoked_command_access_no_longer_opens_core_git() {
     let core = serve(&state).await;
     let token = state
         .chat_store
-        .issue_station_token(alice, None, std::time::Duration::from_secs(60))
+        .issue_station_token(alice, 0, std::time::Duration::from_secs(60))
         .await
         .unwrap();
     state.chat_store.revoke_station_token(&token).await.unwrap();

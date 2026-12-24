@@ -9,10 +9,15 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use super::{can_write, publish_lifecycle, ActiveUser, Admin, AppError, AppState, User};
+use super::projects::refuse_frozen;
+use super::{
+    can_write, can_write_project, publish_lifecycle, ActiveUser, Admin, AppError, AppState, Found,
+    User,
+};
+use crate::auth::hash_password;
 use crate::chat::{
-    parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, NewMessage, SessionError,
-    UserError,
+    parse_command, Chat, ChatCommand, ChatUser, FileEntry, LastMessage, Message, NewMessage,
+    SessionError, USER_HUMAN,
 };
 
 // === Модель чата ===
@@ -23,18 +28,28 @@ use crate::chat::{
 pub(super) async fn list_users(
     _: User,
     State(state): State<AppState>,
-) -> Result<Json<Vec<crate::chat::ChatUser>>, AppError> {
+) -> Result<Json<Vec<ChatUser>>, AppError> {
     sync_sso_users(&state).await;
     Ok(Json(state.chat_store.list_users().await?))
 }
 
 /// Подтянуть пользователей realm (с SSO). Сбой Keycloak — только лог.
 async fn sync_sso_users(state: &AppState) {
-    if let Some(sso) = state.config.sso.as_ref().filter(|s| s.enabled) {
+    if let Some(sso) = state.config.enabled_sso() {
         if let Err(e) = crate::sso_users::sync(sso, &state.chat_store).await {
             tracing::warn!("пользователи Keycloak не подтянуты: {e}");
         }
     }
+}
+
+/// Имя нового пользователя: непустое и без пробелов — иначе `@имя` не набрать
+/// (400).
+pub(super) fn login_name(name: &str) -> Result<&str, AppError> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    Ok(name)
 }
 
 #[derive(Deserialize)]
@@ -43,30 +58,17 @@ pub struct CreateBotRequest {
 }
 
 /// Завести бота — пользователя без входа: только глобальный админ (иначе 403).
-/// Имя — непустое, без пробелов (иначе `@имя` не набрать) — 400; занятое
-/// любым пользователем, в том числе ещё не входившим пользователем realm, — 409.
+/// Имя занято любым пользователем, в том числе ещё не входившим пользователем
+/// realm, — 409.
 pub(super) async fn create_bot(
     _: Admin,
     State(state): State<AppState>,
     Json(payload): Json<CreateBotRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    let name = payload.name.trim();
-    if name.is_empty() || name.chars().any(char::is_whitespace) {
-        return Err(StatusCode::BAD_REQUEST.into());
-    }
-    // Логины realm, которые ещё не входили, тоже занимают имя.
+    let name = login_name(&payload.name)?;
     sync_sso_users(&state).await;
-    let id = match state.chat_store.create_bot(name).await {
-        Ok(id) => id,
-        Err(UserError::NameTaken) => return Err(StatusCode::CONFLICT.into()),
-        Err(UserError::Db(e)) => return Err(AppError::internal(e)),
-    };
-    let user = state
-        .chat_store
-        .get_user(id)
-        .await?
-        .ok_or_else(|| AppError::internal(format!("created bot {id} not found")))?;
-    Ok(Json(user))
+    let id = state.chat_store.create_bot(name).await?;
+    user(&state, id).await
 }
 
 #[derive(Deserialize)]
@@ -78,33 +80,23 @@ pub struct CreateLocalUserRequest {
 }
 
 /// Завести человека для локального входа (логин + пароль): только глобальный
-/// админ. Имя — непустое, без пробелов; пароль — непустой; занятое имя — 409.
+/// админ. Пустой пароль — 400, занятое имя — 409.
 pub(super) async fn create_local_user(
     _: Admin,
     State(state): State<AppState>,
     Json(payload): Json<CreateLocalUserRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    let name = payload.name.trim();
-    if name.is_empty() || name.chars().any(char::is_whitespace) || payload.password.is_empty() {
+    let name = login_name(&payload.name)?;
+    if payload.password.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
     sync_sso_users(&state).await;
-    let hash = crate::auth::hash_password(&payload.password);
-    let id = match state
+    let hash = hash_password(&payload.password);
+    let created = state
         .chat_store
-        .insert_local_user(name, payload.is_super_user, &hash)
-        .await
-    {
-        Ok(id) => id,
-        Err(UserError::NameTaken) => return Err(StatusCode::CONFLICT.into()),
-        Err(UserError::Db(e)) => return Err(AppError::internal(e)),
-    };
-    let user = state
-        .chat_store
-        .get_user(id)
-        .await?
-        .ok_or_else(|| AppError::internal(format!("created user {id} not found")))?;
-    Ok(Json(user))
+        .insert_local_user(name, payload.is_super_user, &hash);
+    let id = created.await?;
+    user(&state, id).await
 }
 
 #[derive(Deserialize)]
@@ -120,15 +112,11 @@ pub(super) async fn set_user_password(
     State(state): State<AppState>,
     Json(payload): Json<SetPasswordRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    let user = state
-        .chat_store
-        .get_user(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    if user.kind != crate::chat::USER_HUMAN || payload.password.is_empty() {
+    let user = state.chat_store.get_user(id).await.found()?;
+    if user.kind != USER_HUMAN || payload.password.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
-    let hash = crate::auth::hash_password(&payload.password);
+    let hash = hash_password(&payload.password);
     state.chat_store.set_user_password(id, &hash).await?;
     Ok(Json(user))
 }
@@ -154,28 +142,21 @@ pub(super) async fn set_user_active(
             "себя деактивировать нельзя: это делает другой админ".into(),
         ));
     }
-    if !state.chat_store.set_user_active(id, payload.active).await? {
-        return Err(StatusCode::NOT_FOUND.into());
-    }
-    let user = state
-        .chat_store
-        .get_user(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(user))
+    let changed = state.chat_store.set_user_active(id, payload.active);
+    changed.await.found()?;
+    user(&state, id).await
+}
+
+async fn user(state: &AppState, id: i64) -> Result<Json<ChatUser>, AppError> {
+    Ok(Json(state.chat_store.get_user(id).await.found()?))
 }
 
 pub(super) async fn get_user(
     _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-) -> Result<Json<crate::chat::ChatUser>, AppError> {
-    let user = state
-        .chat_store
-        .get_user(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(user))
+) -> Result<Json<ChatUser>, AppError> {
+    user(&state, id).await
 }
 
 /// Текущий пользователь (по токену/куке). Веб-клиент берёт его из `/users/me`
@@ -183,13 +164,8 @@ pub(super) async fn get_user(
 pub(super) async fn me(
     User(user_id): User,
     State(state): State<AppState>,
-) -> Result<Json<crate::chat::ChatUser>, AppError> {
-    let user = state
-        .chat_store
-        .get_user(user_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(user))
+) -> Result<Json<ChatUser>, AppError> {
+    user(&state, user_id).await
 }
 
 #[derive(Serialize)]
@@ -298,11 +274,7 @@ pub(super) async fn mark_chat_read(
     State(state): State<AppState>,
     Json(payload): Json<MarkReadRequest>,
 ) -> Result<StatusCode, AppError> {
-    let chat = state
-        .chat_store
-        .get_chat(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let chat = state.chat_store.get_chat(id).await.found()?;
     state
         .chat_store
         .mark_read(chat.root_id, user_id, payload.message_id)
@@ -310,93 +282,78 @@ pub(super) async fn mark_chat_read(
     Ok(StatusCode::OK)
 }
 
+/// Чат для страницы: сообщения, участники и начатые в нём нити — рекурсивно,
+/// страница родителя рисует их свёрнутыми у сообщения.
+#[derive(Serialize)]
+pub struct ChatDetail {
+    chat: Chat,
+    messages: Vec<MessageView>,
+    participants: Vec<ChatUser>,
+    threads: Vec<ChatDetail>,
+    /// Пользователи, чьи агенты сейчас работают в чате.
+    working: Vec<ChatUser>,
+    /// Может ли смотрящий писать в чат — только у самого чата, не у нитей.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_write: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct MessageView {
+    #[serde(flatten)]
+    message: Message,
+    /// Прикреплённые файлы: лежат в корневом чате, нити делят их с корнем.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<FileEntry>,
+    /// Вопрос агента, который ещё ждёт ответа.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pending_question: bool,
+}
+
 pub(super) async fn get_chat(
     User(user_id): User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let activity = Activity::load(&state).await?;
-    match chat_detail(&state, &activity, id).await {
-        Some(mut detail) => {
-            detail["can_write"] = can_write(&state, id, user_id).await.into();
-            Ok(Json(detail))
+) -> Result<Json<ChatDetail>, AppError> {
+    let chat = state.chat_store.get_chat(id).await.found()?;
+    let mut files: HashMap<i64, Vec<FileEntry>> = HashMap::new();
+    for file in state.chat_store.chat_files(chat.root_id).await? {
+        if let Some(message) = file.message_id {
+            files.entry(message).or_default().push(file);
         }
-        None => Err(StatusCode::NOT_FOUND.into()),
     }
+    let activity = Activity::load(&state).await?;
+    let mut detail = chat_detail(&state, &activity, &mut files, chat).await?;
+    detail.can_write = Some(can_write(&state, id, user_id).await);
+    Ok(Json(detail))
 }
 
-/// Деталь чата: сам чат, сообщения, участники и начатые в нём нити.
-/// Нити разворачиваются рекурсивно (своими сообщениями, участниками и
-/// вложенными нитями) — страница родителя рисует их свёрнутыми у сообщения.
 async fn chat_detail(
     state: &AppState,
     activity: &Activity,
-    chat_id: i64,
-) -> Option<serde_json::Value> {
-    let chat = state.chat_store.get_chat(chat_id).await.ok()?;
-    let messages = state.chat_store.list_messages(chat_id).await.ok()?;
-    // Файлы, прикреплённые к сообщениям (`messages[].files`): файлы чата
-    // лежат в его корне, нити делят их с корнем.
-    let mut files: std::collections::HashMap<i64, Vec<crate::chat::FileEntry>> =
-        std::collections::HashMap::new();
-    for file in state
-        .chat_store
-        .chat_files(chat.as_ref().map(|c| c.root_id).unwrap_or(chat_id))
-        .await
-        .unwrap_or_default()
-    {
-        if let Some(message_id) = file.message_id {
-            files.entry(message_id).or_default().push(file);
-        }
-    }
-    let messages: Vec<serde_json::Value> = messages
-        .into_iter()
-        .map(|m| {
-            let mut v = serde_json::to_value(&m).unwrap_or_default();
-            if let Some(list) = files.remove(&m.id) {
-                v["files"] = serde_json::to_value(list).unwrap_or_default();
-            }
-            // Вопрос агента, который ещё ждёт ответа.
-            if activity.pending.iter().any(|(_, q)| *q == m.id) {
-                v["pending_question"] = true.into();
-            }
-            v
-        })
-        .collect();
-    let participants = state
-        .chat_store
-        .list_participants(chat_id)
-        .await
-        .unwrap_or_default();
-    let working: Vec<&ChatUser> = activity
-        .working
-        .iter()
-        .filter(|(id, _)| *id == chat_id)
-        .map(|(_, user)| user)
-        .collect();
+    files: &mut HashMap<i64, Vec<FileEntry>>,
+    chat: Chat,
+) -> Result<ChatDetail, AppError> {
     let mut threads = Vec::new();
-    for thread in state.chat_store.list_threads(chat_id).await.ok()? {
-        if let Some(detail) = chat_detail_boxed(state, activity, thread.id).await {
-            threads.push(detail);
-        }
+    for thread in state.chat_store.list_threads(chat.id).await? {
+        threads.push(Box::pin(chat_detail(state, activity, files, thread)).await?);
     }
-    Some(serde_json::json!({
-        "chat": chat,
-        "messages": messages,
-        "participants": participants,
-        "threads": threads,
-        "working": working,
-    }))
-}
-
-/// Рекурсия `chat_detail` через boxed-фьючер: бесконечный размер типа
-/// (рекурсивный async fn) так не собирается.
-fn chat_detail_boxed<'a>(
-    state: &'a AppState,
-    activity: &'a Activity,
-    chat_id: i64,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<serde_json::Value>> + Send + 'a>> {
-    Box::pin(chat_detail(state, activity, chat_id))
+    let messages = state.chat_store.list_messages(chat.id).await?;
+    let working = activity.working.iter().filter(|(id, _)| *id == chat.id);
+    Ok(ChatDetail {
+        messages: messages
+            .into_iter()
+            .map(|message| MessageView {
+                files: files.remove(&message.id).unwrap_or_default(),
+                pending_question: activity.pending.iter().any(|(_, q)| *q == message.id),
+                message,
+            })
+            .collect(),
+        participants: state.chat_store.list_participants(chat.id).await?,
+        threads,
+        working: working.map(|(_, user)| user.clone()).collect(),
+        can_write: None,
+        chat,
+    })
 }
 
 #[derive(Deserialize)]
@@ -414,16 +371,9 @@ pub(super) async fn open_session(
     State(state): State<AppState>,
     Json(payload): Json<OpenSessionRequest>,
 ) -> Result<Json<Chat>, AppError> {
-    let project = state
-        .platform
-        .get_project(payload.project_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    // В замороженном проекте сессий не открывают.
-    super::projects::refuse_frozen(&project)?;
-    if !state.chat_store.is_super_user(user_id).await?
-        && !crate::access::in_project_team(&state.platform, payload.project_id, user_id).await
-    {
+    let project = state.platform.get_project(payload.project_id).await;
+    refuse_frozen(&project.found()?)?;
+    if !can_write_project(&state, payload.project_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
     let chat = state
@@ -434,20 +384,15 @@ pub(super) async fn open_session(
     Ok(Json(chat))
 }
 
+/// Закрыть чат: только владелец или глобальный админ (иначе 403).
 pub(super) async fn close_chat(
     ActiveUser(user_id): ActiveUser,
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<StatusCode, AppError> {
-    match state.chat_store.close_session(id, user_id).await {
-        Ok(()) => {
-            publish_lifecycle(&state, "session_closed", id).await;
-            Ok(StatusCode::OK)
-        }
-        Err(SessionError::NotFound) => Err(StatusCode::NOT_FOUND.into()),
-        Err(SessionError::Forbidden) => Err(StatusCode::FORBIDDEN.into()),
-        Err(e) => Err(AppError::internal(e)),
-    }
+    state.chat_store.close_session(id, user_id).await?;
+    publish_lifecycle(&state, "session_closed", id).await;
+    Ok(StatusCode::OK)
 }
 
 #[derive(Deserialize)]
@@ -514,34 +459,27 @@ pub(super) async fn start_message_thread(
     User(user_id): User,
     Path(message_id): Path<i64>,
     State(state): State<AppState>,
-    Json(payload): Json<StartThreadRequest>,
+    Json(StartThreadRequest { title, body }): Json<StartThreadRequest>,
 ) -> Result<Json<StartThreadResponse>, AppError> {
-    let Some(origin) = state.chat_store.get_message(message_id).await? else {
-        return Err(StatusCode::NOT_FOUND.into());
-    };
+    let origin = state.chat_store.get_message(message_id).await.found()?;
     if !can_write(&state, origin.chat_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    let hidden = hidden_from_shortcuts(&state, &payload.body).await;
-    let Some((chat, message)) = state
+    let hidden = hidden_from_shortcuts(&state, &body).await;
+    let started = state
         .chat_store
-        .start_thread(message_id, &payload.title, &payload.body, &hidden, user_id)
-        .await?
-    else {
-        return Err(StatusCode::BAD_REQUEST.into());
-    };
-
+        .start_thread(message_id, &title, &body, &hidden, user_id)
+        .await?;
+    let (chat, message) = started.ok_or(StatusCode::BAD_REQUEST)?;
     // Первое сообщение нити — обычное сообщение: событие уходит в каналы,
     // агент-процесс реагирует по привязке к автору, как в любом чате.
     // Обновление и родителю (появилась свёрнутая нить), и самой нити.
-    state
-        .centrifuge
-        .publish_message(origin.chat_id, message.id, user_id)
-        .await;
-    state
-        .centrifuge
-        .publish_message(chat.id, message.id, user_id)
-        .await;
+    for chat_id in [origin.chat_id, chat.id] {
+        state
+            .centrifuge
+            .publish_message(chat_id, message.id, user_id)
+            .await;
+    }
     Ok(Json(StartThreadResponse { chat, message }))
 }
 
@@ -552,21 +490,14 @@ pub(super) async fn post_message_to_parent(
     Path(message_id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<Message>, AppError> {
-    let Some(original) = state.chat_store.get_message(message_id).await? else {
-        return Err(StatusCode::NOT_FOUND.into());
-    };
-    let Some(thread) = state.chat_store.get_chat(original.chat_id).await? else {
-        return Err(StatusCode::NOT_FOUND.into());
-    };
-    let Some(parent_id) = thread.parent_id else {
-        return Err(StatusCode::BAD_REQUEST.into());
-    };
+    let original = state.chat_store.get_message(message_id).await.found()?;
+    let thread = state.chat_store.get_chat(original.chat_id).await.found()?;
+    let parent_id = thread.parent_id.ok_or(StatusCode::BAD_REQUEST)?;
     if !can_write(&state, parent_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    let Some(message) = state.chat_store.post_to_parent(message_id).await? else {
-        return Err(StatusCode::BAD_REQUEST.into());
-    };
+    let posted = state.chat_store.post_to_parent(message_id).await?;
+    let message = posted.ok_or(StatusCode::BAD_REQUEST)?;
     state
         .centrifuge
         .publish_message(parent_id, message.id, message.author_id)

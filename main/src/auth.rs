@@ -301,7 +301,7 @@ pub async fn authenticate_local(
 }
 
 /// Извлечь Bearer-токен из заголовка Authorization.
-fn bearer_token(headers: &HeaderMap) -> Option<String> {
+pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let auth = headers
         .get(axum::http::header::AUTHORIZATION)?
         .to_str()
