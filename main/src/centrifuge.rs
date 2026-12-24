@@ -1,38 +1,27 @@
-//! Клиент Centrifugo для реального времени в чате.
+//! Centrifugo — реальное время чата: публикация событий и токены подписчиков.
 //!
-//! Роли:
-//! - `connection_jwt(user_id)` — подписывает connection-JWT (HS256) для
-//!   веб-клиента: право подписки на общий канал прямо в токене (`channels`),
-//!   поэтому отдельного channel-токена не нужно. Канал один и общий — гейт —
-//!   сам факт аутентификации.
-//! - `publish(channel, payload)` — публикует событие в именованный канал через
-//!   HTTP API Centrifugo (best-effort: сбой не ломает основной флоу, только
-//!   логируется). `publish_message` — веером в общий канал, канал чата и канал
-//!   автора: чат публикует все изменения, подписчики (веб-клиент,
-//!   агент-процесс) разбирают события сами.
+//! # Каналы и подписчики
 //!
-//! # Centrifugo (события чата)
+//! Сообщение публикуется веером в три канала: общий (`common`, имя — в
+//! конфиге), `chat:<chat_id>` и `user:<author_id>`; события чатов, сессий и
+//! прогонов агентов (`lifecycle_payload`) — только в общий. Слушают общий: и
+//! веб-клиент, и агент-рантайм. Каналы чата и пользователя пока никто не
+//! слушает — они публикуются на будущее.
 //!
-//! `CentrifugeClient` (`centrifuge.rs`) — публикация через HTTP API (`POST
-//! /api`, method `publish`) в три канала: общий (`common`, конфиг),
-//! `chat:<chat_id>` и `user:<author_id>`; connection-JWT (HS256) вебу — на
-//! `/connection-jwt/` (право на общий канал в claims); агент-рантайму ядро
-//! токен не выдаёт — доверенный процесс подписывает `subscriber_jwt` сам тем же
-//! HMAC-секретом из конфига (серверная подписка `subscriptions`). Клиент бывает
-//! `disabled()`-заглушкой (центрифуго не настроен).
+//! Публикация — через HTTP API Centrifugo (`POST /api`, method `publish`),
+//! best-effort: сбой не ломает отправку сообщения, только логируется.
 //!
-//! # События чата — каналы и подписчики
+//! # Токены (connection-JWT, HS256)
 //!
-//! Каждое сообщение публикуется веером в `common`, `chat:<chat_id>` и
-//! `user:<author_id>` (payload: `type=message`, chat_id, message_id,
-//! author_id); жизненные события (`chat_created`, `session_opened`,
-//! `session_closed`) — в `common`. Вебу `GET /connection-jwt/` подписывает
-//! connection-JWT с `sub` = `chat_users.id` (не SSO-`sub`) и правом на `common`
-//! в claims (`channels`) — отдельного channel-токена нет, гейт — сам факт
-//! входа. Публикация best-effort: сбой центрифуго не ломает отправку, только
-//! логируется. Конфиг — блок `centrifuge:` в roles.yaml (api_url, api_key,
-//! secret, channel); не задан — клиент-заглушка (`disabled()`),
-//! `/connection-jwt/` отдаёт 404, чат без автообновления.
+//! - Вебу — `GET /connection-jwt/`: `sub` = `chat_users.id` (не SSO-`sub`) и
+//!   право на общий канал в claims (`channels`). Отдельного channel-токена нет:
+//!   гейт — сам факт входа.
+//! - Рантайм — доверенный процесс: подписывает `subscriber_jwt` сам тем же
+//!   HMAC-секретом из конфига (серверная подписка `subscriptions`).
+//!
+//! Конфиг — блок `centrifuge:` в roles.yaml (api_url, api_key, secret, channel).
+//! Не задан — клиент-заглушка (`disabled()`): `/connection-jwt/` отдаёт 404, чат
+//! без автообновления.
 
 use serde_json::json;
 use thiserror::Error;
@@ -49,22 +38,20 @@ pub enum CentrifugeError {
     Http(#[from] reqwest::Error),
 }
 
-/// Канал одного чата: события, видимые всем, кто открыл этот чат.
+/// Канал одного чата: его сообщения. Публикуется на будущее, подписчиков нет.
 pub fn chat_channel(chat_id: i64) -> String {
     format!("chat:{chat_id}")
 }
 
-/// Канал пользователя: его события (авторство сообщения) — подписываются
-/// фронт для персональных уведомлений и агент-процесс для привязки «слушать
-/// пользователя» (`runtime.rs`).
+/// Канал пользователя: сообщения, которые он написал. Публикуется на будущее,
+/// подписчиков нет.
 pub fn user_channel(user_id: i64) -> String {
     format!("user:{user_id}")
 }
 
-/// Полезная нагрузка события нового сообщения в общем канале. По `chat_id`
-/// веб-клиент решает, какой чат перезагрузить (деталь), и всегда обновляет
-/// список чатов. `author_id` — автор сообщения: по нему подписчик-рантайм
-/// находит агентов, привязанных к этому пользователю.
+/// Полезная нагрузка события нового сообщения. По `chat_id` веб-клиент решает,
+/// какой чат перезагрузить (деталь), и всегда обновляет список чатов; рантайму
+/// нужен только `message_id` — остальное он читает из БД.
 pub fn message_payload(chat_id: i64, message_id: i64, author_id: i64) -> serde_json::Value {
     json!({ "type": "message", "chat_id": chat_id, "message_id": message_id, "author_id": author_id })
 }
@@ -178,9 +165,7 @@ impl CentrifugeClient {
     }
 
     /// Connection-JWT агент-рантайма (`aga agent`): серверная подписка
-    /// (`subscriptions`) на каналы прослушиваемых пользователей. Рантайм —
-    /// доверенный серверный процесс, токен подписывает тем же HMAC-секретом из
-    /// конфига (того же roles.yaml), без прохода через HTTP-ядро.
+    /// (`subscriptions`) на `channels`.
     pub fn subscriber_jwt(&self, channels: &[String]) -> Result<String, CentrifugeError> {
         let inner = self.inner.as_ref().ok_or(CentrifugeError::NotConfigured)?;
         sign_jwt(
@@ -236,9 +221,9 @@ impl CentrifugeClient {
         }
     }
 
-    /// Публикует событие нового сообщения в три канала: общий (`channel` из
-    /// конфига), канал чата и канал автора. Веб-клиент слушает общий канал,
-    /// агент-процесс — каналы пользователей. Best-effort, как `publish`.
+    /// Публикует событие нового сообщения в три канала: общий (его слушают
+    /// веб-клиент и рантайм), канал чата и канал автора (на будущее).
+    /// Best-effort, как `publish`.
     pub async fn publish_message(&self, chat_id: i64, message_id: i64, author_id: i64) {
         let payload = message_payload(chat_id, message_id, author_id);
         let channel = self.channel();
