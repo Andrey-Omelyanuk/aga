@@ -213,7 +213,7 @@ describe('teams page', () => {
     expect(entries.length).toBe(3);
     const added = entries[1].textContent ?? '';
     expect(added).toContain('@bob teams.historyAdded @carol');
-    expect(added).toContain(new Date('2026-12-05T09:01:00Z').toLocaleString());
+    expect(added).toContain(new Date('2026-12-05T09:01:00Z').toLocaleString('ru'));
   });
 
   it('в истории команды видно, кто, когда и кого из неё убрал', async () => {
@@ -221,6 +221,6 @@ describe('teams page', () => {
     const entries = Array.from(container.querySelectorAll('[data-testid="team-history-entry"]'));
     const removed = entries[2].textContent ?? '';
     expect(removed).toContain('@bob teams.historyRemoved @carol');
-    expect(removed).toContain(new Date('2026-12-06T10:30:00Z').toLocaleString());
+    expect(removed).toContain(new Date('2026-12-06T10:30:00Z').toLocaleString('ru'));
   });
 });

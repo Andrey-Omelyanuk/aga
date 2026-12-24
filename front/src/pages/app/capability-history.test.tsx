@@ -48,7 +48,7 @@ describe('CapabilityHistoryPage', () => {
     expect(text).toContain('carol');
     expect(text).toContain('review2');
     // Правки разнесены по дням — у записи не только время, но и дата.
-    expect(text).toContain(new Date(entries[0].created_at).toLocaleString());
+    expect(text).toContain(new Date(entries[0].created_at).toLocaleString('ru'));
 
     // Дифф по соседним записям: создание показывает +v1, правка — -v1/+v2,
     // переименование и удаление содержимое не меняют (дифф пуст).
