@@ -36,6 +36,8 @@ export const ProjectHistory = ({ projectId }: { projectId: number }) => {
     variable_deleted: t('projects.log.variableDeleted'),
     secret_set: t('projects.log.secretSet'),
     secret_deleted: t('projects.log.secretDeleted'),
+    app_published: t('projects.log.appPublished'),
+    app_unpublished: t('projects.log.appUnpublished'),
   };
 
   return (

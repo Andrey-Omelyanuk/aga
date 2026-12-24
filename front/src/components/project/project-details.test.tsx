@@ -223,6 +223,39 @@ describe('Git', () => {
   });
 });
 
+describe('Публикации', () => {
+  const apps = [
+    { name: 'shop-demo', url: 'http://shop-demo.app.localhost', workstation_id: 1, port: 3001, responds: true },
+    { name: 'shop-old', url: 'http://shop-old.app.localhost', workstation_id: 2, port: 3000, responds: false },
+  ];
+
+  it('любой участник видит публикации проекта со ссылками', async () => {
+    vi.mocked(http.get).mockResolvedValue({ data: apps });
+    const { container, root } = await render({}, false, 'apps');
+    expect(http.get).toHaveBeenCalledWith('/projects/1/apps');
+    const links = [...container.querySelectorAll<HTMLAnchorElement>('[data-testid="project-app"] a')];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(apps.map((a) => a.url));
+    act(() => root.unmount());
+  });
+
+  it('видно, какие публикации не отвечают', async () => {
+    vi.mocked(http.get).mockResolvedValue({ data: apps });
+    const { container, root } = await render({}, false, 'apps');
+    const [live, silent] = [...container.querySelectorAll('[data-testid="project-app"]')];
+    expect(live.textContent).not.toContain('projects.appSilent');
+    expect(silent.textContent).toContain('projects.appSilent');
+    act(() => root.unmount());
+  });
+
+  it('сбой загрузки не выглядит как «публикаций нет»', async () => {
+    vi.mocked(http.get).mockRejectedValue(new Error('boom'));
+    const { container, root } = await render({}, false, 'apps');
+    expect(container.textContent).toContain('projects.appsError');
+    expect(container.textContent).not.toContain('projects.appsEmpty');
+    act(() => root.unmount());
+  });
+});
+
 describe('История', () => {
   it('кто, что и когда изменил', async () => {
     vi.mocked(http.get).mockResolvedValue({

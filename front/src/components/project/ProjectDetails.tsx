@@ -4,12 +4,13 @@ import { CoreFiles } from '@/components/files/CoreFiles';
 import { Badge } from '@/components/ui/badge';
 import { Tabs } from '@/components/ui/tabs';
 import type { Project, Team } from '@/models/project';
+import { ProjectApps } from './ProjectApps';
 import { ProjectEnv } from './ProjectEnv';
 import { ProjectGeneral } from './ProjectGeneral';
 import { ProjectGit } from './ProjectGit';
 import { ProjectHistory } from './ProjectHistory';
 
-export const PROJECT_TABS = ['general', 'git', 'env', 'files', 'history'] as const;
+export const PROJECT_TABS = ['general', 'git', 'env', 'apps', 'files', 'history'] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 
 export interface ProjectDetailsProps {
@@ -33,6 +34,7 @@ export const ProjectDetails = observer((props: ProjectDetailsProps) => {
     general: t('projects.tabGeneral'),
     git: 'Git',
     env: t('projects.env'),
+    apps: t('projects.apps'),
     files: t('projects.tabFiles'),
     history: t('projects.tabHistory'),
   };
@@ -61,6 +63,7 @@ export const ProjectDetails = observer((props: ProjectDetailsProps) => {
           canSetSecrets={isAdmin && !project.frozen}
         />
       )}
+      {tab === 'apps' && <ProjectApps projectId={project.id} />}
       {tab === 'files' && (
         <CoreFiles area="project" owner={project.id} canWrite={canWrite && !project.frozen} />
       )}

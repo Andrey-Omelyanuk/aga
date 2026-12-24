@@ -3,17 +3,17 @@
 use super::*;
 use crate::workstation::Stations;
 
-async fn ready_station(chat: &ChatStore, name: &str) -> i64 {
+pub(super) async fn ready_station(chat: &ChatStore, name: &str) -> i64 {
     let ws = chat.create_workstation(name).await.unwrap();
     chat.set_workstation_state(ws.id, "ready").await.unwrap();
     ws.id
 }
 
-fn st(id: i64) -> String {
+pub(super) fn st(id: i64) -> String {
     format!("ws-{id}")
 }
 
-async fn tool(
+pub(super) async fn tool(
     runtime: &AgentRuntime,
     user: i64,
     chat_id: i64,
@@ -27,7 +27,7 @@ async fn tool(
         .await
 }
 
-fn station_log(runtime: &AgentRuntime) -> String {
+pub(super) fn station_log(runtime: &AgentRuntime) -> String {
     let log = std::path::Path::new(&runtime.cluster.kubectl).with_file_name("kubectl.log");
     std::fs::read_to_string(log).unwrap_or_default()
 }
@@ -48,7 +48,7 @@ fn last_restart(runtime: &AgentRuntime) -> String {
     format!("{}{}", &log[head..start], &tail[..end])
 }
 
-async fn project_of(chat: &ChatStore, chat_id: i64) -> i64 {
+pub(super) async fn project_of(chat: &ChatStore, chat_id: i64) -> i64 {
     chat.project_id_for_chat(chat_id).await.unwrap().unwrap()
 }
 
@@ -578,6 +578,7 @@ async fn model_of_admin_agent_does_not_see_project_secret_values() {
         chat.clone(),
         cluster(),
         CentrifugeClient::disabled(),
+        zone(),
     );
     let msg = say(
         &chat,

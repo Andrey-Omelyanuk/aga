@@ -760,6 +760,33 @@ fn common_prompt_describes_admin_agents_and_folders() {
     );
 }
 
+#[test]
+fn common_prompt_tells_not_to_publish_what_was_asked_to_run() {
+    let prompt = COMMON_PROMPT;
+    assert!(prompt.contains("сам не публикуй"), "{prompt}");
+    assert!(prompt.contains("присылает ссылку"), "{prompt}");
+    assert!(prompt.contains("обычный агент просит его"), "{prompt}");
+}
+
+/// Имя без просьбы выбирает модель: инструмент его требует и объясняет, каким
+/// оно должно быть.
+#[test]
+fn without_name_in_request_admin_agent_chooses_it_himself() {
+    let specs = crate::workstation::station_tool_specs();
+    let publish = specs
+        .iter()
+        .map(|s| &s["function"])
+        .find(|f| f["name"] == "publish_app")
+        .unwrap();
+    let required = publish["parameters"]["required"].as_array().unwrap();
+    assert!(required.contains(&serde_json::json!("name")));
+    let hint = publish["parameters"]["properties"]["name"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(hint.contains("придумай сам по проекту и версии"), "{hint}");
+    assert!(COMMON_PROMPT.contains("не назвали — придумай сам"));
+}
+
 fn station_shell_call(id: &str, command: &str, station: Option<&str>) -> serde_json::Value {
     let mut args = serde_json::json!({"command": command});
     if let Some(st) = station {

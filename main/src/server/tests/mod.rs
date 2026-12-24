@@ -8,6 +8,7 @@ use http::{Request, StatusCode};
 use tower::ServiceExt;
 
 mod agents;
+mod apps;
 mod capabilities;
 mod chat;
 mod env;
@@ -75,6 +76,9 @@ async fn test_state(sso: bool) -> (AppState, std::path::PathBuf) {
         files: crate::blobs::Blobs::Fs(
             crate::testing::temp_dir().join(format!("aga_srv_files_{}", uuid::Uuid::new_v4())),
         ),
+        apps_zone: crate::apps::Zone::parse("http://app.localhost").unwrap(),
+        // Приложения «станции» в тестах слушают на этой машине.
+        station_host: |_, _| "127.0.0.1".to_string(),
     };
     (state, path)
 }

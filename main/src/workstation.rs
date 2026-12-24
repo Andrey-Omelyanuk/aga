@@ -79,6 +79,9 @@ pub const STATION_TOOLS: &[&str] = &[
     "apply_station_variable",
     "apply_station_secret",
     "restart_station",
+    "publish_app",
+    "unpublish_app",
+    "published_apps",
 ];
 
 fn tool(
@@ -165,6 +168,44 @@ pub fn station_tool_specs() -> Vec<serde_json::Value> {
              файлы и выданные папки останутся.",
             serde_json::json!({"station": station}),
             &["station"],
+        ),
+        tool(
+            "publish_app",
+            "Только агент-админ: открыть запущенное на станции приложение по ссылке на субдомене. \
+             Ссылку откроет любой, без входа. Вызывай, только когда просят опубликовать: просьба \
+             запустить — не просьба опубликовать. Приложение уже должно отвечать на порту и \
+             слушать 0.0.0.0. Ссылку из ответа пришли в чат.",
+            serde_json::json!({
+                "station": station,
+                "port": {"type": "integer", "description": "Порт приложения на станции"},
+                "name": {
+                    "type": "string",
+                    "description": "Имя субдомена: a-z, 0-9 и дефис. Назвали в просьбе — передай \
+                        как есть; не назвали — придумай сам по проекту и версии, например \
+                        shop-new-cart"
+                },
+                "replace": {
+                    "type": "boolean",
+                    "description": "true — перевести занятое имя этого проекта на другую версию; \
+                        только если об этом прямо попросили"
+                }
+            }),
+            &["station", "port", "name"],
+        ),
+        tool(
+            "unpublish_app",
+            "Только агент-админ: снять публикацию — ссылка перестанет открываться, приложение на \
+             станции продолжит работать.",
+            serde_json::json!({
+                "name": {"type": "string", "description": "Имя субдомена публикации"}
+            }),
+            &["name"],
+        ),
+        tool(
+            "published_apps",
+            "Только агент-админ: опубликованные приложения — ссылка, станция, порт и проект.",
+            serde_json::json!({}),
+            &[],
         ),
     ]
 }

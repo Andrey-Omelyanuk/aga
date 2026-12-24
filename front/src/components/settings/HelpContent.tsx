@@ -31,7 +31,7 @@ const CONTENT: Record<
     sections: [
       {
         name: 'Projects',
-        text: 'проекты: имя и команда; git-репозиторий проекта хранит ядро — заводит его админ, станции клонируют и пушат туда; внешний репозиторий (адрес и ключ, отправка и подтягивание) ведёт админ, ключ не показывается',
+        text: 'проекты: имя и команда; git-репозиторий проекта хранит ядро — заводит его админ, станции клонируют и пушат туда; внешний репозиторий (адрес и ключ, отправка и подтягивание) ведёт админ, ключ не показывается; опубликованные приложения — ссылки, которые открывает любой без входа; публикует и снимает их агент-админ по просьбе в чате проекта',
       },
       {
         name: 'Users',
@@ -69,7 +69,7 @@ const CONTENT: Record<
     sections: [
       {
         name: 'Projects',
-        text: 'projects: name and team; the core keeps the project git repository — the admin creates it, stations clone and push there; the external repository (address and key, sending and pulling) is run by the admin, the key is never shown',
+        text: 'projects: name and team; the core keeps the project git repository — the admin creates it, stations clone and push there; the external repository (address and key, sending and pulling) is run by the admin, the key is never shown; published apps are links anyone can open without logging in — the admin agent publishes and unpublishes them when asked in the project chat',
       },
       {
         name: 'Users',

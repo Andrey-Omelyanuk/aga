@@ -1,7 +1,7 @@
 //! # Станция = под
 //!
 //! Станция `ws-<id>` — под в namespace стенда, команды агента — `kubectl exec`.
-//! Здесь — только куда идти: kubectl, namespace и имя пода.
+//! Здесь — только куда идти: kubectl, namespace, имя и сетевой адрес пода.
 //!
 //! Ядро станции не создаёт и не удаляет: их поднимает стенд — StatefulSet `ws`
 //! (`infra/k8s/core/45-stations.yaml`); HTTP-роутов создания/удаления у
@@ -35,6 +35,17 @@ impl Cluster {
     /// Имя пода станции. Производное от id: стабильно и уникально.
     pub fn pod_name(&self, ws_id: i64) -> String {
         format!("ws-{ws_id}")
+    }
+
+    /// Сетевое имя пода станции: по нему ядро открывает опубликованные
+    /// приложения. Его даёт headless-сервис `ws`
+    /// (`infra/k8s/core/46-service-stations.yaml`).
+    pub fn pod_host(&self, ws_id: i64) -> String {
+        format!(
+            "{}.ws.{}.svc.cluster.local",
+            self.pod_name(ws_id),
+            self.namespace
+        )
     }
 }
 
@@ -137,5 +148,52 @@ mod tests {
         for app in ["keycloak", "centrifugo"] {
             assert!(!text.contains(&format!("app: {app}")), "{app}");
         }
+    }
+
+    fn manifest(name: &str) -> serde_yaml::Value {
+        let path = format!("{}/../infra/k8s/core/{name}", env!("CARGO_MANIFEST_DIR"));
+        serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// Снаружи к станции подключается только ядро: приложение без публикации
+    /// не открыть ни соседним подам, ни ingress напрямую.
+    #[test]
+    fn only_core_connects_to_station_apps() {
+        let policy = manifest("80-networkpolicy-workstation.yaml");
+        let ingress = policy["spec"]["ingress"].as_sequence().unwrap();
+        assert_eq!(ingress.len(), 1, "{ingress:?}");
+        let from = ingress[0]["from"].as_sequence().unwrap();
+        assert_eq!(from.len(), 1, "{from:?}");
+        assert_eq!(
+            serde_json::to_value(&from[0]).unwrap(),
+            serde_json::json!({"podSelector": {"matchLabels": {"app": "aga-core"}}})
+        );
+    }
+
+    /// Имя, по которому ядро ходит на станцию, даёт headless-сервис набора.
+    #[test]
+    fn station_pod_host_is_served_by_headless_service() {
+        let set = manifest("45-stations.yaml");
+        let service = manifest("46-service-stations.yaml");
+        let name = service["metadata"]["name"].as_str().unwrap();
+        assert_eq!(set["spec"]["serviceName"], name);
+        assert_eq!(service["spec"]["clusterIP"], "None");
+        assert_eq!(service["spec"]["selector"]["app"], "aga-workstation");
+        assert_eq!(
+            cluster().pod_host(1),
+            format!("ws-1.{name}.aga.svc.cluster.local")
+        );
+    }
+
+    /// Все хосты зоны публикаций ingress отдаёт ядру — оно и решает, что по
+    /// ним открыто.
+    #[test]
+    fn hosts_of_publication_zone_go_to_core() {
+        let ingress = manifest("72-ingress-apps.yaml");
+        let rules = ingress["spec"]["rules"].as_sequence().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["host"], "*.__APPS_HOST__");
+        let backend = &rules[0]["http"]["paths"][0]["backend"]["service"];
+        assert_eq!(backend["name"], "aga");
     }
 }

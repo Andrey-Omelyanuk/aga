@@ -1,0 +1,13 @@
+# Сетевые имена подов станций — `ws-<id>.ws.<namespace>.svc.cluster.local`: по ним
+# ядро открывает опубликованные приложения (main/src/cluster.rs, `pod_host`).
+# Портов нет: они у каждого приложения свои.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ws
+spec:
+  clusterIP: None
+  # Станция «не готова», пока поднимается её Docker, — имя при этом не пропадает.
+  publishNotReadyAddresses: true
+  selector:
+    app: aga-workstation

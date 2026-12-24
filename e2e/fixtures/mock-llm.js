@@ -11,6 +11,8 @@
 //   «передай переменную»   → apply_station_variable (имя E2E_MODE);
 //   «передай секрет»       → apply_station_secret (только имя E2E_TOKEN);
 //   «перезапусти станцию»  → restart_station (окружение проекта — заново);
+//   «опубликуй магазин»    → publish_app: порт 3001 станции под именем shop-e2e;
+//   «сними магазин»        → unpublish_app shop-e2e;
 //   «создай файл»          → shell: echo e2e-content > /work/project/e2e-created.txt;
 //   «положи файл»          → shell: aga files put — файл в файлы проекта (через ядро);
 //   «запиши файл»          → shell: echo bob-wrote > /work/project/bob.txt (обычный агент);
@@ -47,6 +49,8 @@ const TOOLS = [
   ['передай переменную', (st) => call('apply_station_variable', { station: st, name: 'E2E_MODE' })],
   ['передай секрет', (st) => call('apply_station_secret', { station: st, secret: 'E2E_TOKEN' })],
   ['перезапусти станцию', (st) => call('restart_station', { station: st })],
+  ['опубликуй магазин', (st) => call('publish_app', { station: st, port: 3001, name: 'shop-e2e' })],
+  ['сними магазин', () => call('unpublish_app', { name: 'shop-e2e' })],
   ['создай файл', (st) => shell(st, 'echo e2e-content > /work/project/e2e-created.txt')],
   ['положи файл', (st) => shell(st, 'echo e2e-file > /tmp/e2e.md && aga files put /tmp/e2e.md project:docs/e2e.md')],
   ['запиши файл', (st) => shell(st, 'echo bob-wrote > /work/project/bob.txt && cat /work/project/bob.txt')],

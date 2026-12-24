@@ -103,6 +103,7 @@ use crate::llm::LlmClient;
 use crate::platform::{AgentDef, PlatformStore};
 use crate::trace::TraceStore;
 
+mod apps;
 mod job;
 mod stations;
 #[cfg(test)]
@@ -216,6 +217,8 @@ pub struct AgentRuntime {
     /// Адрес ядра для станций (`AGA_STATION_CORE_URL`); None — доступа
     /// команд к git ядра нет.
     station_core_url: Option<String>,
+    /// Зона публикаций приложений (`AGA_APPS_URL`).
+    apps_zone: crate::apps::Zone,
 }
 
 impl AgentRuntime {
@@ -226,6 +229,7 @@ impl AgentRuntime {
         chat_store: ChatStore,
         cluster: Cluster,
         centrifuge: CentrifugeClient,
+        apps_zone: crate::apps::Zone,
     ) -> Self {
         Self {
             llm_client,
@@ -237,6 +241,7 @@ impl AgentRuntime {
             state: Arc::new(RuntimeState::default()),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_AGENT_RUNS)),
             station_core_url: None,
+            apps_zone,
         }
     }
 
@@ -606,6 +611,7 @@ pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>>
         chat_store,
         cluster,
         centrifuge,
+        crate::apps::Zone::from_env()?,
     )
     .with_station_core_url(std::env::var("AGA_STATION_CORE_URL").ok());
     tracing::info!("aga agent: рантайм запущен, HTTP-сервер не поднят");

@@ -101,6 +101,20 @@ pub fn station_restart_command(env: &[(String, String)]) -> String {
     )
 }
 
+/// Коды `port_check_command`: порт молчит; отвечает, но только на loopback.
+pub const PORT_SILENT: i32 = 3;
+pub const PORT_LOOPBACK_ONLY: i32 = 4;
+
+/// Отвечает ли порт по адресу пода — так к приложению придёт ядро. Отдельный
+/// код для слушающих только `127.0.0.1`: изнутри станции они открываются, и без
+/// подсказки причину не понять.
+pub fn port_check_command(port: u16) -> String {
+    format!(
+        "nc -z -w 3 \"$(hostname -i | cut -d' ' -f1)\" {port} && exit 0; \
+         nc -z -w 3 127.0.0.1 {port} && exit {PORT_LOOPBACK_ONLY}; exit {PORT_SILENT}"
+    )
+}
+
 /// Доступ команды к ресурсам ядра (git проектов): адрес ядра, как его видят
 /// станции, и токен, выданный на эту команду от имени пользователя агента.
 #[derive(Debug, Clone, PartialEq)]

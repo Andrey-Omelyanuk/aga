@@ -11,6 +11,7 @@
 //! - `git` — git проектов по smart HTTP для станций (доступ команды агента);
 //! - `files` — файлы проекта, чата и личные: по правам, по адресу с секретом,
 //!   со станции;
+//! - `apps` — опубликованные приложения: прокси по хосту запроса, список;
 //! - `env` — переменные окружения и секреты проекта, оповещение
 //!   агентов-админов;
 //! - `error` — `AppError`: ошибка хендлеров (причина 500 — в лог, не клиенту).
@@ -20,7 +21,8 @@
 //!
 //! # Аутентификация — гейт роутера, роли — в хендлерах
 //!
-//! Все роуты, кроме `/auth/*` и `/healthz`, закрыты middleware `require_token`
+//! Хосты зоны публикаций роутер не обслуживает — они уходят в приложения
+//! станций (`apps`). Все роуты, кроме `/auth/*` и `/healthz`, закрыты middleware `require_token`
 //! (при включённом входе без действительного токена — 401 ещё до хендлера;
 //! неизвестный путь — 404); хендлеры сами берут пользователя (`current_user`).
 //! Настройки платформы — только админ (`require_admin`: суперпользователь из БД
@@ -54,6 +56,7 @@ use crate::platform::PlatformStore;
 use crate::trace::TraceStore;
 
 mod agents;
+mod apps;
 mod capabilities;
 mod chat;
 mod env;
@@ -130,6 +133,10 @@ pub struct AppState {
     pub git: crate::git_host::GitHost,
     /// Байты файлов ядра (S3 или папка).
     pub files: crate::blobs::Blobs,
+    /// Зона публикаций: хосты, по которым открываются приложения станций.
+    pub apps_zone: crate::apps::Zone,
+    /// Сетевой адрес станции (`Cluster::pod_host`); тесты подставляют свой.
+    pub station_host: fn(&Cluster, i64) -> String,
 }
 
 /// Текущий пользователь: без SSO — аноним-суперпользователь; с SSO —
@@ -287,6 +294,8 @@ pub fn create_router(state: AppState) -> Router {
             "/projects/:id/secrets/:name",
             axum::routing::put(env::set_secret).delete(env::delete_secret),
         )
+        // Опубликованные приложения проекта; публикует и снимает агент-админ.
+        .route("/projects/:id/apps", get(apps::project_apps))
         // Файлы ядра: проекта, чата и личные (по правам).
         .route(
             "/files/:area/:owner",
@@ -398,7 +407,13 @@ pub fn create_router(state: AppState) -> Router {
             state.clone(),
             require_token,
         ));
-    public.merge(protected).layer(cors).with_state(state)
+    // Публикации — снаружи всего, в том числе CORS: их хосты — не API.
+    let by_host = axum::middleware::from_fn_with_state(state.clone(), apps::by_host);
+    public
+        .merge(protected)
+        .layer(cors)
+        .layer(by_host)
+        .with_state(state)
 }
 
 /// Гейт аутентификации всех непубличных роутов: при включённом SSO запрос

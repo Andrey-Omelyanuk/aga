@@ -14,6 +14,8 @@ dependencies = [
  "futures-util",
  "hmac",
  "http 1.5.0",
+ "hyper 1.11.0",
+ "hyper-util",
  "jsonwebtoken",
  "regex",
  "reqwest",
@@ -811,6 +813,7 @@ dependencies = [
  "pin-project-lite",
  "smallvec",
  "tokio",
+ "want",
 ]
 
 [[package]]

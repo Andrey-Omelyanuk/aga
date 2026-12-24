@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { api, PROJECT } from './lib/stand';
+import { api, onStation, PROJECT } from './lib/stand';
 import {
   agentReply,
   as,
@@ -447,6 +447,54 @@ test('env: bob sets a variable and a secret — the admin agent hears of it, pas
   const reply = agentReply(bob, /Готово \(e2e mock\).*mode=on token=\*\*\*/s).last();
   await expect(reply).toBeVisible({ timeout: 2 * 60_000 });
   await expect(bob.getByText('tok-e2e-123')).toHaveCount(0);
+});
+
+test('publish: a running app has no link until asked; the admin agent publishes it, anyone opens it; unpublished, it is gone', async ({ browser }) => {
+  // Приложение на станции: на каждый запрос — страница. Запускаем мимо агента:
+  // предмет проверки — публикация, а не запуск.
+  const page = '<h1>Магазин e2e</h1>';
+  onStation(
+    WS,
+    `cat > /tmp/shop.sh <<'SH'
+#!/bin/sh
+while read -r line && [ "\${#line}" -gt 1 ]; do :; done
+printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/html; charset=utf-8\\r\\nConnection: close\\r\\n\\r\\n%s' '${page}'
+SH
+chmod +x /tmp/shop.sh
+nohup setsid nc -lk -p 3001 -e /tmp/shop.sh >/dev/null 2>&1 </dev/null &`,
+  );
+  const link = process.env.E2E_BASE_URL!.replace('//dev.', '//shop-e2e.app.');
+  // Человек извне: без входа в ага.
+  const outsider = await (await browser.newContext({ storageState: undefined })).newPage();
+  const nothing = outsider.getByText('Здесь ничего не опубликовано');
+  await outsider.goto(link);
+  await expect(nothing).toBeVisible();
+
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+  await send(bob, `@alice опубликуй магазин на ${WS}`);
+  await expect(agentReply(bob, `Опубликовано: ${link}`).last()).toBeVisible({ timeout: 2 * 60_000 });
+  await outsider.goto(link);
+  await expect(outsider.getByRole('heading', { name: 'Магазин e2e' })).toBeVisible();
+
+  // Проект: ссылка видна участнику, публикация — в истории.
+  const alice = await as(browser, 'alice');
+  await alice.goto('/config/projects/3/apps');
+  const app = alice.getByTestId('project-app').filter({ hasText: 'shop-e2e' });
+  await expect(app.getByRole('link')).toHaveAttribute('href', link);
+  await expect(app).not.toContainText('не отвечает');
+  await alice.goto('/config/projects/3/history');
+  await expect(alice.getByTestId('project-history')).toContainText('@alice: опубликовал приложение shop-e2e');
+
+  await inSession(bob);
+  await send(bob, '@alice сними магазин');
+  await expect(agentReply(bob, 'Публикация снята').last()).toBeVisible({ timeout: 2 * 60_000 });
+  await outsider.goto(link);
+  await expect(nothing).toBeVisible();
+  // Само приложение на станции продолжает работать.
+  expect(onStation(WS, 'wget -qO- http://127.0.0.1:3001/')).toContain(page);
+  onStation(WS, 'pkill -f /tmp/shop.sh');
+  await outsider.context().close();
 });
 
 test('work: a command outside the tool list is refused, the agent sees why', async ({ browser }) => {
