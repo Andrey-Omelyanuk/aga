@@ -65,11 +65,11 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
       <CardTitle>
         <UserName name={agent.user_name} kind={owner?.kind} at />
       </CardTitle>
-      <fieldset disabled={!canEdit} className="space-y-3">
+      <fieldset disabled={!canEdit} className="min-w-0 space-y-3">
         <label className="flex items-center gap-2 text-sm text-muted-foreground">
           <span className="w-32">{t('agents.llmConnection')}</span>
           <Select
-            className="max-w-52"
+            className="min-w-0 max-w-52"
             value={draft.llm_id != null ? String(draft.llm_id) : ''}
             onChange={(e) => patch({ llm_id: e.target.value ? Number(e.target.value) : null })}
           >
