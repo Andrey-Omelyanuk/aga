@@ -435,8 +435,8 @@ async fn can_read(_state: &AppState, _chat_id: i64, _user_id: i64) -> bool {
 }
 
 /// Писать в чат: суперпользователь — всюду; в чат проекта — член команды
-/// проекта; в общий чат — участник; закрытый — никто (см. `access`). Тем же
-/// правилом рантайм решает, отвечать ли агенту за пользователя.
+/// проекта; закрытый — никто (см. `access`). Тем же правилом рантайм решает,
+/// отвечать ли агенту за пользователя.
 async fn can_write(state: &AppState, chat_id: i64, user_id: i64) -> bool {
     crate::access::can_write(&state.chat_store, &state.platform, chat_id, user_id).await
 }
