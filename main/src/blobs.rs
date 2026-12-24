@@ -71,7 +71,7 @@ impl Blobs {
         }
     }
 
-    pub async fn put(&self, key: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), String> {
+    pub async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
         match self {
             Blobs::Fs(root) => {
                 let path = root.join(key);
@@ -82,7 +82,7 @@ impl Blobs {
                     .await
                     .map_err(|e| e.to_string())
             }
-            Blobs::S3(s3) => s3.put(key, bytes, content_type).await,
+            Blobs::S3(s3) => s3.put(key, bytes).await,
         }
     }
 
@@ -218,30 +218,26 @@ impl S3 {
         }
     }
 
-    async fn put(&self, key: &str, bytes: Vec<u8>, _content_type: &str) -> Result<(), String> {
+    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
+        match self.put_once(key, bytes.clone()).await {
+            // Хранилище поднялось позже ядра — бакета ещё нет: заводим и повторяем.
+            Err(e) if e.contains("NoSuchBucket") => {
+                self.ensure_bucket().await?;
+                self.put_once(key, bytes).await
+            }
+            done => done,
+        }
+    }
+
+    async fn put_once(&self, key: &str, bytes: Vec<u8>) -> Result<(), String> {
         let path = format!("/{}/{key}", self.bucket);
-        let resp = self
-            .send(reqwest::Method::PUT, &path, bytes.clone())
-            .await?;
-        if resp.status().is_success() {
-            return Ok(());
-        }
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        // Хранилище поднялось позже ядра — бакета ещё нет: заводим и повторяем.
-        if !text.contains("NoSuchBucket") {
-            return Err(format!("S3 PUT {key}: {status} {text}"));
-        }
-        self.ensure_bucket().await?;
         let resp = self.send(reqwest::Method::PUT, &path, bytes).await?;
-        if resp.status().is_success() {
+        let status = resp.status();
+        if status.is_success() {
             return Ok(());
         }
-        let status = resp.status();
-        Err(format!(
-            "S3 PUT {key}: {status} {}",
-            resp.text().await.unwrap_or_default()
-        ))
+        let text = resp.text().await.unwrap_or_default();
+        Err(format!("S3 PUT {key}: {status} {text}"))
     }
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
@@ -295,10 +291,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let blobs = Blobs::Fs(dir.path().join("files"));
         blobs.ensure_ready().await.unwrap();
-        blobs
-            .put("a/b", b"hello".to_vec(), "text/plain")
-            .await
-            .unwrap();
+        blobs.put("a/b", b"hello".to_vec()).await.unwrap();
         assert_eq!(
             blobs.get("a/b").await.unwrap().as_deref(),
             Some(&b"hello"[..])
@@ -318,9 +311,7 @@ mod tests {
         let s3 = Blobs::S3(S3::new(&url, "aga-test", "us-east-1", &key, &secret));
         s3.ensure_ready().await.unwrap();
         s3.ensure_ready().await.unwrap();
-        s3.put("k/1", b"bytes".to_vec(), "application/octet-stream")
-            .await
-            .unwrap();
+        s3.put("k/1", b"bytes".to_vec()).await.unwrap();
         assert_eq!(s3.get("k/1").await.unwrap().as_deref(), Some(&b"bytes"[..]));
         assert_eq!(s3.get("k/none").await.unwrap(), None);
     }

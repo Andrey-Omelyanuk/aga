@@ -16,23 +16,18 @@
 //! Видимость — как у содержимого проекта: любой участник, любого воркстейшна
 //! (персональной видимости нет).
 
-use crate::agent::{execute_via_executor, Executor};
+use serde::Serialize;
+
+use crate::agent::{decode_base64, execute_via_executor, BoxError, Executor};
+use crate::scope::GIT_ANY_OWNER;
+use crate::shell::quote as sh_quote;
 
 /// Команда ядра в репозитории станции: репозиторий мог создать агент-админ
-/// от root, а ядро читает от пользователя станции (`scope::GIT_ANY_OWNER`).
-async fn exec(
-    executor: &Executor,
-    command: &str,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    execute_via_executor(
-        executor,
-        &format!("{} && {command}", crate::scope::GIT_ANY_OWNER),
-    )
-    .await
+/// от root, а ядро читает от пользователя станции (`GIT_ANY_OWNER`).
+async fn exec(executor: &Executor, command: &str) -> Result<String, ChangesError> {
+    let command = format!("{GIT_ANY_OWNER} && {command}");
+    Ok(execute_via_executor(executor, &command).await?)
 }
-use crate::shell::quote as sh_quote;
-use base64::Engine;
-use serde::Serialize;
 
 /// Кандидаты на «начало ветки» воркстейшна: рефы дефолтной ветки репозитория.
 /// Воркстейшн клонирует проект и работает на своей ветке `ws-<id>`, созданной
@@ -60,8 +55,8 @@ pub enum ChangesError {
     Exec(String),
 }
 
-impl From<Box<dyn std::error::Error + Send + Sync>> for ChangesError {
-    fn from(e: Box<dyn std::error::Error + Send + Sync>) -> Self {
+impl From<BoxError> for ChangesError {
+    fn from(e: BoxError) -> Self {
         ChangesError::Exec(e.to_string())
     }
 }
@@ -70,8 +65,7 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for ChangesError {
 /// Корень (`/work/project`) — константа без спецсимволов, поэтому собирается
 /// в команду напрямую (как фиксированные find/base64 в project_files.rs).
 async fn run(executor: &Executor, root: &str, args: &str) -> Result<String, ChangesError> {
-    let command = format!("git -C {} {args}", sh_quote(root));
-    exec(executor, &command).await.map_err(ChangesError::from)
+    exec(executor, &format!("git -C {} {args}", sh_quote(root))).await
 }
 
 /// Определить базу диффа — дефолтную ветку репозитория. Ни один кандидат не
@@ -80,43 +74,19 @@ async fn resolve_base(executor: &Executor, root: &str) -> Result<Option<String>,
     let candidates = DEFAULT_BRANCH_CANDIDATES.join(" ");
     let root = sh_quote(root);
     let command = format!(
-        "for r in {candidates}; do if git -C {root} rev-parse --verify --quiet \"$r\" >/dev/null 2>&1; then echo \"$r\"; exit 0; fi; done; exit 1"
+        "for r in {candidates}; do if git -C {root} rev-parse --verify --quiet \"$r\" >/dev/null 2>&1; then echo \"$r\"; break; fi; done"
     );
-    match exec(executor, &command).await {
-        Ok(out) => Ok(out
-            .lines()
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)),
-        Err(e) => {
-            // Собственный `exit 1` («кандидатов нет») — базы нет; любой другой
-            // сбой исполнения (нет git) — ошибка.
-            if e.to_string().starts_with("Command failed:") {
-                Ok(None)
-            } else {
-                Err(ChangesError::from(e))
-            }
-        }
-    }
+    let found = exec(executor, &command).await?;
+    Ok(Some(found.trim().to_string()).filter(|base| !base.is_empty()))
 }
 
-/// Новые файлы проекта (не отслеживаемые git). Учитывается `.gitignore`
-/// (`--exclude-standard`): игнорируемое (сборки, артефакты) в изменения не
-/// попадает.
-async fn list_untracked(executor: &Executor, root: &str) -> Result<Vec<String>, ChangesError> {
-    let out = run(executor, root, "ls-files --others --exclude-standard -z").await?;
-    Ok(out
-        .split('\0')
-        .map(|s| s.trim_end_matches('\r').to_string())
-        .filter(|s| !s.is_empty())
-        .collect())
-}
-
-/// Отслеживаемые файлы проекта (`git ls-files`). Нужны только когда базы нет:
-/// без неё «добавленным» показывается весь проект, в т.ч. уже закоммиченное.
-async fn list_tracked(executor: &Executor, root: &str) -> Result<Vec<String>, ChangesError> {
-    let out = run(executor, root, "ls-files -z").await?;
+/// Файлы проекта по `git ls-files` с флагами `flags`.
+async fn list_files(
+    executor: &Executor,
+    root: &str,
+    flags: &str,
+) -> Result<Vec<String>, ChangesError> {
+    let out = run(executor, root, &format!("ls-files {flags} -z")).await?;
     Ok(out
         .split('\0')
         .map(|s| s.trim_end_matches('\r').to_string())
@@ -143,14 +113,14 @@ async fn read_untracked(
         sh_quote(root),
         quoted.join(" ")
     );
-    let out = exec(executor, &command).await.map_err(ChangesError::from)?;
+    let out = exec(executor, &command).await?;
     let mut result = Vec::new();
     let mut current: Option<String> = None;
     let mut b64 = String::new();
     for line in out.lines() {
         if let Some(rest) = line.strip_prefix("@@AGA-FILE@@") {
             if let Some(path) = current.take() {
-                result.push((path, decode_b64(&b64)?));
+                result.push((path, decode_base64(&b64)?));
                 b64.clear();
             }
             current = Some(rest.to_string());
@@ -159,16 +129,9 @@ async fn read_untracked(
         }
     }
     if let Some(path) = current.take() {
-        result.push((path, decode_b64(&b64)?));
+        result.push((path, decode_base64(&b64)?));
     }
     Ok(result)
-}
-
-fn decode_b64(s: &str) -> Result<Vec<u8>, ChangesError> {
-    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-    base64::engine::general_purpose::STANDARD
-        .decode(&compact)
-        .map_err(|e| ChangesError::Exec(format!("base64 decode: {e}")))
 }
 
 /// Собрать unified-блок «добавленный файл» в формате `git diff` (как для нового
@@ -201,11 +164,12 @@ fn synthesize_added(path: &str, content: &[u8]) -> String {
 /// как добавленные файлы. Только чтение: никаких коммитов и push'ей.
 pub async fn changes(executor: &Executor, root: &str) -> Result<ChangesSummary, ChangesError> {
     let base = resolve_base(executor, root).await?;
-    let mut untracked = list_untracked(executor, root).await?;
+    // Новые файлы: игнорируемое (сборки, артефакты) в изменения не попадает.
+    let mut untracked = list_files(executor, root, "--others --exclude-standard").await?;
     if base.is_none() {
         // Базы нет — «изменения» это весь проект: подключаем и отслеживаемые
         // файлы (агент мог успеть закоммитить в пустом репозитории).
-        untracked.extend(list_tracked(executor, root).await?);
+        untracked.extend(list_files(executor, root, "").await?);
     }
     untracked.sort();
     untracked.dedup();

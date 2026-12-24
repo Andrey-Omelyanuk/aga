@@ -366,9 +366,9 @@ impl GitHost {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         if let Some(local) = &local {
-            let ancestor =
-                git_status_in(&repo, &["merge-base", "--is-ancestor", local, fetched]).await?;
-            if !ancestor {
+            // Общей истории нет — git выходит с кодом 1: это тоже «разошлись».
+            let base = git_in(&repo, &["merge-base", local, fetched], &[]).await;
+            if base.unwrap_or_default().trim() != local {
                 return Err(GitError::NotFastForward(format!(
                     "ветка {into} разошлась с внешним репозиторием: подтягивание без \
                      перемотки вперёд не делается — сведите ветки и повторите"
@@ -507,28 +507,6 @@ async fn git_in(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<S
     git(args, env, Some(dir)).await
 }
 
-/// Код выхода git как «да/нет» (merge-base --is-ancestor: 0 — да, 1 — нет).
-async fn git_status_in(dir: &Path, args: &[&str]) -> Result<bool, GitError> {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .map_err(|e| GitError::Failed(format!("git не запустился: {e}")))?;
-    match status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(GitError::Failed(format!(
-            "git {} завершился с ошибкой",
-            args.join(" ")
-        ))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,6 +545,26 @@ mod tests {
         // Токен не должен уйти открытым текстом, а SSH-ключ — паролем.
         assert!(!same("https://h.com/a.git", "http://h.com/a.git"));
         assert!(!same("git@h.com:a/b.git", "https://h.com/a/b.git"));
+    }
+
+    #[tokio::test]
+    async fn branches_without_common_history_have_diverged() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = GitHost::new(dir.path());
+        for (id, text) in [(1, "наш"), (2, "их")] {
+            host.create(id).await.unwrap();
+            host.seed_files(id, &[("a.txt", text)]).await.unwrap();
+        }
+        let theirs = host.repo_path(2).to_string_lossy().to_string();
+        let external = External {
+            url: &theirs,
+            key: None,
+        };
+        let pulled = host.pull_external(1, external, "main", "main").await;
+        assert!(
+            matches!(pulled, Err(GitError::NotFastForward(_))),
+            "{pulled:?}"
+        );
     }
 
     #[test]

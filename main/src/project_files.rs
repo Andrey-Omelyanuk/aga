@@ -11,10 +11,10 @@
 //! 404 — только когда команда исполнилась, но пути нет («Command failed» + no
 //! such file); сбой самого exec (нет kubectl) — 500.
 
-use crate::agent::{execute_via_executor, Executor};
-use crate::shell::quote;
-use base64::Engine;
 use serde::Serialize;
+
+use crate::agent::{decode_base64, execute_via_executor, BoxError, Executor};
+use crate::shell::quote;
 
 /// Путь к проекту внутри пода станции: жёстко зашит (см. cluster.rs).
 pub const PROJECT_ROOT: &str = "/work/project";
@@ -34,8 +34,8 @@ pub enum FileError {
     Exec(String),
 }
 
-impl From<Box<dyn std::error::Error + Send + Sync>> for FileError {
-    fn from(e: Box<dyn std::error::Error + Send + Sync>) -> Self {
+impl From<BoxError> for FileError {
+    fn from(e: BoxError) -> Self {
         FileError::Exec(e.to_string())
     }
 }
@@ -126,7 +126,7 @@ fn join_root(root: &str, rel: &str) -> String {
 /// Ошибка исполнения, при которой воркстейшн запустил команду, но путь
 /// отсутствует (find/base64 вернули не-ноль с «no such file»), — 404. Сбой
 /// самого исполнения (kubectl недоступен) — Exec (500).
-fn exec_error_or_not_found(e: Box<dyn std::error::Error + Send + Sync>) -> FileError {
+fn exec_error_or_not_found(e: BoxError) -> FileError {
     let msg = e.to_string();
     if msg.starts_with("Command failed:")
         && (msg.contains("No such file")
@@ -212,10 +212,9 @@ pub async fn tree(executor: &Executor, root: &str, rel: &str) -> Result<Tree, Fi
         .into_iter()
         .zip(["dir", "file"])
     {
-        let out = match execute_via_executor(executor, &command).await {
-            Ok(out) => out,
-            Err(e) => return Err(exec_error_or_not_found(e)),
-        };
+        let out = execute_via_executor(executor, &command)
+            .await
+            .map_err(exec_error_or_not_found)?;
         parse_find_lines(&out, root, kind, &mut entries);
     }
     // Служебная git-директория не содержимое проекта — из дерева её убираем
@@ -235,21 +234,11 @@ pub async fn read(executor: &Executor, root: &str, rel: &str) -> Result<FileCont
     if rel.is_empty() {
         return Err(FileError::InvalidPath(rel));
     }
-    let out = match execute_via_executor(executor, &read_command(root, &rel)).await {
-        Ok(out) => out,
-        Err(e) => return Err(exec_error_or_not_found(e)),
-    };
-    // `base64` CLI оборачивает вывод по 76 символов; декодер crate требует
-    // сплошную строку — убираем все пробельные символы.
-    let b64 = out
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&b64)
-        .map_err(|e| FileError::Exec(format!("base64 decode: {e}")))?;
+    let out = execute_via_executor(executor, &read_command(root, &rel))
+        .await
+        .map_err(exec_error_or_not_found)?;
     Ok(FileContent {
-        bytes,
+        bytes: decode_base64(&out)?,
         mime: mime_for(&rel),
     })
 }

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use base64::Engine;
 use tokio::process::Command;
 
 use crate::scope::WORKSTATION_USER;
@@ -121,4 +122,13 @@ pub async fn run_as(
     Ok(exec_command(executor, command, false, run_as)
         .output()
         .await?)
+}
+
+/// Байты из вывода `base64` на станции: утилита переносит строки, а декодеру
+/// нужна сплошная.
+pub fn decode_base64(output: &str) -> Result<Vec<u8>, BoxError> {
+    let compact: String = output.split_whitespace().collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(compact)
+        .map_err(|e| format!("base64 decode: {e}").into())
 }

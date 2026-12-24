@@ -109,7 +109,7 @@ async fn store(
         .await?;
     state
         .files
-        .put(&entry.blob_key, bytes.to_vec(), &content_type)
+        .put(&entry.blob_key, bytes.to_vec())
         .await
         .map_err(|e| AppError::internal(format!("хранилище файлов: {e}")))?;
     Ok(entry)

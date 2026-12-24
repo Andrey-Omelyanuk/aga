@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// Конфигурация ядра. Ролей больше нет — их заменили AgentSet-ы, которые живут
-/// в БД и настраиваются через API. Здесь — локальный вход (логин/пароль из БД)
-/// и опциональные SSO с Centrifugo.
+/// Конфигурация ядра: локальный вход (логин/пароль из БД), опциональные SSO и
+/// Centrifugo. Агенты, LLM и MCP — в БД, их настраивают через API.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     /// Локальный вход: своя страница входа с логином и паролем (учётки в БД).
@@ -85,35 +84,30 @@ pub(crate) fn default_channel() -> String {
     "common".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// Настройки агента на прогон — собираются из БД (`runtime::resolve_agent`).
+#[derive(Debug, Clone)]
 pub struct RoleConfig {
     pub prompt: String,
     pub max_iterations: u32,
     pub llm: LlmConfig,
     /// MCP-серверы агента (каталог `mcp_servers`); инструменты подключаются
     /// на прогон, только в нативном режиме.
-    #[serde(default)]
     pub mcp_servers: Vec<crate::platform::McpServer>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct LlmConfig {
     /// Модель из подключения к LLM (своей у агента нет).
-    #[serde(default)]
     pub model: Option<String>,
     pub temperature: f32,
     /// Адрес API подключения к LLM. Отсутствует — LLM не выбрана, запуск не пройдёт.
-    #[serde(default)]
     pub api_url: Option<String>,
     /// Ключ доступа подключения; отсутствует — запросы без ключа.
-    #[serde(default)]
     pub api_key: Option<String>,
     /// Нативный function calling (`tools` в API). false — запасной текстовый
     /// режим: команды из блоков ```bash, вопрос — `[ASK_HUMAN]`.
-    #[serde(default = "crate::platform::default_native_tools")]
     pub native_tools: bool,
     /// Предел токенов ответа из подключения; None — `llm::DEFAULT_MAX_TOKENS`.
-    #[serde(default)]
     pub max_tokens: Option<i64>,
 }
 
