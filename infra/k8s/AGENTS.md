@@ -23,18 +23,21 @@ infra/k8s/
     ├── 20-pvc.yaml           # БД ядра и git проектов (общий том с рантаймом)
     ├── 30-deployment-core.yaml, 35-deployment-agent.yaml, 36-deployment-front.yaml
     ├── 45-stations.yaml      # станции: StatefulSet ws → поды ws-1, ws-2
+    ├── 46-service-stations.yaml  # сетевые имена станций для ядра (headless)
     ├── 50-, 60- keycloak     # только при SSO=1; realm — keycloak-realm.json
     ├── 52-, 54- centrifugo
     ├── 56-s3.yaml            # S3 файлов ядра (RustFS) — только для ядра
     ├── 58-service-ollama.yaml    # имя `ollama` стенда → модель кластера
     ├── 70-ingress.yaml       # адреса стенда
+    ├── 72-ingress-apps.yaml  # зона публикаций *.app.<домен> → ядро
     └── 80-networkpolicy-workstation.yaml
 ```
 
 ## Patterns
 - **Манифесты — шаблоны.** Namespace в них не пишем: его задаёт `kubectl -n`. Где
   имя, адрес или образ нужны в тексте — плейсхолдеры `__NS__`, `__DOMAIN__`,
-  `__DEV_URL__`, `__IMAGE_*__` и т.д., их подставляет `deploy.sh`.
+  `__APPS_HOST__`, `__DEV_URL__`, `__IMAGE_*__` и т.д., их подставляет
+  `deploy.sh`.
 - **Ничего общего на весь кластер стенд не занимает:** ни NodePort, ни
   ClusterRole — иначе второй стенд не поднимется.
 - **Конфиги не лежат в git:** roles.yaml собирает `infra/stand-roles.sh`, секреты —
@@ -66,7 +69,8 @@ infra/k8s/
   `AGA_HEARTBEAT_FILE` (не старше 60 с).
 - **S3 может подняться позже ядра:** ядро пробует создать бакет, пока не выйдет;
   до этого файлы отвечают ошибкой, остальное работает.
-- **NetworkPolicy `aga-workstation`:** вход закрыт; выход — DNS, ядро своего
+- **NetworkPolicy `aga-workstation`:** вход — только от ядра, на любой порт (им
+  открываются опубликованные приложения); выход — DNS, ядро своего
   стенда (8080: git и файлы проектов, `AGA_STATION_CORE_URL`) и интернет без
   приватных сетей. Keycloak, Centrifugo, S3, API кластера, соседние стенды и LAN
   станции недоступны. `kubectl exec` идёт через kubelet, политика его не режет.

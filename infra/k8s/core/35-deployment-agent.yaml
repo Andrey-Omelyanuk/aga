@@ -67,6 +67,13 @@ spec:
                 configMapKeyRef:
                   name: aga-env
                   key: AGA_STATION_CORE_URL
+            # Зона публикаций приложений: ядро открывает их по хосту запроса,
+            # рантайм составляет ссылки.
+            - name: AGA_APPS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: aga-env
+                  key: AGA_APPS_URL
             - name: RUST_LOG
               valueFrom:
                 configMapKeyRef:

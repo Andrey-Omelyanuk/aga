@@ -80,6 +80,13 @@ spec:
             # SA aga-core через tokenFile, namespace стенда.
             - name: KUBECONFIG
               value: /etc/aga/kube/kubeconfig
+            # Зона публикаций приложений: ядро открывает их по хосту запроса,
+            # рантайм составляет ссылки.
+            - name: AGA_APPS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: aga-env
+                  key: AGA_APPS_URL
             - name: RUST_LOG
               valueFrom:
                 configMapKeyRef:

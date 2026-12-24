@@ -51,6 +51,24 @@ CLUSTER="${AGA_CLUSTER:-aga}"
 DOMAIN="$STAND.localhost"
 if [ "$STAND" = "$DEFAULT_STAND" ]; then DOMAIN="${AGA_DEV_DOMAIN:-$DOMAIN}"; fi
 
+# Зона публикаций: приложения открываются на *.app.<домен>. Внешний домен
+# (AGA_APPS_URL) — тоже только у стенда по умолчанию: два стенда на одних хостах
+# ingress не разведёт.
+APPS_EXTERNAL=""
+if [ "$STAND" = "$DEFAULT_STAND" ]; then APPS_EXTERNAL="${AGA_APPS_URL:-}"; fi
+if [ -n "$APPS_EXTERNAL" ]; then
+  APPS_EXTERNAL="${APPS_EXTERNAL%/}"
+  [[ "$APPS_EXTERNAL" =~ ^https?://([a-z0-9-]+(\.[a-z0-9-]+)+)(:[0-9]+)?$ ]] \
+    || die "AGA_APPS_URL='$APPS_EXTERNAL': нужен адрес с доменом и без пути, например https://apps.example.com"
+  APPS_HOST="${BASH_REMATCH[1]}"
+  # Всё внутри зоны — приложения: ага в ней перестал бы открываться.
+  case ".dev.$DOMAIN" in
+    *".$APPS_HOST") die "AGA_APPS_URL='$APPS_EXTERNAL': домен публикаций должен быть отдельным от домена стенда ($DOMAIN)" ;;
+  esac
+else
+  APPS_HOST="app.$DOMAIN"
+fi
+
 export KUBECONFIG="${XDG_CACHE_HOME:-$HOME/.cache}/aga/kubeconfig-$CLUSTER"
 
 cluster_running() {
@@ -91,6 +109,7 @@ need_cluster() {
   DEV_URL="http://dev.$DOMAIN$URL_PORT"
   API_URL="http://api.$DOMAIN$URL_PORT"
   AUTH_URL="http://auth.$DOMAIN$URL_PORT"
+  APPS_URL="${APPS_EXTERNAL:-http://$APPS_HOST$URL_PORT}"
 }
 
 need_stand() {

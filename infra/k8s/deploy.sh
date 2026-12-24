@@ -8,7 +8,7 @@
 # (infra/stand-roles.sh: centrifuge- и sso-блоки — стендовые), секреты — из .env
 # (генерирует make init). Секреты попадают только в k8s Secret'ы.
 #
-# Плейсхолдеры манифестов: __NS__, __DOMAIN__, __DEV_URL__, __AUTH_URL__,
+# Плейсхолдеры манифестов: __NS__, __DOMAIN__, __APPS_HOST__, __DEV_URL__, __AUTH_URL__,
 # __FRONT_SERVICE__, __IMAGE_*__, __*_CONFIG_HASH__ (хеш конфигов: сменился
 # конфиг — под пересоздаётся, конфиги читаются при старте).
 set -euo pipefail
@@ -57,6 +57,7 @@ YAML
   # Дефолтной LLM в env нет — подключения к LLM живут в БД.
   gen configmap aga-env \
     --from-literal=AGA_FRONT_URL="$DEV_URL" \
+    --from-literal=AGA_APPS_URL="$APPS_URL" \
     --from-literal=AGA_SSO="$SSO" \
     --from-literal=RUST_LOG="${RUST_LOG:-info}" \
     --from-literal=PORT=8080 \
@@ -92,7 +93,7 @@ for f in "$CORE_DIR"/*.yaml; do
   echo
   echo ---
 done | sed \
-  -e "s|__NS__|$NS|g" -e "s|__DOMAIN__|$DOMAIN|g" \
+  -e "s|__NS__|$NS|g" -e "s|__DOMAIN__|$DOMAIN|g" -e "s|__APPS_HOST__|$APPS_HOST|g" \
   -e "s|__DEV_URL__|$DEV_URL|g" -e "s|__AUTH_URL__|$AUTH_URL|g" \
   -e "s|__FRONT_SERVICE__|$FRONT_SERVICE|g" \
   -e "s|__IMAGE_CORE__|$(image_ref core)|g" \
