@@ -108,6 +108,8 @@ export const projectApi = {
   /** Что из переменных проекта сейчас на станциях (без значений). */
   envStations: async (id: number): Promise<StationEnv[]> =>
     (await http.get(`/projects/${id}/env-stations`)).data,
+  /** Опубликованные приложения проекта; публикует и снимает их агент-админ. */
+  apps: async (id: number): Promise<ProjectApp[]> => (await http.get(`/projects/${id}/apps`)).data,
   /** Заморозить или разморозить проект: только админ. */
   setFrozen: (id: number, frozen: boolean) => http.post(`/projects/${id}/frozen`, { frozen }),
   /** Задать и удалить переменную: член команды проекта. */
@@ -149,6 +151,15 @@ export interface StationEnv {
   vars: Array<{ name: string; state: StationVarState }>;
 }
 
+/** Опубликованное приложение: ссылка, где запущено и отвечает ли сейчас. */
+export interface ProjectApp {
+  name: string;
+  url: string;
+  workstation_id: number;
+  port: number;
+  responds: boolean;
+}
+
 export interface ProjectBranches {
   default_branch: string;
   branches: Array<{ name: string; commit: string; subject: string; author: string; date: string }>;
@@ -170,7 +181,9 @@ export interface ProjectHistoryEntry {
     | 'variable_set'
     | 'variable_deleted'
     | 'secret_set'
-    | 'secret_deleted';
+    | 'secret_deleted'
+    | 'app_published'
+    | 'app_unpublished';
   detail: string;
   actor_id: number;
   actor_name: string;
