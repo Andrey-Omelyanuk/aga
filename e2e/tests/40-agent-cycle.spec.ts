@@ -396,6 +396,57 @@ test('files: alice attaches a file to a message — bob sees it at the message',
   await anon.close();
 });
 
+/** Картинка, которую откроет браузер. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+test('media: bob attaches photos — the agent makes a video of them, it plays in the chat, a remark to its moment calls the agent', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+  const photos = ['sea.png', 'sky.png'].map((name) => ({ name, mimeType: 'image/png', buffer: PNG }));
+  await bob.locator('input[type="file"]').setInputFiles(photos);
+  await composer(bob).getByRole('textbox').fill('@alice сделай ролик из этих фото');
+  await composer(bob).getByRole('button', { name: 'Отправить' }).click();
+
+  // Фото видны в чате и открываются по клику.
+  const request = messages(bob, 'сделай ролик из этих фото');
+  const sky = request.getByRole('img', { name: 'sky.png' });
+  await expect(sky).toBeVisible();
+  await expect.poll(() => sky.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await sky.click();
+  await expect(bob.getByRole('dialog').getByRole('img', { name: 'sky.png' })).toBeVisible();
+  await bob.keyboard.press('Escape');
+
+  // Агент скачал оба фото на станцию и прислал ролик в этот же чат.
+  await expect(agentReply(bob, /Готово \(e2e mock\).*sea\.png.*sky\.png.*clip\.webm/s).last()).toBeVisible({
+    timeout: 2 * 60_000,
+  });
+  const clip = bob.locator('video[aria-label="clip.webm"]');
+  await expect(clip).toHaveCount(1);
+  // Настоящий ролик из хранилища: браузер знает длину и перематывает его.
+  await expect.poll(() => clip.evaluate((v: HTMLVideoElement) => v.duration)).toBeGreaterThan(2);
+  const at = await clip.evaluate(
+    (v: HTMLVideoElement) =>
+      new Promise<number>((resolve) => {
+        v.addEventListener('seeked', () => resolve(v.currentTime), { once: true });
+        v.currentTime = 2;
+      }),
+  );
+  expect(at).toBe(2);
+
+  // Замечание к моменту — ответ без @имени, агент его получает.
+  await bob.getByRole('button', { name: 'Замечание к этому моменту' }).click();
+  const input = composer(bob).getByRole('textbox');
+  await expect(input).toHaveValue('0:02 — ');
+  await input.pressSequentially('здесь темно');
+  await composer(bob).getByRole('button', { name: 'Отправить' }).click();
+  await expect(
+    agentReply(bob, /Готово \(e2e mock\).*в ответ на chat:m\d+\/clip\.webm.*0:02 — здесь темно/s).last(),
+  ).toBeVisible({ timeout: 2 * 60_000 });
+});
+
 test('env: bob sets a variable and a secret — the admin agent hears of it, passes the secret by name and restarts the station', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await bob.goto('/config/projects/3');

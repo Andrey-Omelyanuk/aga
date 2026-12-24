@@ -17,7 +17,8 @@ need_stand
 
 echo "==> сид, mock-LLM"
 {
-  kubectl create configmap llm-mock --from-file=s.js="$E2E_DIR/fixtures/mock-llm.js" --dry-run=client -o yaml
+  kubectl create configmap llm-mock --from-file=s.js="$E2E_DIR/fixtures/mock-llm.js" \
+    --from-file="$E2E_DIR/fixtures/clip.webm" --dry-run=client -o yaml
   cat <<'YAML'
 ---
 apiVersion: apps/v1

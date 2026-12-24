@@ -17,6 +17,7 @@
 //   «положи файл»          → shell: aga files put — файл в файлы проекта (через ядро);
 //   «запиши файл»          → shell: echo bob-wrote > /work/project/bob.txt (обычный агент);
 //   «покажи окружение»     → shell: echo переменной и секрета проекта;
+//   «сделай ролик»         → shell: скачать фото, приложенные к сообщению, и прислать в чат clip.webm;
 //   «запусти curl»         → shell: curl … (нет в списке инструментов — отказ);
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
 //   иначе                  → финал «Готово (e2e mock): <текст без @>».
@@ -24,6 +25,9 @@
 // В эхо «@» убирается: ответ агента не должен упоминать людей и будить их
 // агентов по кругу. Запускается контейнером node:22 (см. e2e/run.sh).
 const http = require('http');
+
+// Ролик, который «сгенерировал» агент: рядом со скриптом, на станции его нет.
+const CLIP = require('fs').readFileSync(`${__dirname}/clip.webm`).toString('base64');
 
 const QUESTION = 'Разрешить деплой на прод?';
 // git-репозиторий проекта mobx-model-ui в ядре (сид): AGA_URL и доступ к git
@@ -38,6 +42,12 @@ const call = (name, args) => ({
   tool_calls: [{ id: `c${Date.now()}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
 });
 const shell = (station, command) => call('shell', { station, command });
+// Пути фотографий модель знает только из контекста.
+const makeClip = (station, said) => {
+  const photos = said.match(/chat:m\d+\/[^\s,)]+/g) || [];
+  const get = photos.map((path) => `aga files get ${path}`).join(' && ');
+  return shell(station, `cd "$(mktemp -d)" && ${get} && ls && echo ${CLIP} | base64 -d > clip.webm && aga chat attach clip.webm`);
+};
 
 // Порядок важен: проверяется первая совпавшая фраза.
 const TOOLS = [
@@ -54,6 +64,7 @@ const TOOLS = [
   ['создай файл', (st) => shell(st, 'echo e2e-content > /work/project/e2e-created.txt')],
   ['положи файл', (st) => shell(st, 'echo e2e-file > /tmp/e2e.md && aga files put /tmp/e2e.md project:docs/e2e.md')],
   ['забери файл', (st) => shell(st, 'aga files get project:docs/e2e.md - && echo e2e-bob > /tmp/bob.md && aga files put /tmp/bob.md project:docs/bob.md')],
+  ['сделай ролик', makeClip],
   ['запиши файл', (st) => shell(st, 'echo bob-wrote > /work/project/bob.txt && cat /work/project/bob.txt && id -un')],
   ['покажи окружение', (st) => shell(st, 'echo "mode=$E2E_MODE token=$E2E_TOKEN"')],
 ];
@@ -69,7 +80,7 @@ function answer(body) {
   const said = text(users[users.length - 1]);
   const station = (said.match(/ws-\d+/) || ['ws-1'])[0];
   for (const [trigger, action] of TOOLS) {
-    if (said.includes(trigger)) return action(station);
+    if (said.includes(trigger)) return action(station, said);
   }
   if (said.includes('спроси bob')) return final('@bob проверь, пожалуйста (e2e)');
   return final(`Готово (e2e mock): ${said.replaceAll('@', '').slice(-200)}`);
