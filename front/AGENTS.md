@@ -8,10 +8,11 @@ mobx-model-ui); здесь те же приёмы, адаптированные 
 shadcn/ui.
 
 ## Boundaries
-- **Делает:** вкладки Воркстейшны / Сессии / Файлы / Чат / Config (второе меню:
-  Проекты / Env / Users / Skills / Shortcuts / Teams / LLM / MCP / Help), профиль с личными
-  файлами, страница входа. Что на какой странице — в `pages/app/` и доменных
-  `components/`; что человеку можно — «Модель доступа» в корневом AGENTS.md.
+- **Делает:** чаты проекта и настройки (Spaces, проекты, пользователи, команды,
+  Skills, Shortcuts, LLM), профиль с личными файлами, страница входа. Страницы
+  MCP (`/config/mcp`) и справки (`/config/help`) есть, но в меню их нет — только
+  по адресу. Что на какой странице — в `pages/app/` и доменных `components/`;
+  что человеку можно — «Модель доступа» в корневом AGENTS.md.
 - **Не делает:** никакой бизнес-логики — всё через REST API ядра; не хранит
   состояние на сервере, не авторизует (только шлёт Bearer-токен). Станциями не
   управляет: только список, файлы и изменения.
@@ -51,27 +52,28 @@ front/
 │   ├── index.css        # tailwind + тема shadcn (CSS-переменные :root/.dark), .link
 │   ├── services/        # http (axios), http-adapter (@api + HttpAdapter),
 │   │                    #   me (вход и токены), pub-sub (centrifuge)
-│   ├── utils/           # mobx.ts (хуки), useMobX_ORM (URL-sync), toaster,
-│   │                    #   dates/html, theme (светлая/тёмная/системная),
-│   │                    #   useMediaQuery; barrel index.ts
+│   ├── utils/           # useAction (действие + уведомление), useLoad (загрузка),
+│   │                    #   mobx.ts (хуки Query), useMobX_ORM (URL-sync),
+│   │                    #   toaster, dates, theme, throttle, useMediaQuery
+│   ├── test/            # render.ts — общие render/type/click для тестов
 │   ├── models/          # @api-модели по доменам (barrel в index.ts):
 │   │                    #   core/ (User), project/ (Project, Team, Agent),
 │   │                    #   workstation/, chat/ (Chat; feed.ts — лента из
 │   │                    #   сообщений), files/ (FileBrowser)
 │   ├── components/
-│   │   ├── core/        # Page (гейт готовности Query), AppHeader, Toaster,
-│   │   │                #   UserName (имя + значок бота), BotLoginWarning,
-│   │   │                #   inputs/ (StringInput, SelectInput, DeleteObjectButton)
+│   │   ├── core/        # Page (гейт готовности Query), AppSidebar (+ SettingsMenu,
+│   │   │                #   useProjectChats), SideList (список слева от деталей),
+│   │   │                #   NameForm, LoadedList, Diff, UserName, Toaster
 │   │   ├── project/ workstation/ chat/ files/   # доменные компоненты
-│   │   │                # project/: TeamList + TeamEditor, AgentList + AgentEditor
+│   │   │                # project/: проекты, команды, агент, каталог, LLM и MCP
+│   │   │                #   (общее у них — connection.tsx)
 │   │   │                # chat/: ChatList, ChatHeader, MessageFeed (MessageItem,
 │   │   │                #   StepsBlock, MessageText, Artifacts), Composer, ThreadPanel
 │   │   └── ui/          # shadcn/ui-примитивы (Button, Input, Textarea, Select,
 │   │                    #   Card, Badge, Tabs, Dialog; ConfirmDialog — попап
 │   │                    #   подтверждения разрушающих действий на Dialog)
 │   ├── pages/
-│   │   ├── app/         # layout.tsx + projects/teams/agents/workstations/sessions/
-│   │   │                #   personnel/files/chat/settings
+│   │   ├── app/         # layout.tsx и страницы; какая по какому адресу — main.tsx
 │   │   └── 404.tsx
 │   ├── store-hooks.ts   # AppContext: { activeProject } (ObjectInput)
 │   └── lib/utils.ts     # cn() (tailwind-merge)
@@ -106,15 +108,14 @@ front/
   ghost / destructive / link, `asChild`; `Select` — нативный `<select>`, `Tabs`
   — навигация кнопками (не Radix Tabs).
 - **Адаптивность (телефон / планшет / десктоп):** мобильная база, брейкпоинты
-  Tailwind `md` (768, планшет) и `lg` (1024, десктоп). Шапка: на `lg+` — одна
-  строка; уже — логотип, проект, язык и юзер первой строкой, меню второй —
-  прокручиваемой полосой (`no-scrollbar`, активный пункт прокручивается в вид),
-  так же подменю Config. Чат и файлы — страницы во всю высоту (`fullBleed` в
+  Tailwind `md` (768, планшет) и `lg` (1024, десктоп). Слева — сайдбар
+  (`AppSidebar`): чаты проекта либо меню настроек; на телефоне меню — узкой
+  полосой значков. Чат и файлы — страницы во всю высоту (`fullBleed` в
   `pages/app/layout.tsx`: у `main` нет отступов и прокрутки, страница — `h-full`;
-  от высоты шапки ничего не считаем): с `md` — две колонки, на телефоне —
+  высоту в пикселях не считаем): с `md` — две колонки, на телефоне —
   либо список, либо содержимое, «← Назад» (`common.back`) — `navigate('/chat')`
-  / `fileBrowser.closeFile()`. Редакторы список+деталь (Skills/Shortcuts,
-  Teams, Users) — на `lg+` две колонки, уже — стопкой. Список чатов на
+  / `fileBrowser.closeFile()`. Настройки «список + детали» — `ListWithDetails`,
+  всегда две колонки; у проектов на телефоне — что-то одно. Список чатов на
   телефоне — боковая панель во всю ширину, открытый чат её прячет; нить на
   `lg+` — колонка справа, уже — поверх чата. Действия у сообщения — по
   наведению, на сенсорном экране (`hover: none`) — кнопкой «⋯». Высоты — `dvh`, не `vh`
@@ -124,7 +125,7 @@ front/
 - **Разрушающие действия — через подтверждение:** удаление агента,
   члена команды, подключения к LLM и MCP-сервера — `ConfirmButton`
   (`components/ui/ConfirmButton.tsx`, попап `ConfirmDialog`); действие только
-  после «Удалить».
+  после «Удалить»; свой текст попапа — `dialogTitle`/`dialogMessage`.
 - **Вход (гейт):** `me.init()` читает токены из фрагмента URL
   (`#token=...&refresh=...`), берёт режимы входа из `GET /auth/config` и
   пробует `GET /users/me` — это и проба доступа, и данные текущего
@@ -135,7 +136,7 @@ front/
   входа та же страница создаёт первого админа. С токеном та же проба валидирует его (просроченный
   сначала молча обновляется; если refresh-токена нет или он истёк —
   удаляется → экран входа). Текущий пользователь хранится в `me.user` и
-  выводится в шапке (`AppHeader`) с кнопкой «Выйти» (`me.logout()` →
+  виден внизу сайдбара; «Выйти» — на странице профиля (`me.logout()` →
   `/auth/logout` ядра: сброс HttpOnly-куки и end-session Keycloak, если
   SSO настроен).
 - **Без проектов — стартовый экран** (`pages/app/start.tsx`): `layout.tsx`
@@ -153,20 +154,30 @@ front/
   детали чата (`message.artifacts`, без запроса на сообщение), `models/files`
   (`fileBrowser.listDir`/`openFile` — устаревший ответ отбрасывается). Тесты
   мокают `@/services/http` — функции моделей ходят через него же.
-- **HttpAdapter** (`services/http-adapter.ts`): JSON (не multipart — ядро Rust),
-  методы `create/update/delete/get/action/modelAction/find/load/getTotalCount/
-  getDistinct` + `getURLSearchParams`. URL строится как `endpoint/{id}/{action}/`.
-- **Запросы:** страницы собирают Query через хуки `useQuery/useQueryPage/
+- **HttpAdapter** (`services/http-adapter.ts`): JSON (не multipart — ядро Rust).
+  URL строится как `endpoint/{id}/{action}/`. Счётчика и `distinct` в API ядра
+  нет — эти методы бросают ошибку.
+- **Запросы:** страницы собирают Query через хуки `useQuery/
   useQueryCacheSync` (`utils/mobx.ts`); фильтры — `EQ/IN/AND` над Variable.
   `Page` ждёт готовности переданных Query.
 - **Ввод:** `Variable`/`ObjectInput` с `syncURL`; URL-синхронизация —
   `useMobX_ORM()` (однажды в `pages/app/layout.tsx`): конфигурирует
   `config.UPDATE_SEARCH_PARAMS`/`config.WATCH_URL_CHANGES`.
-- **Формы:** встроенные mobx-model-ui (`SaveObjectForm`, `DeleteObjectForm`,
-  `ActionObjectForm`); `useForm` держит жизненный цикл формы.
+- **Данные не из моделей** (история, ветки, публикации) — `useLoad(load, deps)`:
+  отбрасывает устаревший ответ, отдаёт `data`/`failed`/`reload`. Список из него
+  показывает `LoadedList` (загрузка, ошибка, пусто).
+- **Действия — `useAction`:** `act(действие, ключ успеха, ключ отказа)` сам
+  показывает уведомление с причиной от ядра и возвращает, удалось ли. Своих
+  `try/catch` с тостером в компонентах не пишем.
+- **Раздел «список + детали»:** `ListWithDetails` + `SideList` (строки, поиск и
+  формы в `header`, кнопки строки в `actions`).
+- **Формы — нативный `<form onSubmit>`:** Enter работает сам; кнопке, которая не
+  отправляет, нужен `type="button"`. Одно имя (создать, переименовать) —
+  `NameForm`; подключения LLM и MCP — `ConnectionForm`/`KeyField`.
+- **Иконки** — `lucide-react`; исключение — `BotIcon` в `UserName`.
 - **Активный проект:** `ObjectInput` с `options=projects`, `syncURL='project'`,
   `autoReset=autoResetId` — создаётся в layout, раздаётся через `AppContext`;
-  на него реактивно смотрят страницы (фильтры воркстейшнов/сессий).
+  по нему сайдбар показывает чаты.
 - **Уведомления:** `utils/toaster.ts` + `<Toaster/>` в layout (вместо `alert`).
 - **Чат:** `useQuery(Chat, {autoupdate:true})` для списка; текущий чат —
   `loadChatDetail(id)` (`GET /chats/:id` отдаёт обёртку `{chat, messages,
@@ -188,7 +199,7 @@ front/
   своего агента на время отсутствия, значка не получает: его агент отвечает
   от его имени, и это намеренно не подсвечивается. Человек, вошедший учёткой
   Keycloak (если включён опциональный SSO) с логином бота, работает под
-  ботом — `BotLoginWarning` под шапкой предупреждает об этом.
+  ботом — `BotLoginWarning` предупреждает об этом.
 - **`safelist: ['dark']` в `tailwind.config.ts` обязателен:** класс `.dark`
   ставится в рантайме и в исходниках не встречается — без safelist Tailwind 3
   выкидывает блок `.dark { --… }` из `index.css`, и тёмная тема молча не
@@ -276,11 +287,8 @@ front/
   '<PUBSUB_ENDPOINT>'`; Dockerfile/`replace-env.sh` подставляют значения при
   старте контейнера (экранируя для JS-строки и sed); на стенде они пустые.
   Пусто — fallback по hostname.
-- **Действия воркстейшнов/сессий** — `model.action(name, kwargs)` →
-  `POST endpoint/{id}/{name}/`. После действия страница перезагружает Query
-  (`shadowLoad()`), т.к. ядро не всегда возвращает обновлённый объект.
 - **`WS` pub-sub:** клиент centrifuge (`services/pub-sub.ts`) подключается к
-  центрифуго по `pubSubUrl()`: `PUBSUB_ENDPOINT` или fallback
+  центрифуго по `wsUrl` (`services/endpoints.ts`): `PUBSUB_ENDPOINT` или fallback
   адрес pub-sub стенда (`pub-sub.<стенд>.localhost`; `wss` на
   https). `pub_sub.init()` зовётся в layout вместе с `me.init()`, но
   подключение держит реакция на вход: только вошедшему (или анонимному
@@ -297,13 +305,13 @@ front/
   API-запросы уходят на ядро.
 - Unit (vitest): `npm test` / `make front-test`. Тесты лежат рядом с кодом
   (`*.test.ts(x)`), имена — утверждения о поведении; список здесь не ведём,
-  иначе он устаревает.
+  иначе он устаревает. Отрисовка, ввод и нажатия — из `src/test/render.ts`.
 - Сборка: `npm run build` (tsc --noEmit + vite build) без ошибок.
 - Линт: `npm run lint` / `make front-lint` (ESLint 10, `eslint.config.js`:
   рекомендованные JS/TS, `react-hooks/rules-of-hooks` — ошибка,
   `exhaustive-deps` и `any` — предупреждения) без ошибок; типы —
   `npm run typecheck` / `make front-typecheck`. i18n: `i18n/keys.test.ts`
-  проверяет, что каждый `t('…')` есть в en и ru.
+  проверяет, что каждый ключ `'раздел.ключ'` из кода есть в en и ru.
 - Компоненты: `stories/` — у каждого экранного/переиспользуемого компонента
   есть `*.stories.tsx`; Storybook строится без ошибок (`npm run build-storybook`).
 - Стенд: `make verify` — SPA отвечает, ядро пускает её по CORS.
@@ -315,6 +323,6 @@ front/
 - Ядро aga (`main/`) — REST API + `/auth/*`.
 - npm-пакеты: react, axios, centrifuge, mobx, mobx-model-ui, react-router-dom,
   tailwind, shadcn/ui (clsx, tailwind-merge, class-variance-authority,
-  @radix-ui/react-slot, @radix-ui/react-dialog, tailwindcss-animate),
+  @radix-ui/react-slot, @radix-ui/react-dialog, tailwindcss-animate), lucide-react,
   storybook, vitest.
 - nginx (образ), стенд — `infra/k8s/`.
