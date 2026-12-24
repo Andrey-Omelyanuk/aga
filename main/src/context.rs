@@ -9,6 +9,11 @@
 //! сообщения — `user` вида `имя: текст` (чужие шаги — тоже просто реплика с
 //! командой), без скрытой части: сокращения в ней — заметка людям.
 //!
+//! У сообщения с файлами перечислены их пути для `aga files get`, у ответа на
+//! такое сообщение — на какие файлы ответили. О файлах своих сообщений говорит
+//! отдельная `user`-строка: в тексте `assistant` модель приняла бы её за способ
+//! приложить файл и повторяла бы вместо `aga chat attach`.
+//!
 //! Берутся сообщения чата до сообщения-триггера включительно; оно последнее и
 //! помечено (`имя → тебе: …`). В нити впереди — шапка: заголовок нити и исходное
 //! сообщение из родительского чата. Объём — `BUDGET_CHARS`: самые свежие,
@@ -68,10 +73,15 @@ pub async fn build_context(
             } else {
                 ""
             };
+            let answered = match m.parent_id {
+                Some(parent) => answered_files(store, &messages, parent).await?,
+                None => String::new(),
+            };
             vec![Message::user(&format!(
-                "{}{mark}: {}",
+                "{}{mark}{answered}: {}{}",
                 name(m.author_id),
-                visible_text(m)
+                visible_text(m),
+                attached(m)
             ))]
         };
         let size: usize = unit.iter().map(message_size).sum();
@@ -93,7 +103,7 @@ pub async fn build_context(
         let source = match store.get_message(source_id).await? {
             Some(src) => {
                 let text: String = visible_text(&src).chars().take(SOURCE_CHARS).collect();
-                format!("{}: {text}", name(src.author_id))
+                format!("{}: {text}{}", name(src.author_id), attached(&src))
             }
             None => "(сообщение недоступно)".to_string(),
         };
@@ -116,6 +126,38 @@ fn visible_text(m: &ChatMessage) -> String {
     }
 }
 
+/// Пути файлов сообщения — такие, какими их берёт `aga files get`.
+fn file_paths(m: &ChatMessage) -> String {
+    let paths: Vec<String> = m.files.iter().map(|f| format!("chat:{}", f.path)).collect();
+    paths.join(", ")
+}
+
+/// Приписка к тексту сообщения о его файлах; нет файлов — пусто.
+fn attached(m: &ChatMessage) -> String {
+    match m.files.is_empty() {
+        true => String::new(),
+        false => format!("\n(приложено: {})", file_paths(m)),
+    }
+}
+
+/// Пометка ответа на сообщение с файлами: версий ролика в чате бывает много, и
+/// агент должен знать, о которой речь. Сообщение без файлов — пусто.
+async fn answered_files(
+    store: &ChatStore,
+    messages: &[ChatMessage],
+    parent: i64,
+) -> Result<String, sqlx::Error> {
+    // Источник нити — в родительском чате.
+    let parent = match messages.iter().find(|m| m.id == parent) {
+        Some(m) => Some(m.clone()),
+        None => store.get_message(parent).await?,
+    };
+    Ok(match parent {
+        Some(m) if !m.files.is_empty() => format!(" (в ответ на {})", file_paths(&m)),
+        _ => String::new(),
+    })
+}
+
 /// Своё сообщение: шаг — вызов инструмента и его вывод, иначе — ответ ассистента.
 /// `own_steps` — сколько своих шагов уже встречено (от свежих к старым).
 fn own_unit(m: &ChatMessage, native: bool, own_steps: &mut usize) -> Vec<Message> {
@@ -124,7 +166,12 @@ fn own_unit(m: &ChatMessage, native: bool, own_steps: &mut usize) -> Vec<Message
         .flatten()
         .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok());
     let Some(call) = call else {
-        return vec![Message::assistant(&visible_text(m))];
+        let mut unit = vec![Message::assistant(&visible_text(m))];
+        if !m.files.is_empty() {
+            let note = format!("(к твоему сообщению приложено: {})", file_paths(m));
+            unit.push(Message::user(&note));
+        }
+        return unit;
     };
     *own_steps += 1;
     let output = if *own_steps <= STEPS_WITH_OUTPUT {
@@ -284,6 +331,91 @@ mod tests {
         assert_eq!(ctx[1].content, "«API заказов»\n@alice какие поля?");
         assert_eq!(ctx[2].content, "alice → тебе: id и сумма");
         let _ = first;
+    }
+
+    /// Сообщение с файлами `names`; `by_agent` — его прислал агент автора.
+    async fn with_files(
+        store: &ChatStore,
+        chat: i64,
+        author: i64,
+        body: &str,
+        names: &[&str],
+        by_agent: bool,
+    ) -> ChatMessage {
+        let mut uploads = Vec::new();
+        for name in names {
+            let upload = store.upload(chat, author, name, 1, "video/mp4").await;
+            uploads.push(upload.unwrap().id);
+        }
+        let message = NewMessage {
+            uploads: &uploads,
+            by_agent,
+            ..body.into()
+        };
+        let sent = store.send_message(chat, author, message).await;
+        sent.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn agent_sees_which_files_are_attached_to_chat_messages() {
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap().id;
+        let photos = with_files(&store, chat, alice, "фото", &["a.jpg", "b.jpg"], false).await;
+        let clip = with_files(&store, chat, bot, "📎 clip.mp4", &["clip.mp4"], true).await;
+        let trigger = say(&store, chat, alice, "@bot дальше").await;
+        let ctx = build_context(&store, chat, bot, trigger.id, true)
+            .await
+            .unwrap();
+        let (p, c) = (photos.id, clip.id);
+        assert_eq!(
+            ctx[0].content,
+            format!("alice: фото\n(приложено: chat:m{p}/a.jpg, chat:m{p}/b.jpg)")
+        );
+        // Свой файл — отдельной строкой: в свой текст модель такое не пишет.
+        assert_eq!(roles(&ctx), ["user", "assistant", "user", "user"]);
+        assert_eq!(ctx[1].content, "📎 clip.mp4");
+        assert_eq!(
+            ctx[2].content,
+            format!("(к твоему сообщению приложено: chat:m{c}/clip.mp4)")
+        );
+        assert_eq!(ctx[3].content, "alice → тебе: @bot дальше");
+
+        // Нить от сообщения с файлами: они в её шапке.
+        let (thread, first) = start_thread(&store, photos.id, alice, "Ролик", "@bot сделай").await;
+        let ctx = build_context(&store, thread.id, bot, first.id, true)
+            .await
+            .unwrap();
+        let source = format!("alice: фото\n(приложено: chat:m{p}/a.jpg, chat:m{p}/b.jpg)");
+        assert!(ctx[0].content.ends_with(&source), "{}", ctx[0].content);
+    }
+
+    #[tokio::test]
+    async fn agent_sees_which_file_message_was_replied_to() {
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap().id;
+        // Версий две — замечание к первой.
+        let first = with_files(&store, chat, bot, "📎 clip.mp4", &["clip.mp4"], true).await;
+        with_files(&store, chat, bot, "📎 clip.mp4", &["clip.mp4"], true).await;
+        let remark = NewMessage {
+            parent_id: Some(first.id),
+            .."0:07 — темно".into()
+        };
+        let remark = store.send_message(chat, alice, remark).await;
+        let remark = remark.unwrap().unwrap();
+        let ctx = build_context(&store, chat, bot, remark.id, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            ctx.last().unwrap().content,
+            format!(
+                "alice → тебе (в ответ на chat:m{}/clip.mp4): 0:07 — темно",
+                first.id
+            )
+        );
     }
 
     #[tokio::test]

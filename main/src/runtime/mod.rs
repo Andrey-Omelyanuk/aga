@@ -21,6 +21,9 @@
 //! - чужое сообщение упоминает `@X` (`chat::mentioned_names`; имя агента
 //!   триггером не является — только имя пользователя);
 //! - любое чужое сообщение в нити, которую начал X (`chats.created_by_id`);
+//! - чужой ответ (`parent_id`) на сообщение агента X с файлом: это замечание к
+//!   его ролику, картинке или отчёту. Ответ на обычный текст агента его не
+//!   зовёт — иначе «спасибо» запускало бы работу;
 //! - ответ (`parent_id`) на вопрос агента (`ask_human`) в том же чате — от
 //!   любого участника (`route_answer`): запрос закрывается, продолжает агент
 //!   автора вопроса. Ответить он не может (выключен, X больше не пишет в этот
@@ -433,6 +436,10 @@ impl AgentRuntime {
                 asked.push(chat.created_by_id);
             }
         }
+        // Ответ на сообщение агента с файлом — замечание к его работе.
+        if let Some(author) = self.answered_file_author(&msg).await {
+            asked.push(author);
+        }
         for user_id in asked {
             if user_id == msg.author_id || jobs.iter().any(|j| j.author_id == user_id) {
                 continue; // своё сообщение не вызывает своего агента; один запуск на агента
@@ -450,6 +457,12 @@ impl AgentRuntime {
             }
         }
         jobs
+    }
+
+    /// Чей агент прислал файл, если `msg` отвечает на сообщение с ним.
+    async fn answered_file_author(&self, msg: &crate::chat::Message) -> Option<i64> {
+        let parent = self.chat_store.get_message(msg.parent_id?).await.ok()??;
+        (parent.origin == "agent" && !parent.files.is_empty()).then_some(parent.author_id)
     }
 
     /// Агент пользователя, который ответит автору `asker` в этом чате: он

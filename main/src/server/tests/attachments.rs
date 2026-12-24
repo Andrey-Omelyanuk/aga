@@ -1,9 +1,11 @@
-//! Файлы сообщений чата: загрузка до отправки, показ, отдача частями и работа с
-//! ними на станции.
+//! Файлы сообщений чата: загрузка до отправки, показ, отдача частями, работа
+//! агента с ними на станции и весь путь «фотографии → видео → замечание».
 
 use super::chat::{centrifuge_at, mock_centrifugo};
 use super::files::{entries, get_raw};
 use super::*;
+use crate::runtime::{AgentRuntime, Stores};
+use crate::testing::{mock_llm_with, temp_path, use_llm};
 
 /// Загрузить файл к будущему сообщению в чат; возвращает его id.
 async fn upload(client: &Client, chat: i64, name: &str, bytes: &[u8]) -> i64 {
@@ -317,4 +319,160 @@ async fn new_video_version_comes_as_new_message_and_previous_stays_in_chat() {
         assert_eq!(names(message), ["clip.mp4"]);
         assert_eq!(bytes_of(&state, message, 0).await, version.as_bytes());
     }
+}
+
+// === Агент: от фотографий до ролика ===
+
+/// Чат, где отвечает бот `coder` с готовой станцией. Команды агента идут не в
+/// под, а в папку на этой машине, где вместо `/work` — она сама.
+struct Studio {
+    state: AppState,
+    runtime: AgentRuntime,
+    chat: i64,
+}
+
+impl Studio {
+    /// `reply` — что отвечает LLM на запрос агента.
+    async fn new<F>(reply: F) -> Self
+    where
+        F: Fn(&Value) -> Value + Clone + Send + Sync + 'static,
+    {
+        let mut state = test_state(true).await;
+        state.cluster.kubectl = local_station();
+        let (project, chat) = project_with_session(&state).await;
+        let (url, _) = mock_llm_with(move |body| {
+            let answer = reply(&body);
+            async move { answer }
+        })
+        .await;
+        use_llm(&state.platform, "mock", url).await;
+        let bot = create_bot(&state, "coder").await;
+        let (_, body) = alice(&state).get(format!("/projects/{project}")).await;
+        let team = parse(&body)["team_ids"][0].as_i64().unwrap();
+        join_team(&state, team, bot).await;
+        let agent = admin(&state).post("/agents", agent_json(bot)).await.1;
+        let agent = parse(&agent)["id"].as_i64().unwrap();
+        state.platform.set_agent_admin(agent, true).await.unwrap();
+        let ws = state.chat_store.create_workstation("build").await.unwrap();
+        let ready = state.chat_store.set_workstation_state(ws.id, "ready");
+        ready.await.unwrap();
+        let core = serve(&state).await;
+        let runtime = AgentRuntime::new(
+            crate::llm::LlmClient::new(),
+            Stores {
+                platform: state.platform.clone(),
+                trace: state.trace_store.clone(),
+                chat: state.chat_store.clone(),
+                git: state.git.clone(),
+            },
+            state.cluster.clone(),
+            CentrifugeClient::disabled(),
+            state.apps_zone.clone(),
+        )
+        .with_station_core_url(Some(core));
+        Self {
+            state,
+            runtime,
+            chat,
+        }
+    }
+
+    /// alice просит `text` с файлами; возвращает сообщения чата после ответа.
+    async fn ask(&self, text: &str, files: &[(&str, &[u8])]) -> Vec<Value> {
+        let message = send(&alice(&self.state), self.chat, text, files).await;
+        let id = message["id"].as_i64().unwrap();
+        assert!(self.runtime.handle_message(id).await, "агент не ответил");
+        messages(&self.state, self.chat).await
+    }
+}
+
+/// Заглушка `kubectl exec <под> -- sh -c <команда>`: команда идёт в папке этой
+/// машины, где есть CLI `aga` образа станции.
+fn local_station() -> String {
+    let root = temp_path("station");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let cli = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../infra/k8s/workstation-image/aga"
+    );
+    std::os::unix::fs::symlink(cli, root.join("bin/aga")).unwrap();
+    let kubectl = root.join("kubectl");
+    let root = root.display();
+    let script = format!(
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\n\
+         command=$(printf '%s' \"$4\" | sed 's#/work#{root}#g')\n\
+         PATH={root}/bin:$PATH exec sh -c \"$command\"\n"
+    );
+    std::fs::write(&kubectl, script).unwrap();
+    std::fs::set_permissions(
+        &kubectl,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    kubectl.to_string_lossy().into_owned()
+}
+
+/// Последнее сообщение запроса к LLM.
+fn last_message(request: &Value) -> &Value {
+    request["messages"].as_array().unwrap().last().unwrap()
+}
+
+/// Вызов `shell` на станции агента.
+fn shell(command: &str) -> Value {
+    let arguments = json!({"station": "ws-1", "command": command}).to_string();
+    let function = json!({"name": "shell", "arguments": arguments});
+    json!({"role": "assistant", "content": null, "tool_calls": [
+        {"id": "c1", "type": "function", "function": function}
+    ]})
+}
+
+fn says(text: &str) -> Value {
+    json!({"role": "assistant", "content": text})
+}
+
+#[tokio::test]
+async fn agent_makes_video_from_attached_photos_and_sends_it_to_same_chat() {
+    let studio = Studio::new(|request| {
+        let last = last_message(request);
+        if last["role"] == "tool" {
+            return says("Ролик готов");
+        }
+        // Модель берёт пути фотографий из контекста — больше ей их взять негде.
+        let text = last["content"].as_str().unwrap();
+        let photos = text.split("(приложено: ").nth(1).unwrap();
+        let photos: Vec<&str> = photos.trim_end_matches(')').split(", ").collect();
+        let (a, b) = (photos[0], photos[1]);
+        shell(&format!(
+            "aga files get {a} a.jpg && aga files get {b} b.jpg && \
+             cat a.jpg b.jpg > clip.mp4 && aga chat attach clip.mp4"
+        ))
+    })
+    .await;
+    let photos: [(&str, &[u8]); 2] = [("sea.jpg", b"sea+"), ("sky.jpg", b"sky")];
+    let all = studio.ask("@coder сделай из них видео", &photos).await;
+    let video = all.iter().find(|m| names(m) == ["clip.mp4"]);
+    let video = video.unwrap_or_else(|| panic!("ролика в чате нет: {all:#?}"));
+    assert_eq!(video["origin"], "agent");
+    assert_eq!(bytes_of(&studio.state, video, 0).await, b"sea+sky");
+    assert_eq!(all.last().unwrap()["body"], "Ролик готов");
+}
+
+#[tokio::test]
+async fn agent_writes_reason_to_chat_when_generation_service_is_not_configured_or_failed() {
+    let studio = Studio::new(|request| {
+        let last = last_message(request);
+        if last["role"] == "tool" {
+            // Модель видит, что ответил сервис, и пересказывает это людям.
+            return says(&format!("Видео нет: {}", last["content"].as_str().unwrap()));
+        }
+        let system = request["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("Сервис не настроен или отказал — напиши в чат причину"));
+        shell("echo 'сервис видео: 401 ключ VIDEO_KEY не задан' >&2; exit 1")
+    })
+    .await;
+    let all = studio.ask("@coder сделай видео", &[("a.jpg", b"a")]).await;
+    let reply = all.last().unwrap();
+    assert_eq!(reply["origin"], "agent");
+    let body = reply["body"].as_str().unwrap();
+    assert!(body.contains("ключ VIDEO_KEY не задан"), "{body}");
 }

@@ -210,6 +210,46 @@ async fn message_without_mention_does_not_trigger() {
     assert_eq!(s.messages().await.len(), 3);
 }
 
+/// Сообщение `body` с файлом; `by_agent` — его прислал агент автора.
+async fn with_file(s: &Stand, author: i64, by_agent: bool) -> Message {
+    let upload = s.chat.upload(s.chat_id, author, "clip.mp4", 1, "video/mp4");
+    let upload = upload.await.unwrap();
+    let message = NewMessage {
+        by_agent,
+        uploads: &[upload.id],
+        ..NewMessage::from("📎 clip.mp4")
+    };
+    let sent = s.chat.send_message(s.chat_id, author, message).await;
+    sent.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn reply_to_agent_message_with_file_triggers_that_agent_without_mention() {
+    let s = fixture("Переделал").await;
+    let video = with_file(&s, s.alice, true).await;
+    let remark = answer_to(video.id, "0:07 — темно");
+    let remark = s.chat.send_message(s.chat_id, s.bob, remark).await;
+    let remark = remark.unwrap().unwrap();
+    assert!(s.handle(remark.id).await);
+    let reply = s.last().await;
+    assert_eq!(
+        (reply.author_id, reply.body.as_str()),
+        (s.alice, "Переделал")
+    );
+}
+
+#[tokio::test]
+async fn reply_to_text_of_agent_or_to_file_of_person_does_not_trigger() {
+    let s = fixture("Готово").await;
+    let text = agent_says(&s.chat, s.chat_id, s.alice, "Сделал").await;
+    let file = with_file(&s, s.alice, false).await;
+    for message in [text, file] {
+        let reply = answer_to(message.id, "спасибо");
+        let reply = s.chat.send_message(s.chat_id, s.bob, reply).await;
+        assert!(!s.handle(reply.unwrap().unwrap().id).await);
+    }
+}
+
 #[tokio::test]
 async fn mention_of_unknown_or_unserved_user_does_not_trigger() {
     // Упоминание имени агента (а не пользователя) или пользователя без
