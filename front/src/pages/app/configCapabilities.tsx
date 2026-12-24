@@ -1,5 +1,4 @@
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Page } from '@/components/core/Page';
 import {
@@ -9,6 +8,7 @@ import {
 import { catalogApi, Shortcut, Skill } from '@/models/project';
 import type { CatalogItem } from '@/models/project';
 import { useQuery } from '@/utils/mobx';
+import { useLoad } from '@/utils/useLoad';
 
 /** Страницы каталога под Config: вид записи (skills/shortcuts) — из
  *  пути (/config/skills, /config/shortcuts), как в capabilityHistory. */
@@ -16,20 +16,8 @@ const ConfigCapabilitiesPage = observer(() => {
   const kind = useLocation().pathname.split('/')[2] as CapabilityKind;
   const [skills] = useQuery(Skill, { autoupdate: true });
   const [shortcuts] = useQuery(Shortcut, { autoupdate: true });
-  const [deleted, setDeleted] = useState<CatalogItem[]>([]);
-
-  const reloadDeleted = async () => {
-    try {
-      setDeleted(await catalogApi.deleted<CatalogItem>(kind));
-    } catch {
-      // список «Удалённых» не критичен для основной работы
-    }
-  };
-
-  useEffect(() => {
-    setDeleted([]);
-    void reloadDeleted();
-  }, [kind]);
+  // Не загрузились «Удалённые» — список просто без них.
+  const { data: deleted, reload: reloadDeleted } = useLoad(() => catalogApi.deleted<CatalogItem>(kind), [kind]);
 
   const reload = () => {
     skills.shadowLoad();
@@ -42,9 +30,10 @@ const ConfigCapabilitiesPage = observer(() => {
   return (
     <Page queries={[query]} className="h-full">
       <CapabilityEditor
+        key={kind}
         kind={kind}
         items={query.items}
-        deleted={deleted}
+        deleted={deleted ?? []}
         onChanged={reload}
       />
     </Page>

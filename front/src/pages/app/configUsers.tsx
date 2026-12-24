@@ -2,6 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page } from '@/components/core/Page';
+import { ListWithDetails } from '@/components/core/SideList';
 import { EmptyState } from '@/components/ui/tabs';
 import { UserDetails, UserList } from '@/components/settings/PersonnelPanel';
 import { Agent, Llm, McpServer, Skill } from '@/models/project';
@@ -33,32 +34,33 @@ const ConfigUsersPage = observer(() => {
 
   return (
     <Page queries={[users, agents, skills, connections, mcpServers]} className="h-full">
-      <div className="flex h-full overflow-hidden">
-        <UserList
-          users={users.items}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-          isAdmin={me.is_admin}
-          onChanged={reload}
-        />
-        <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          {selected ? (
-            <UserDetails
-              key={selected.id}
-              user={selected}
-              agent={agent}
-              skills={skills.items}
-              connections={connections.items}
-              mcpServers={mcpServers.items}
-              isAdmin={me.is_admin}
-              meId={me.user?.id ?? null}
-              onChanged={reload}
-            />
-          ) : (
-            <EmptyState>{t('users.selectUser')}</EmptyState>
-          )}
-        </div>
-      </div>
+      <ListWithDetails
+        list={
+          <UserList
+            users={users.items}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            isAdmin={me.is_admin}
+            onChanged={reload}
+          />
+        }
+      >
+        {selected ? (
+          <UserDetails
+            key={selected.id}
+            user={selected}
+            agent={agent}
+            skills={skills.items}
+            connections={connections.items}
+            mcpServers={mcpServers.items}
+            isAdmin={me.is_admin}
+            meId={me.user?.id ?? null}
+            onChanged={reload}
+          />
+        ) : (
+          <EmptyState>{t('users.selectUser')}</EmptyState>
+        )}
+      </ListWithDetails>
     </Page>
   );
 });

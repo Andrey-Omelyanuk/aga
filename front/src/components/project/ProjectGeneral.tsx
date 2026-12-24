@@ -1,11 +1,11 @@
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { NameForm } from '@/components/core/NameForm';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { projectApi, type Project, type Team } from '@/models/project';
 import { useAction } from '@/utils/useAction';
@@ -23,19 +23,18 @@ export interface ProjectGeneralProps {
 export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: ProjectGeneralProps) => {
   const { t } = useTranslation();
   const { act } = useAction();
-  const [name, setName] = useState(project.name);
   const [newTeam, setNewTeam] = useState<Team | null>(null);
   const [freezing, setFreezing] = useState(false);
   const team = teams.find((tm) => tm.id === project.team_id);
   const canEdit = isAdmin && !project.frozen;
-  const trimmed = name.trim();
-  const renamed = !!trimmed && trimmed !== project.name;
 
   const run = async (action: () => Promise<unknown>, ok: string, fail: string) => {
-    if (await act(action, ok, fail)) onChanged();
+    const done = await act(action, ok, fail);
+    if (done) onChanged();
+    return done;
   };
-  const rename = () =>
-    renamed && run(() => projectApi.rename(project.id, trimmed), 'projects.renamed', 'projects.renameError');
+  const rename = (name: string) =>
+    run(() => projectApi.rename(project.id, name), 'projects.renamed', 'projects.renameError');
   const setFrozen = (frozen: boolean) =>
     run(
       () => projectApi.setFrozen(project.id, frozen),
@@ -48,19 +47,13 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
       <Card>
         <CardMeta>{t('projects.name')}</CardMeta>
         {canEdit ? (
-          <div className="mt-2 flex items-center gap-2">
-            <Input
-              className="max-w-72"
-              aria-label={t('projects.name')}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void rename();
-              }}
+          <div className="mt-2">
+            <NameForm
+              label={t('projects.name')}
+              button={t('projects.rename')}
+              current={project.name}
+              onSubmit={rename}
             />
-            <Button variant="outline" onClick={() => void rename()} disabled={!renamed}>
-              {t('projects.rename')}
-            </Button>
           </div>
         ) : (
           <div className="mt-1 text-sm">{project.name}</div>

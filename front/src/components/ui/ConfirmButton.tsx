@@ -6,14 +6,18 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 export interface ConfirmButtonProps extends Omit<ComponentProps<typeof Button>, 'onClick'> {
   /** Что удаляется — подставляется в текст подтверждения. */
   name: string;
+  /** Свои заголовок и текст попапа вместо общих. */
+  dialogTitle?: string;
+  dialogMessage?: string;
   /** Действие после подтверждения. */
-  onConfirm: () => void | Promise<void>;
+  onConfirm: () => unknown;
   children: ReactNode;
 }
 
 /** Кнопка разрушающего действия: сначала попап подтверждения (`ConfirmDialog`),
  *  действие — только по «Удалить». Клик не всплывает к карточке-родителю. */
-export function ConfirmButton({ name, onConfirm, children, ...button }: ConfirmButtonProps) {
+export function ConfirmButton(props: ConfirmButtonProps) {
+  const { name, dialogTitle, dialogMessage, onConfirm, children, ...button } = props;
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   return (
@@ -23,8 +27,8 @@ export function ConfirmButton({ name, onConfirm, children, ...button }: ConfirmB
       </Button>
       {open && (
         <ConfirmDialog
-          title={t('common.confirmDeleteTitle')}
-          message={t('common.confirmDeleteMessage', { name })}
+          title={dialogTitle ?? t('common.confirmDeleteTitle')}
+          message={dialogMessage ?? t('common.confirmDeleteMessage', { name })}
           onConfirm={() => {
             setOpen(false);
             void onConfirm();

@@ -2,6 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page } from '@/components/core/Page';
+import { ListWithDetails } from '@/components/core/SideList';
 import { EmptyState } from '@/components/ui/tabs';
 import { TeamList } from '@/components/project/TeamList';
 import { TeamEditor } from '@/components/project/TeamEditor';
@@ -28,28 +29,29 @@ const TeamsPage = observer(() => {
 
   return (
     <Page queries={[teams, users]} className="h-full">
-      <div className="flex h-full overflow-hidden">
-        <TeamList
-          teams={teams.items}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-          onChanged={reload}
-          canCreate={me.is_admin}
-        />
-        <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          {selected ? (
-            <TeamEditor
-              key={selected.id}
-              team={selected}
-              users={users.items}
-              canManage={me.is_admin}
-              onChanged={reload}
-            />
-          ) : (
-            <EmptyState>{t('teams.selectTeam')}</EmptyState>
-          )}
-        </div>
-      </div>
+      <ListWithDetails
+        list={
+          <TeamList
+            teams={teams.items}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onChanged={reload}
+            canCreate={me.is_admin}
+          />
+        }
+      >
+        {selected ? (
+          <TeamEditor
+            key={selected.id}
+            team={selected}
+            users={users.items}
+            canManage={me.is_admin}
+            onChanged={reload}
+          />
+        ) : (
+          <EmptyState>{t('teams.selectTeam')}</EmptyState>
+        )}
+      </ListWithDetails>
     </Page>
   );
 });

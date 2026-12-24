@@ -1,10 +1,9 @@
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@/components/ui/button';
-import { EmptyState } from '@/components/ui/tabs';
+import { NameForm } from '@/components/core/NameForm';
+import { SideList, SideSection, SideTitle } from '@/components/core/SideList';
 import { Input } from '@/components/ui/input';
-import { cn } from '@/lib/utils';
 import { useAction } from '@/utils/useAction';
 import { teamApi, type Team } from '@/models/project';
 
@@ -24,15 +23,12 @@ export const TeamList = observer((props: TeamListProps) => {
   const { t } = useTranslation();
   const { teams, selectedId, onSelect, onChanged, canCreate } = props;
   const { act } = useAction();
-  const [name, setName] = useState('');
   const [query, setQuery] = useState('');
 
-  const create = async () => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    if (!(await act(() => teamApi.create(trimmed), 'teams.created', 'teams.createError'))) return;
-    setName('');
-    onChanged();
+  const create = async (name: string) => {
+    const done = await act(() => teamApi.create(name), 'teams.created', 'teams.createError');
+    if (done) onChanged();
+    return done;
   };
 
   const q = query.trim().toLowerCase();
@@ -46,61 +42,33 @@ export const TeamList = observer((props: TeamListProps) => {
     : teams;
 
   return (
-    <div
-      aria-label={t('navigation.teams')}
-      className="flex w-56 shrink-0 flex-col border-r border-border bg-background sm:w-64"
-    >
-      {canCreate && (
-        <div className="border-b border-border p-2">
-          <div className="flex flex-col gap-1.5">
+    <SideList
+      label={t('navigation.teams')}
+      items={visible}
+      selectedId={selectedId}
+      onSelect={onSelect}
+      testId={() => 'team'}
+      empty={t(teams.length === 0 ? 'teams.empty' : 'teams.notFound')}
+      header={
+        <>
+          {canCreate && (
+            <SideSection>
+              <NameForm label={t('teams.newName')} button={t('teams.create')} onSubmit={create} />
+            </SideSection>
+          )}
+          <SideSection>
             <Input
-              placeholder={t('teams.newName')}
-              aria-label={t('teams.newName')}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void create();
-              }}
+              className="w-full"
+              placeholder={t('teams.searchPlaceholder')}
+              aria-label={t('teams.searchPlaceholder')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
             />
-            <Button size="sm" onClick={create} disabled={!name.trim()}>
-              {t('teams.create')}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      <div className="border-b border-border p-2">
-        <Input
-          placeholder={t('teams.searchPlaceholder')}
-          aria-label={t('teams.searchPlaceholder')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
-
-      {teams.length === 0 ? (
-        <EmptyState>{t('teams.empty')}</EmptyState>
-      ) : visible.length === 0 ? (
-        <EmptyState>{t('teams.notFound')}</EmptyState>
-      ) : (
-        <div className="flex-1 overflow-y-auto p-2">
-          {visible.map((team) => (
-            <button
-              key={team.id}
-              data-testid="team"
-              onClick={() => onSelect(team.id)}
-              className={cn(
-                'mb-1 w-full cursor-pointer rounded-md px-2.5 py-2 text-left transition-colors',
-                selectedId === team.id ? 'bg-muted' : 'hover:bg-muted/50',
-              )}
-            >
-              <span className="block truncate text-sm font-medium text-foreground">
-                {team.name}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+          </SideSection>
+        </>
+      }
+    >
+      {(team) => <SideTitle>{team.name}</SideTitle>}
+    </SideList>
   );
 });

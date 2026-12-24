@@ -2,6 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page } from '@/components/core/Page';
+import { ListWithDetails } from '@/components/core/SideList';
 import { EmptyState } from '@/components/ui/tabs';
 import { SpaceDetails } from '@/components/workstation/SpaceDetails';
 import { WorkstationList } from '@/components/workstation/WorkstationList';
@@ -19,21 +20,22 @@ const WorkstationsPage = observer(() => {
 
   return (
     <Page queries={[workstations]} className="h-full">
-      <div className="flex h-full overflow-hidden">
-        <WorkstationList
-          title={t('workstations.allWorkstations')}
-          workstations={workstations.items}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-        />
-        <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          {selected ? (
-            <SpaceDetails ws={selected} />
-          ) : (
-            <EmptyState>{t('workstations.selectSpace')}</EmptyState>
-          )}
-        </div>
-      </div>
+      <ListWithDetails
+        list={
+          <WorkstationList
+            title={t('workstations.allWorkstations')}
+            workstations={workstations.items}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+          />
+        }
+      >
+        {selected ? (
+          <SpaceDetails ws={selected} />
+        ) : (
+          <EmptyState>{t('workstations.selectSpace')}</EmptyState>
+        )}
+      </ListWithDetails>
     </Page>
   );
 });

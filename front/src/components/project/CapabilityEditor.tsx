@@ -1,11 +1,13 @@
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { EmptyState, Tabs } from '@/components/ui/tabs';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ConfirmButton } from '@/components/ui/ConfirmButton';
+import { NameForm } from '@/components/core/NameForm';
+import { ListWithDetails, SideList, SideSection, SideTitle } from '@/components/core/SideList';
 import { Link } from 'react-router-dom';
 import { useAction } from '@/utils/useAction';
 import { Markdown } from '@/components/core/Markdown';
@@ -17,6 +19,7 @@ export type CapabilityKind = 'skills' | 'shortcuts';
 /** Ключи подписей: у сокращений свои — они не «способности». */
 const TEXTS = {
   skills: {
+    title: 'navigation.skills',
     created: 'config.skillCreated',
     createFailed: 'config.skillCreateFailed',
     deleted: 'config.skillDeleted',
@@ -27,6 +30,7 @@ const TEXTS = {
     contentPlaceholder: 'config.skillContentPlaceholder',
   },
   shortcuts: {
+    title: 'navigation.shortcuts',
     created: 'config.shortcutCreated',
     createFailed: 'config.shortcutCreateFailed',
     deleted: 'config.shortcutDeleted',
@@ -51,113 +55,6 @@ const textareaClass =
 // Страница во всю высоту (fullBleed): деталь занимает правую колонку и
 // прокручивается внутри неё; на узком экране редактор — на большую часть экрана.
 const detailClass = 'flex h-[70dvh] flex-col lg:h-[calc(100dvh-3rem)]';
-
-/** Список способностей слева: клик выбирает запись для правки справа; у каждой
- *  записи — удаление с подтверждением и переход к истории. */
-interface CapabilityListProps {
-  kind: CapabilityKind;
-  items: CatalogItem[];
-  selectedId: number | null;
-  onSelect: (id: number) => void;
-  onChanged: () => void;
-}
-
-const CapabilityList = observer(
-  ({ kind, items, selectedId, onSelect, onChanged }: CapabilityListProps) => {
-    const { t } = useTranslation();
-    const texts = TEXTS[kind];
-    const { act, busy } = useAction();
-    const [name, setName] = useState('');
-    const [confirming, setConfirming] = useState<CatalogItem | null>(null);
-
-    const create = async () => {
-      const trimmed = name.trim();
-      if (!trimmed) return;
-      if (!(await act(() => catalogApi.create(kind, trimmed), texts.created, texts.createFailed))) return;
-      setName('');
-      onChanged();
-    };
-
-    const remove = async (item: CatalogItem) => {
-      setConfirming(null);
-      if (await act(() => catalogApi.remove(kind, item.id), texts.deleted, texts.deleteFailed)) onChanged();
-    };
-
-    return (
-      <>
-        <div className="border-b border-border p-2">
-          <div className="mb-1 text-xs font-medium text-muted-foreground">{t(texts.newLabel)}</div>
-          <div className="flex flex-col gap-1.5">
-            <Input
-              placeholder={t('config.namePlaceholder')}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void create();
-              }}
-            />
-            <Button size="sm" onClick={create} disabled={busy || !name.trim()}>
-              {t('config.create')}
-            </Button>
-          </div>
-        </div>
-
-        {items.length === 0 ? (
-          <EmptyState>{t('config.catalogEmpty')}</EmptyState>
-        ) : (
-          <div className="flex-1 overflow-y-auto p-2">
-            {items.map((item) => (
-              <div
-                key={item.id}
-                className={cn(
-                  'mb-1 flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors',
-                  selectedId === item.id ? 'bg-muted' : 'hover:bg-muted/50',
-                )}
-              >
-                <button
-                  onClick={() => onSelect(item.id)}
-                  className={cn(
-                    'min-w-0 flex-1 truncate rounded-md px-1 py-1 text-left text-sm',
-                    selectedId === item.id
-                      ? 'font-semibold text-foreground'
-                      : 'text-foreground',
-                  )}
-                >
-                  {item.name}
-                </button>
-                <Link
-                  to={`/${kind}/${item.id}/history`}
-                  title={t('config.history')}
-                  className="shrink-0 text-xs link"
-                >
-                  {t('config.history')}
-                </Link>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="shrink-0"
-                  disabled={busy}
-                  onClick={() => setConfirming(item)}
-                >
-                  {t('config.delete')}
-                </Button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {confirming && (
-          <ConfirmDialog
-            title={t(texts.confirmTitle)}
-            message={t(texts.confirmMessage, { name: confirming.name })}
-            onConfirm={() => void remove(confirming)}
-            onCancel={() => setConfirming(null)}
-          />
-        )}
-      </>
-    );
-  },
-);
 
 /** Редактор выбранной записи справа: правка/просмотр содержимого и сохранение. */
 interface CapabilityDetailProps {
@@ -227,73 +124,91 @@ const CapabilityDetail = observer(
   },
 );
 
-/** Редактор каталога способностей: слева список-сайдбар записей (создание,
- *  выбор, удаление с подтверждением, переход к истории, «Удалённые»), справа —
+/** Редактор каталога способностей: слева список записей (создание, выбор,
+ *  удаление с подтверждением, переход к истории, «Удалённые»), справа —
  *  редактор выбранной записи (правка/просмотр, сохранение). */
-export const CapabilityEditor = observer(
-  ({ kind, items, deleted, onChanged }: CapabilityEditorProps) => {
-    const { t } = useTranslation();
-    const [selectedId, setSelectedId] = useState<number | null>(null);
+export const CapabilityEditor = observer(({ kind, items, deleted, onChanged }: CapabilityEditorProps) => {
+  const { t } = useTranslation();
+  const texts = TEXTS[kind];
+  const { act, busy } = useAction();
+  const [chosenId, setChosenId] = useState<number | null>(null);
+  // Выбранной записи нет (ещё не выбирали или удалили) — открыта первая.
+  const selected = items.find((item) => item.id === chosenId) ?? items[0];
 
-    // Автовыбор: при пустом списке — ничего, иначе держим выбор валидным
-    // (первая запись по умолчанию, после удаления выбранной — следующая).
-    useEffect(() => {
-      if (items.length === 0) {
-        setSelectedId(null);
-      } else if (selectedId == null || !items.some((item) => item.id === selectedId)) {
-        setSelectedId(items[0].id);
-      }
-    }, [items, selectedId]);
+  const run = async (action: () => Promise<unknown>, ok: string, fail: string) => {
+    const done = await act(action, ok, fail);
+    if (done) onChanged();
+    return done;
+  };
+  const historyLink = (item: CatalogItem) => (
+    <Link to={`/${kind}/${item.id}/history`} className="link shrink-0 text-xs">
+      {t('config.history')}
+    </Link>
+  );
 
-    const selected = items.find((item) => item.id === selectedId) ?? null;
-
-    return (
-      <div className="flex h-full overflow-hidden">
-        <div
-          aria-label={t(kind === 'shortcuts' ? 'navigation.shortcuts' : 'navigation.skills')}
-          className="flex w-64 shrink-0 flex-col border-r border-border bg-background sm:w-72"
-        >
-          <CapabilityList
-            kind={kind}
-            items={items}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-            onChanged={onChanged}
-          />
-          {deleted.length > 0 && (
-            <div className="border-t border-border p-2">
-              <div className="mb-1 text-xs font-medium text-muted-foreground">
-                {t('config.deleted')}
-              </div>
-              <div className="space-y-1">
+  return (
+    <ListWithDetails
+      list={
+        <SideList
+          label={t(texts.title)}
+          className="w-64 sm:w-72"
+          items={items}
+          selectedId={selected?.id ?? null}
+          onSelect={setChosenId}
+          testId={(item) => `capability-${item.id}`}
+          empty={t('config.catalogEmpty')}
+          header={
+            <SideSection>
+              <div className="text-xs font-medium text-muted-foreground">{t(texts.newLabel)}</div>
+              <NameForm
+                label={t('config.namePlaceholder')}
+                button={t('config.create')}
+                onSubmit={(name) => run(() => catalogApi.create(kind, name), texts.created, texts.createFailed)}
+              />
+            </SideSection>
+          }
+          actions={(item) => (
+            <>
+              {historyLink(item)}
+              <ConfirmButton
+                variant="ghost"
+                size="sm"
+                className="shrink-0"
+                disabled={busy}
+                name={item.name}
+                dialogTitle={t(texts.confirmTitle)}
+                dialogMessage={t(texts.confirmMessage, { name: item.name })}
+                onConfirm={() => run(() => catalogApi.remove(kind, item.id), texts.deleted, texts.deleteFailed)}
+              >
+                {t('config.delete')}
+              </ConfirmButton>
+            </>
+          )}
+          footer={
+            deleted.length > 0 && (
+              <div className="space-y-1 border-t border-border p-2 text-xs text-muted-foreground">
+                <div className="font-medium">{t('config.deleted')}</div>
                 {deleted.map((item) => (
-                  <div key={item.id} className="flex items-center gap-2 text-xs">
-                    <span className="text-muted-foreground line-through">{item.name}</span>
-                    <Link to={`/${kind}/${item.id}/history`} className="link">
-                      {t('config.history')}
-                    </Link>
+                  <div key={item.id} className="flex items-center gap-2">
+                    <span className="line-through">{item.name}</span>
+                    {historyLink(item)}
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+            )
+          }
+        >
+          {(item) => <SideTitle>{item.name}</SideTitle>}
+        </SideList>
+      }
+    >
+      {selected ? (
+        <div data-testid={`capability-details-${selected.id}`}>
+          <CapabilityDetail key={selected.id} kind={kind} item={selected} onChanged={onChanged} />
         </div>
-
-        <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          {selected ? (
-            <div data-testid={`capability-details-${selected.id}`}>
-              <CapabilityDetail
-                key={selected.id}
-                kind={kind}
-                item={selected}
-                onChanged={onChanged}
-              />
-            </div>
-          ) : (
-            <EmptyState>{t('config.selectItemToEdit')}</EmptyState>
-          )}
-        </div>
-      </div>
-    );
-  },
-);
+      ) : (
+        <EmptyState>{t('config.selectItemToEdit')}</EmptyState>
+      )}
+    </ListWithDetails>
+  );
+});

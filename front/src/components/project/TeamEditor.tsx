@@ -4,9 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta } from '@/components/ui/card';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
-import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { LoadedList } from '@/components/core/LoadedList';
+import { NameForm } from '@/components/core/NameForm';
 import { UserName } from '@/components/core/UserName';
 import { useLoad } from '@/utils/useLoad';
 import { useAction } from '@/utils/useAction';
@@ -31,9 +31,8 @@ export interface TeamEditorProps {
 export const TeamEditor = observer((props: TeamEditorProps) => {
   const { t } = useTranslation();
   const { team, users, canManage, onChanged, loadHistory = teamApi.history } = props;
-  const [name, setName] = useState(team.name);
   const [newUser, setNewUser] = useState('');
-  const { act, busy } = useAction();
+  const { act } = useAction();
   // Состав в истории меняется вместе с составом команды — перечитываем.
   const membersKey = team.members.map((m) => m.user_id).join(',');
   const history = useLoad(() => loadHistory(team.id), [team.id, membersKey, loadHistory], { keep: true });
@@ -41,7 +40,9 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
   const candidates = users.filter((u) => !team.hasMember(u.id));
 
   const run = async (action: () => Promise<unknown>, ok: string, fail = 'teams.changeError') => {
-    if (await act(action, ok, fail)) onChanged();
+    const done = await act(action, ok, fail);
+    if (done) onChanged();
+    return done;
   };
 
   const add = () => {
@@ -51,34 +52,14 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
     );
   };
 
-  const saveName = async () => {
-    const trimmed = name.trim();
-    if (!trimmed || trimmed === team.name) return;
-    await run(() => teamApi.rename(team.id, trimmed), 'teams.renamed', 'teams.renameError');
-  };
+  const rename = (name: string) =>
+    run(() => teamApi.rename(team.id, name), 'teams.renamed', 'teams.renameError');
 
   return (
     <div className="max-w-2xl space-y-2.5" data-testid={`team-details-${team.id}`}>
       {canManage ? (
-        <div className="mb-4 flex items-center gap-2">
-          <Input
-            className="max-w-72"
-            aria-label={t('teams.name')}
-            placeholder={t('teams.name')}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void saveName();
-            }}
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void saveName()}
-            disabled={busy || !name.trim() || name.trim() === team.name}
-          >
-            {t('teams.saveName')}
-          </Button>
+        <div className="mb-4">
+          <NameForm label={t('teams.name')} button={t('teams.saveName')} current={team.name} onSubmit={rename} />
         </div>
       ) : (
         <h1 className="text-lg font-semibold text-foreground">{team.name}</h1>

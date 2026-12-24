@@ -1,12 +1,11 @@
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { SideList, SideSection, SideTitle } from '@/components/core/SideList';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { EmptyState } from '@/components/ui/tabs';
-import { cn } from '@/lib/utils';
 import { projectApi, type Project, type Team } from '@/models/project';
 import { useAction } from '@/utils/useAction';
 
@@ -32,7 +31,8 @@ export const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: 
   const team = teams.length === 1 ? String(teams[0].id) : chosenTeam;
   const ready = !!name.trim() && !!team && !busy;
 
-  const create = async () => {
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
     if (!ready) return;
     await act(
       async () => {
@@ -49,16 +49,13 @@ export const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: 
     return <p className="text-xs text-muted-foreground">{t('projects.noTeamToCreate')}</p>;
   }
   return (
-    <div className="flex flex-col gap-1.5">
+    <form className="flex flex-col gap-1.5" onSubmit={create}>
       <Input
         className="w-full flex-none"
         placeholder={t('projects.namePlaceholder')}
         aria-label={t('projects.namePlaceholder')}
         value={name}
         onChange={(e) => setName(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') void create();
-        }}
       />
       {teams.length > 1 && (
         <Select
@@ -74,10 +71,10 @@ export const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: 
           ))}
         </Select>
       )}
-      <Button size="sm" onClick={create} disabled={!ready}>
+      <Button type="submit" size="sm" disabled={!ready}>
         {t('projects.addProject')}
       </Button>
-    </div>
+    </form>
   );
 };
 
@@ -95,48 +92,40 @@ export const ProjectList = observer((props: ProjectListProps) => {
   );
 
   return (
-    <div
-      aria-label={t('navigation.projects')}
-      className={cn('flex shrink-0 flex-col border-r border-border bg-background', className)}
+    <SideList
+      label={t('navigation.projects')}
+      className={className}
+      items={visible}
+      selectedId={selectedId}
+      onSelect={onSelect}
+      testId={(p) => `project-row-${p.id}`}
+      empty={t(projects.length === 0 ? 'projects.empty' : 'projects.notFound')}
+      header={
+        <>
+          <SideSection>
+            <ProjectCreate teams={createTeams} onCreated={onCreated} />
+          </SideSection>
+          <SideSection>
+            <Input
+              className="w-full"
+              placeholder={t('projects.searchPlaceholder')}
+              aria-label={t('projects.searchPlaceholder')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </SideSection>
+        </>
+      }
     >
-      <div className="border-b border-border p-2">
-        <ProjectCreate teams={createTeams} onCreated={onCreated} />
-      </div>
-      <div className="border-b border-border p-2">
-        <Input
-          className="w-full"
-          placeholder={t('projects.searchPlaceholder')}
-          aria-label={t('projects.searchPlaceholder')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
-      {projects.length === 0 ? (
-        <EmptyState>{t('projects.empty')}</EmptyState>
-      ) : visible.length === 0 ? (
-        <EmptyState>{t('projects.notFound')}</EmptyState>
-      ) : (
-        <div className="flex-1 overflow-y-auto p-2">
-          {visible.map((p) => (
-            <button
-              key={p.id}
-              data-testid={`project-row-${p.id}`}
-              aria-current={selectedId === p.id ? 'true' : undefined}
-              onClick={() => onSelect(p.id)}
-              className={cn(
-                'mb-1 flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors',
-                selectedId === p.id ? 'bg-muted' : 'hover:bg-muted/50',
-              )}
-            >
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium text-foreground">{p.name}</span>
-                <span className="block truncate text-xs text-muted-foreground">{teamName(p) || '—'}</span>
-              </span>
-              {p.frozen && <Badge variant="warn">{t('projects.frozen')}</Badge>}
-            </button>
-          ))}
+      {(p) => (
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 flex-1">
+            <SideTitle>{p.name}</SideTitle>
+            <span className="block truncate text-xs text-muted-foreground">{teamName(p) || '—'}</span>
+          </span>
+          {p.frozen && <Badge variant="warn">{t('projects.frozen')}</Badge>}
         </div>
       )}
-    </div>
+    </SideList>
   );
 });

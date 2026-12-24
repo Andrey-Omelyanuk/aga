@@ -1,11 +1,12 @@
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { EmptyState } from '@/components/ui/tabs';
+import { NameForm } from '@/components/core/NameForm';
+import { SideList, SideSection, SideTitle } from '@/components/core/SideList';
 import { UserName } from '@/components/core/UserName';
 import { AgentEditor } from '@/components/project/AgentEditor';
 import { User } from '@/models/core';
@@ -18,7 +19,6 @@ import {
   type Llm,
   type McpServer,
 } from '@/models/project';
-import { cn } from '@/lib/utils';
 import { useAction } from '@/utils/useAction';
 
 export interface UserListProps {
@@ -37,19 +37,17 @@ export const UserList = observer(
   ({ users, selectedId, onSelect, isAdmin, onChanged }: UserListProps) => {
     const { t } = useTranslation();
     const { act } = useAction();
-    const [botName, setBotName] = useState('');
     const [userName, setUserName] = useState('');
     const [userPassword, setUserPassword] = useState('');
 
-    const createBot = async () => {
-      const name = botName.trim();
-      if (!name) return;
-      if (!(await act(() => userApi.createBot(name), 'users.botCreated', 'users.botCreateError'))) return;
-      setBotName('');
-      onChanged();
+    const createBot = async (name: string) => {
+      const done = await act(() => userApi.createBot(name), 'users.botCreated', 'users.botCreateError');
+      if (done) onChanged();
+      return done;
     };
 
-    const createUser = async () => {
+    const createUser = async (e: FormEvent) => {
+      e.preventDefault();
       const name = userName.trim();
       if (!name || !userPassword) return;
       const create = () => userApi.createUser(name, userPassword);
@@ -60,87 +58,59 @@ export const UserList = observer(
     };
 
     return (
-      <div
-        aria-label={t('navigation.users')}
-        className="flex w-56 shrink-0 flex-col border-r border-border bg-background sm:w-64"
+      <SideList
+        label={t('navigation.users')}
+        items={users}
+        selectedId={selectedId}
+        onSelect={onSelect}
+        testId={() => 'user'}
+        empty={t('config.personnelEmpty')}
+        header={
+          isAdmin && (
+            <SideSection>
+              <form className="flex flex-col gap-1.5" onSubmit={createUser}>
+                <Input
+                  className="flex-none"
+                  placeholder={t('users.newUserName')}
+                  aria-label={t('users.newUserName')}
+                  value={userName}
+                  onChange={(e) => setUserName(e.target.value)}
+                />
+                <Input
+                  className="flex-none"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={t('users.newUserPassword')}
+                  aria-label={t('users.newUserPassword')}
+                  value={userPassword}
+                  onChange={(e) => setUserPassword(e.target.value)}
+                />
+                <Button type="submit" size="sm" disabled={!userName.trim() || !userPassword}>
+                  {t('users.createUser')}
+                </Button>
+              </form>
+              <NameForm label={t('users.newBotName')} button={t('users.createBot')} onSubmit={createBot} />
+            </SideSection>
+          )
+        }
       >
-        {isAdmin && (
-          <div className="space-y-2 border-b border-border p-2">
-            <div className="flex flex-col gap-1.5">
-              <Input
-                placeholder={t('users.newUserName')}
-                aria-label={t('users.newUserName')}
-                value={userName}
-                onChange={(e) => setUserName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void createUser();
-                }}
-              />
-              <Input
-                type="password"
-                placeholder={t('users.newUserPassword')}
-                aria-label={t('users.newUserPassword')}
-                value={userPassword}
-                onChange={(e) => setUserPassword(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void createUser();
-                }}
-              />
-              <Button
-                size="sm"
-                onClick={createUser}
-                disabled={!userName.trim() || !userPassword}
-              >
-                {t('users.createUser')}
-              </Button>
+        {(u) => (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <SideTitle>
+                <UserName name={u.name} kind={u.kind} />
+              </SideTitle>
+              <span className="flex shrink-0 gap-1">
+                {u.is_super_user && <Badge variant="warn">{t('users.admin')}</Badge>}
+                {!u.active && <Badge variant="warn">{t('users.inactive')}</Badge>}
+              </span>
             </div>
-            <div className="flex flex-col gap-1.5">
-              <Input
-                placeholder={t('users.newBotName')}
-                aria-label={t('users.newBotName')}
-                value={botName}
-                onChange={(e) => setBotName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void createBot();
-                }}
-              />
-              <Button size="sm" onClick={createBot} disabled={!botName.trim()}>
-                {t('users.createBot')}
-              </Button>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              #{u.id} · {t(u.isBot ? 'users.kindBot' : 'users.kindHuman')}
             </div>
-          </div>
+          </>
         )}
-        {users.length === 0 ? (
-          <EmptyState>{t('config.personnelEmpty')}</EmptyState>
-        ) : (
-          <div className="flex-1 overflow-y-auto p-2">
-            {users.map((u) => (
-              <button
-                key={u.id}
-                data-testid="user"
-                onClick={() => onSelect(u.id)}
-                className={cn(
-                  'mb-1 w-full cursor-pointer rounded-md px-2.5 py-2 text-left transition-colors',
-                  selectedId === u.id ? 'bg-muted' : 'hover:bg-muted/50',
-                )}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-medium text-foreground">
-                    <UserName name={u.name} kind={u.kind} />
-                  </span>
-                  <span className="flex shrink-0 gap-1">
-                    {u.is_super_user && <Badge variant="warn">{t('users.admin')}</Badge>}
-                    {!u.active && <Badge variant="warn">{t('users.inactive')}</Badge>}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-[11px] text-muted-foreground">
-                  #{u.id} · {t(u.isBot ? 'users.kindBot' : 'users.kindHuman')}
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      </SideList>
     );
   },
 );
