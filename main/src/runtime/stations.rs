@@ -225,12 +225,9 @@ impl RuntimeStations {
     /// Записать в окружение станции свежие переменные и секреты проекта чата
     /// (на сам под их кладёт перезапуск). Возвращает переменные, которых в
     /// проекте больше нет, и пометку о затёртых значениях других проектов.
-    /// Чат без проекта — окружение не меняется.
     async fn refresh_env(&self, ws_id: i64) -> Result<(Vec<String>, String), BoxError> {
         let store = &self.runtime.chat_store;
-        let Some(project) = store.project_id_for_chat(self.chat_id).await? else {
-            return Ok((Vec::new(), String::new()));
-        };
+        let project = self.chat_project().await?.id;
         let platform = &self.runtime.platform;
         let vars = platform.project_vars_for(project, true).await?;
         let mut replaced = Vec::new();
@@ -266,11 +263,10 @@ impl RuntimeStations {
         note
     }
 
-    /// Проект текущего чата; `why` — почему без него нельзя (для отказа).
-    pub(super) async fn chat_project(&self, why: &str) -> Result<Project, BoxError> {
-        let store = &self.runtime.chat_store;
-        let id = store.project_id_for_chat(self.chat_id).await?;
-        let id = id.ok_or_else(|| format!("у чата нет проекта — {why}"))?;
+    /// Проект текущего чата.
+    pub(super) async fn chat_project(&self) -> Result<Project, BoxError> {
+        let chat = self.runtime.chat_store.get_chat(self.chat_id).await?;
+        let id = chat.ok_or("чата нет")?.project_id;
         let project = self.runtime.platform.get_project(id).await?;
         Ok(project.ok_or("проекта чата нет")?)
     }
@@ -484,10 +480,7 @@ impl RuntimeStations {
         var: &str,
         secret: bool,
     ) -> Result<String, BoxError> {
-        let project = self
-            .chat_project("переменных и секретов проекта нет")
-            .await?
-            .id;
+        let project = self.chat_project().await?.id;
         let platform = &self.runtime.platform;
         let value = match (platform.project_var_value(project, var).await?, secret) {
             (Some((value, is_secret)), _) if is_secret == secret => Ok(value),

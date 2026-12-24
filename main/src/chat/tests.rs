@@ -72,8 +72,8 @@ async fn session_project_is_direct() {
     // Проект чата (и его нитей) достаётся напрямую из sessions.
     let first = store.open_session(1, Some("s1"), user).await.unwrap();
     let second = store.open_session(2, Some("s2"), user).await.unwrap();
-    assert_eq!(store.project_id_for_chat(first.id).await.unwrap(), Some(1));
-    assert_eq!(store.project_id_for_chat(second.id).await.unwrap(), Some(2));
+    assert_eq!(first.project_id, 1);
+    assert_eq!(second.project_id, 2);
 }
 
 async fn chat_fixture() -> (ChatStore, i64) {

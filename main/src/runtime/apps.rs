@@ -54,9 +54,7 @@ impl RuntimeStations {
 
     /// Проект чата, чьи публикации можно менять: есть и не заморожен.
     async fn apps_project(&self) -> Result<Project, BoxError> {
-        let project = self
-            .chat_project("публикуют и снимают приложения в чате их проекта")
-            .await?;
+        let project = self.chat_project().await?;
         if project.frozen {
             return Err("проект заморожен — его публикации не меняются".into());
         }

@@ -6,7 +6,7 @@
 //! 403) создаёт чат и ничего не занимает и не разворачивает — станцию под
 //! работу выбирает агент. Закрытие (`close_session`, только владелец или
 //! суперпользователь локального режима) закрывает чат.
-//! Проект чата — `project_id_for_chat` (корень → `sessions.project_id`).
+//! Проект чата, в том числе нити, — `Chat::project_id` (у корня — из сессии).
 
 use super::chats::add_participant;
 use super::*;
@@ -62,11 +62,6 @@ impl ChatStore {
         }
         self.close_chat(chat_id).await?;
         Ok(())
-    }
-
-    /// Проект чата (у нити — проект корневого чата).
-    pub async fn project_id_for_chat(&self, chat_id: i64) -> Result<Option<i64>, sqlx::Error> {
-        Ok(self.get_chat(chat_id).await?.map(|chat| chat.project_id))
     }
 
     /// Чат проекта для уведомлений: первый открытый по id. В закрытом никто

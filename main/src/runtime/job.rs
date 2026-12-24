@@ -179,11 +179,11 @@ impl AgentRuntime {
     }
 
     /// Заметка агенту о проекте чата: где его git-репозиторий в ядре. Нет
-    /// проекта, git или адреса ядра для станций — заметки нет.
+    /// git или адреса ядра для станций — заметки нет.
     async fn project_note(&self, chat_id: i64) -> Option<String> {
         self.station_core_url.as_ref()?;
-        let project_id = self.chat_store.project_id_for_chat(chat_id).await.ok()??;
-        let project = self.platform.get_project(project_id).await.ok()??;
+        let chat = self.chat_store.get_chat(chat_id).await.ok()??;
+        let project = self.platform.get_project(chat.project_id).await.ok()??;
         if !project.has_git {
             return None;
         }

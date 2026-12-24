@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::stations::{required, RuntimeStations};
 use crate::agent::BoxError;
 use crate::git_host::{check_branch, public_url, External, GitError};
-use crate::platform::{Project, ProjectAction};
+use crate::platform::ProjectAction;
 use crate::workstation::{str_arg, EXTERNAL_TOOLS};
 
 /// Причина сбоя для модели: без токена из адреса и с тем, что делать дальше.
@@ -61,7 +61,7 @@ impl RuntimeStations {
         if !self.is_admin {
             return None;
         }
-        let project = self.external_project().await.ok()?;
+        let project = self.chat_project().await.ok()?;
         let external = External::of(&project).ok()?;
         Some(format!(
             "Оригинал проекта — внешний репозиторий {}. Ветки между ядром и оригиналом переносишь \
@@ -72,13 +72,8 @@ impl RuntimeStations {
         ))
     }
 
-    async fn external_project(&self) -> Result<Project, BoxError> {
-        self.chat_project("с внешним репозиторием работают в чате его проекта")
-            .await
-    }
-
     async fn external_repo(&self) -> Result<String, BoxError> {
-        let project = self.external_project().await?;
+        let project = self.chat_project().await?;
         let external = External::of(&project)?;
         let git = &self.runtime.git;
         let theirs = git
@@ -124,7 +119,7 @@ impl RuntimeStations {
     async fn push_external(&self, args: &Value) -> Result<String, BoxError> {
         let branch = required(args, "branch", "ветка ядра")?;
         check_branch(branch)?;
-        let project = self.external_project().await?;
+        let project = self.chat_project().await?;
         let external = External::of(&project)?;
         self.runtime
             .git
@@ -145,7 +140,7 @@ impl RuntimeStations {
         for name in [branch, into] {
             check_branch(name)?;
         }
-        let project = self.external_project().await?;
+        let project = self.chat_project().await?;
         if project.frozen {
             return Err("проект заморожен — его git не меняется".into());
         }
