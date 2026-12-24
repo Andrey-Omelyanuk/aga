@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { getCurrentLanguage, changeLanguage } from './config';
+import i18n, { changeLanguage } from './config';
 
 describe('i18n config', () => {
   beforeEach(() => {
@@ -7,18 +7,18 @@ describe('i18n config', () => {
   });
 
   it('defaults to Russian', () => {
-    expect(getCurrentLanguage()).toBe('ru');
+    expect(i18n.language).toBe('ru');
   });
 
   it('switches language and persists to localStorage', () => {
     changeLanguage('en');
-    expect(getCurrentLanguage()).toBe('en');
+    expect(i18n.language).toBe('en');
     expect(localStorage.getItem('aga_lang')).toBe('en');
   });
 
   it('loads saved language from localStorage', () => {
     localStorage.setItem('aga_lang', 'en');
     window.location.reload();
-    expect(getCurrentLanguage()).toBe('en');
+    expect(i18n.language).toBe('en');
   });
 });

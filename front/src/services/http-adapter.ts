@@ -2,93 +2,63 @@ import { Adapter, Filter, Model, Query, RequestConfig, ID } from 'mobx-model-ui'
 
 import http from './http';
 
+const upload = (config?: RequestConfig) => ({ onUploadProgress: config?.onUploadProgress as any });
+const abortable = (config?: RequestConfig) => ({ signal: config?.controller?.signal });
+
 export class HttpAdapter<M extends Model> extends Adapter<M> {
   readonly endpoint: string;
 
-  constructor(endpoint?: string) {
+  constructor(endpoint = '') {
     super();
     // Без trailing slash: ядро (Axum) матчит маршруты точно (/projects,
     // /projects/:id, /chats/:id/messages), в отличие от Django-эталона.
-    this.endpoint = endpoint ?? '';
+    this.endpoint = endpoint;
   }
 
-  private url(id?: ID, name?: string): string {
-    let path = this.endpoint;
-    if (id !== undefined) path += `/${id}`;
-    if (name !== undefined) path += `/${name}`;
-    return path;
+  private url(...parts: Array<ID | string>): string {
+    return [this.endpoint, ...parts].join('/');
   }
 
   async create(rawData: any, config?: RequestConfig): Promise<any> {
-    const response = await http.post(this.url(), rawData, {
-      onUploadProgress: config?.onUploadProgress as any,
-    });
-    return response.data;
+    return (await http.post(this.url(), rawData, upload(config))).data;
   }
 
   async update(id: ID, onlyChangedRawData: any, config?: RequestConfig): Promise<any> {
-    const response = await http.patch(this.url(id), onlyChangedRawData, {
-      onUploadProgress: config?.onUploadProgress as any,
-    });
-    return response.data;
+    return (await http.patch(this.url(id), onlyChangedRawData, upload(config))).data;
   }
 
-  async delete(id: ID, _config?: RequestConfig): Promise<void> {
+  async delete(id: ID): Promise<void> {
     await http.delete(this.url(id));
   }
 
   async action(id: ID, name: string, kwargs: Record<string, any>, config?: RequestConfig): Promise<any> {
-    const response = await http.post(this.url(id, name), kwargs, {
-      onUploadProgress: config?.onUploadProgress as any,
-    });
-    return response.data;
+    return (await http.post(this.url(id, name), kwargs, upload(config))).data;
   }
 
   async modelAction(name: string, kwargs: Record<string, any>, config?: RequestConfig): Promise<any> {
-    const response = await http.post(this.url(undefined, name), kwargs, {
-      onUploadProgress: config?.onUploadProgress as any,
-    });
-    return response.data;
+    return (await http.post(this.url(name), kwargs, upload(config))).data;
   }
 
   async get(id: ID, config?: RequestConfig): Promise<any> {
-    const response = await http.get(this.url(id), {
-      signal: config?.controller?.signal,
-    });
-    return response.data;
-  }
-
-  async find(query: Query<M>, config?: RequestConfig): Promise<any> {
-    const queryParams = this.getURLSearchParams(query);
-    const response = await http.get(`${this.url()}?${queryParams.toString()}`, {
-      signal: config?.controller?.signal,
-    });
-    return response.data;
+    return (await http.get(this.url(id), abortable(config))).data;
   }
 
   async load(query: Query<M>, config?: RequestConfig): Promise<any[]> {
-    const queryParams = this.getURLSearchParams(query);
-    const response = await http.get(`${this.url()}?${queryParams.toString()}`, {
-      signal: config?.controller?.signal,
-    });
-    return response.data;
+    return (await http.get(`${this.url()}?${this.getURLSearchParams(query)}`, abortable(config))).data;
   }
 
-  async getTotalCount(filter: Filter | undefined, config?: RequestConfig): Promise<number> {
-    const searchParams = filter ? filter.URLSearchParams : new URLSearchParams();
-    const response = await http.get(`${this.url()}count/?${searchParams.toString()}`, {
-      signal: config?.controller?.signal,
-    });
-    return response.data;
+  async find(query: Query<M>, config?: RequestConfig): Promise<any> {
+    return this.load(query, config);
   }
 
-  async getDistinct(filter: Filter, field: string, config?: RequestConfig): Promise<any[]> {
-    const searchParams = filter ? filter.URLSearchParams : new URLSearchParams();
-    searchParams.set('__distinct', field);
-    const response = await http.get(`${this.url()}distinct/?${searchParams.toString()}`, {
-      signal: config?.controller?.signal,
-    });
-    return response.data;
+  // Подсчёта и уникальных значений в API ядра нет: страниц по номерам
+  // (QueryPage) и списков значений (QueryDistinct) клиент не использует.
+  getTotalCount(_filter: Filter): Promise<number> {
+    throw new Error('getTotalCount: API ядра не считает записи');
+  }
+
+  getDistinct(_filter: Filter, _field: string): Promise<any[]> {
+    throw new Error('getDistinct: API ядра не отдаёт уникальные значения');
   }
 
   getURLSearchParams(query: Query<M>): URLSearchParams {

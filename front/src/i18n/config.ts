@@ -28,6 +28,4 @@ export const changeLanguage = (lang: string) => {
   localStorage.setItem(STORAGE_KEY, lang);
 };
 
-export const getCurrentLanguage = () => i18n.language;
-
 export default i18n;

@@ -4,16 +4,6 @@ import http from './http';
 import me from './me';
 import { wsUrl } from './endpoints';
 
-/** Адрес centrifugo: `window.PUBSUB_ENDPOINT` (подставляется при старте
- *  контейнера, как API_ENDPOINT) или fallback — `pub-sub.<домен стенда>`
- *  на порту страницы, `wss` на https-странице. */
-export function pubSubUrl(
-  loc: Pick<Location, 'protocol' | 'port'> & Partial<Pick<Location, 'hostname'>> = location,
-  override: unknown = (window as any)?.PUBSUB_ENDPOINT,
-): string {
-  return wsUrl(loc, override);
-}
-
 // Канал обновлений чата: один общий для всех аутентифицированных (см. историю
 // chat-websocket-centrifuge). Пока без пер-чатовых каналов.
 const CHANNEL = 'common';
@@ -30,7 +20,7 @@ class PubSub {
 
   private connect(): void {
     if (this.centrifuge) return;
-    this.centrifuge = new Centrifuge(pubSubUrl(), {
+    this.centrifuge = new Centrifuge(wsUrl(), {
       getToken: async () => {
         try {
           const response = await http.get('/connection-jwt/');

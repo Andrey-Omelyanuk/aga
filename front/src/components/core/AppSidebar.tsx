@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ChatList } from '@/components/chat/ChatList';
-import { SelectInput } from '@/components/core/inputs';
+import { SelectInput } from '@/components/core/inputs/SelectInput';
 import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
 import me from '@/services/me';

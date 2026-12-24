@@ -52,7 +52,6 @@ vi.mock('@/models/chat', async (importOriginal) => ({
     threads: any[] = [];
     action = vi.fn();
     create = vi.fn();
-    participantName = (id: number) => this.participants.find((p: any) => p.id === id)?.name ?? `#${id}`;
   },
   loadChatDetail: vi.fn(),
 }));
@@ -189,13 +188,8 @@ function threadChat(): any {
   });
 }
 
-function makeChat(data: any): any {
-  return {
-    ...data,
-    participantName: (id: number) =>
-      data.participants?.find((p: any) => p.id === id)?.name ?? `#${id}`,
-  };
-}
+/** Деталь чата: тестам нужны не все поля модели. */
+const makeChat = (data: object): any => data;
 
 beforeEach(() => {
   vi.mocked(loadChatDetail).mockReset();

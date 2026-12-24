@@ -1,55 +1,32 @@
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
+import { changeLanguage } from '@/i18n/config';
 
-/**
- * Language switcher component for toggling between English and Russian.
- * Persists language choice in localStorage and provides visual feedback
- * for the currently active language.
- */
+/** Язык интерфейса; выбор переживает перезагрузку страницы. */
 export function LanguageSwitcher() {
   const { i18n } = useTranslation();
-  const [currentLang, setCurrentLang] = useState(i18n.language);
+  const [current, setCurrent] = useState(i18n.language);
 
   useEffect(() => {
-    const handleLanguageChanged = (lng: string) => {
-      setCurrentLang(lng);
-    };
-    
-    i18n.on('languageChanged', handleLanguageChanged);
-    
-    return () => {
-      i18n.off('languageChanged', handleLanguageChanged);
-    };
+    i18n.on('languageChanged', setCurrent);
+    return () => i18n.off('languageChanged', setCurrent);
   }, [i18n]);
-
-  const handleLanguageChange = (lang: string) => {
-    i18n.changeLanguage(lang);
-    localStorage.setItem('aga_lang', lang);
-  };
 
   return (
     <div className="flex gap-1" data-testid="language-switcher">
-      <Button
-        variant={currentLang === 'en' ? 'primary' : 'ghost'}
-        aria-pressed={currentLang === 'en'}
-        size="sm"
-        onClick={() => handleLanguageChange('en')}
-        className="px-3"
-        data-testid="lang-en"
-      >
-        EN
-      </Button>
-      <Button
-        variant={currentLang === 'ru' ? 'primary' : 'ghost'}
-        aria-pressed={currentLang === 'ru'}
-        size="sm"
-        onClick={() => handleLanguageChange('ru')}
-        className="px-3"
-        data-testid="lang-ru"
-      >
-        RU
-      </Button>
+      {['en', 'ru'].map((lang) => (
+        <Button
+          key={lang}
+          variant={current === lang ? 'primary' : 'ghost'}
+          aria-pressed={current === lang}
+          size="sm"
+          onClick={() => changeLanguage(lang)}
+          data-testid={`lang-${lang}`}
+        >
+          {lang.toUpperCase()}
+        </Button>
+      ))}
     </div>
   );
 }

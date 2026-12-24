@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { UserName } from '@/components/core/UserName';
 import { toaster } from '@/utils/toaster';
-import { formatDateTime } from '@/utils';
+import { formatDateTime } from '@/utils/dates';
 import { teamApi, type Team, type TeamHistoryEntry } from '@/models/project';
 import type { User } from '@/models/core';
 

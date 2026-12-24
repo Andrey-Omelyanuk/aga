@@ -3,7 +3,6 @@ import { isAxiosError } from 'axios';
 import { observer } from 'mobx-react-lite';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Link } from '@/components/ui/link';
 import me from '@/services/me';
 
 /** Отправка формы входа: повторный клик не уходит, отказ — текстом под полями. */
@@ -161,9 +160,9 @@ const LoginPage = observer(() => {
           </div>
           {me.local_enabled && <SignInForm />}
           {me.sso_enabled && (
-            <Link href={me.loginUrl}>
-              <Button variant={me.local_enabled ? 'outline' : 'primary'}>Войти через SSO</Button>
-            </Link>
+            <Button asChild variant={me.local_enabled ? 'outline' : 'primary'}>
+              <a href={me.loginUrl}>Войти через SSO</a>
+            </Button>
           )}
         </>
       )}

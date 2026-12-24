@@ -111,11 +111,6 @@ class Me {
     if (user && this.isAuthenticated) this.scheduleRefresh();
   }
 
-  // Вход через SSO (Keycloak) — редирект на authorize-эндпоинт ядра.
-  login(): void {
-    window.location.href = this.loginUrl;
-  }
-
   // Локальный вход по логину/паролю (своя страница входа). Токены сохраняются
   // в localStorage, затем подтягивается текущий пользователь (/users/me).
   async loginLocal(username: string, password: string): Promise<void> {

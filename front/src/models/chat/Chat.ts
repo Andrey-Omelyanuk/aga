@@ -113,14 +113,6 @@ export class Chat extends Model {
   @field() workers: ChatParticipant[] = [];
   /** Может ли текущий пользователь сюда писать. */
   @field() can_write: boolean = true;
-
-  get isOpen(): boolean {
-    return this.state === 'OPEN';
-  }
-
-  participantName(id: number): string {
-    return this.participants.find((p) => p.id === id)?.name ?? `#${id}`;
-  }
 }
 
 // GET /chats/:id возвращает обёртку {chat, messages, participants, threads}, а

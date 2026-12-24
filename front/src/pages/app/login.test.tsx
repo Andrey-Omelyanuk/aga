@@ -119,6 +119,7 @@ describe('страница входа: первый админ', () => {
     authGet.mockResolvedValue(config({ sso_enabled: true, needs_admin: false }));
     await open();
     expect(button('Создать админа')).toBeUndefined();
-    expect(button('Войти через SSO')).toBeDefined();
+    const sso = [...box.querySelectorAll('a')].find((a) => a.textContent === 'Войти через SSO');
+    expect(sso?.getAttribute('href')).toBe(me.loginUrl);
   });
 });

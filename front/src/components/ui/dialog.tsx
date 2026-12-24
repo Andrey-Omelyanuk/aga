@@ -10,9 +10,7 @@ import { cn } from '@/lib/utils';
 // shadcn/ui Dialog (Radix): фокус внутри окна, Esc и клик по фону закрывают.
 
 export const Dialog = DialogPrimitive.Root;
-export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogPortal = DialogPrimitive.Portal;
-export const DialogClose = DialogPrimitive.Close;
 
 export const DialogOverlay = forwardRef<
   ElementRef<typeof DialogPrimitive.Overlay>,
