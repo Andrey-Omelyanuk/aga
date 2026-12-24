@@ -15,10 +15,10 @@
 //! в рантайме строка «В чате ты — @имя…» (имя пользователя, от которого пишет
 //! агент: иначе маленькие модели считают `@имя` в вопросе кем-то другим и
 //! пересылают вопрос людям) + `prompts/all-agents.md` + протокол режима
-//! (`prompts/tools-native.md` / `tools-text.md`) + список разрешённых
-//! инструментов; файлы встраиваются в бинарь (`include_str!`). Провал команды
-//! (код выхода ≠ 0) и отказ по списку инструментов — не ошибка прогона: текст
-//! уходит модели результатом (код выхода дописывается строкой `[exit code N]`).
+//! (`prompts/tools-native.md` / `tools-text.md`); файлы встраиваются в бинарь
+//! (`include_str!`). Команду агента исполняет bash; какие команды ему можно,
+//! решает ОС станции (`scope.rs`), а не ядро. Провал команды (код выхода ≠ 0) и
+//! отказ в станции — не ошибка прогона: текст уходит модели результатом (код выхода дописывается строкой `[exit code N]`).
 //! Команда ограничена по времени (env `AGA_COMMAND_TIMEOUT_SECS`, 600): в
 //! воркстейшне её оборачивает `timeout -s KILL` внутри станции, локальный
 //! `kubectl exec` убивается с запасом 5 с (`kill_on_drop`), модель
@@ -34,7 +34,6 @@
 //! `tool_specs` на прогон (см. ниже).
 
 mod actions;
-mod allowlist;
 mod exec;
 mod mcp_session;
 mod output;
@@ -51,7 +50,6 @@ use crate::shell::quote;
 use crate::trace::TraceStore;
 use crate::workstation::{Placement, Stations};
 use actions::{native_actions, offered_tools, Action};
-use allowlist::command_allowed;
 use mcp_session::McpSession;
 use output::{for_model, format_output};
 use regex::Regex;
@@ -240,18 +238,13 @@ impl Agent {
         self
     }
 
-    /// Системный промпт: правила агента (описание + скиллы), общая инструкция,
-    /// протокол инструментов по режиму и список разрешённых инструментов.
+    /// Системный промпт: правила агента (описание + скиллы), общая инструкция и
+    /// протокол инструментов по режиму.
     fn system_prompt(&self) -> String {
         let protocol = if self.role_config.llm.native_tools {
             NATIVE_TOOLS_PROMPT
         } else {
             TEXT_TOOLS_PROMPT
-        };
-        let tools = if self.role_config.tools.is_empty() {
-            "нет (только встроенные команды sh)".to_string()
-        } else {
-            self.role_config.tools.join(", ")
         };
         let identity = match &self.chat_name {
             Some(name) => format!(
@@ -265,7 +258,7 @@ impl Agent {
             None => identity,
         };
         format!(
-            "{}\n\n{identity}{}\n{}\nРазрешённые инструменты: {tools}.",
+            "{}\n\n{identity}{}\n{}",
             self.role_config.prompt.trim(),
             COMMON_PROMPT.trim(),
             protocol.trim()
@@ -580,8 +573,8 @@ impl Agent {
         })
     }
 
-    /// Инструмент `shell`: проверка списка инструментов, место команды
-    /// (станция из вызова), исполнение, трасса и шаг в чат. Отказ и провал
+    /// Инструмент `shell`: место команды (станция из вызова), исполнение,
+    /// трасса и шаг в чат. Отказ и провал
     /// команды — не ошибка прогона: текст уходит модели результатом, она может
     /// исправиться.
     async fn shell(
@@ -592,18 +585,9 @@ impl Agent {
         station: Option<String>,
         steps: Option<&StepSender>,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        let placed = match command_allowed(&self.role_config.tools, command) {
-            Err(word) => Err(format!(
-                "Команда отклонена: `{word}` нет в списке разрешённых инструментов ({}).",
-                self.role_config.tools.join(", ")
-            )),
-            Ok(()) => self
-                .placement(station.clone())
-                .await
-                .map_err(|reason| format!("Команда не выполнена: {reason}")),
-        };
-        let output = match placed {
-            Err(error) => {
+        let output = match self.placement(station.clone()).await {
+            Err(reason) => {
+                let error = format!("Команда не выполнена: {reason}");
                 self.trace_store
                     .add_entry(task_id, step, "error", &error, None)
                     .await?;
@@ -711,7 +695,7 @@ impl Agent {
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let secs = self.command_timeout.as_secs().max(1);
         let command = match place {
-            Some(_) => format!("exec timeout -s KILL {secs} sh -c {}", quote(command)),
+            Some(_) => format!("exec timeout -s KILL {secs} bash -c {}", quote(command)),
             None => command.to_string(),
         };
         let mut process = self.process(&command, false, place);

@@ -12,14 +12,15 @@ pub fn tool_specs(stations: bool) -> Vec<serde_json::Value> {
             "type": "function",
             "function": {
                 "name": "shell",
-                "description": "Выполнить команду POSIX sh на станции. Агент-админ работает на \
-                    любой станции от root (cwd /work); обычный агент — только в выданных ему папках \
-                    от пользователя станции aga. Пайпы, перенаправления и heredoc разрешены. \
+                "description": "Выполнить команду bash на станции: доступна любая программа, которая \
+                    там установлена. Агент-админ работает на любой станции от root (cwd /work); \
+                    обычный агент — в выданных ему папках от своего пользователя станции, без root. \
+                    Каждый вызов — новый bash: cd и переменные прошлого не сохраняются. \
                     Возвращает stdout, stderr и код выхода.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "description": "Команда или скрипт sh"},
+                        "command": {"type": "string", "description": "Команда или скрипт bash"},
                         "station": {"type": "string", "description": "Станция: ws-<номер>"}
                     },
                     "required": ["command", "station"]

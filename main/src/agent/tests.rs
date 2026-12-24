@@ -6,10 +6,9 @@ use crate::trace::TraceStore;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-fn role(tools: &[&str], api_url: Option<String>, native: bool) -> RoleConfig {
+fn role(api_url: Option<String>, native: bool) -> RoleConfig {
     RoleConfig {
         prompt: "промпт".to_string(),
-        tools: tools.iter().map(|s| s.to_string()).collect(),
         max_iterations: 4,
         llm: LlmConfig {
             model: Some("m".into()),
@@ -103,13 +102,8 @@ fn station_files_are_read_as_station_user_not_root() {
 async fn chat_name_tells_the_model_who_it_is() {
     let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
     let (store, file) = store().await;
-    let agent = Agent::with_executor(
-        role(&["echo"], Some(url), true),
-        LlmClient::new(),
-        store,
-        Executor::Sh,
-    )
-    .with_chat_name("@alice");
+    let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh)
+        .with_chat_name("@alice");
     agent.run("t-name", task(), None).await.unwrap();
     let bodies = bodies.lock().unwrap().clone();
     let system = bodies[0]["messages"][0]["content"]
@@ -132,12 +126,7 @@ async fn native_tool_call_runs_command_and_returns_output_to_model() {
     ])
     .await;
     let (store, file) = store().await;
-    let agent = Agent::with_executor(
-        role(&["echo", "cat"], Some(url), true),
-        LlmClient::new(),
-        store,
-        Executor::Sh,
-    );
+    let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let outcome = agent.run("t-native", task(), Some(tx)).await.unwrap();
     match outcome {
@@ -178,13 +167,8 @@ async fn hanging_command_is_cut_by_timeout_and_reported_to_model() {
     ])
     .await;
     let (store, file) = store().await;
-    let agent = Agent::with_executor(
-        role(&["sleep"], Some(url), true),
-        LlmClient::new(),
-        store,
-        Executor::Sh,
-    )
-    .with_command_timeout(Duration::from_millis(300));
+    let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh)
+        .with_command_timeout(Duration::from_millis(300));
     let started = Instant::now();
     let outcome = agent.run("t-timeout", task(), None).await.unwrap();
     // Предел + запас на завершение, но не 30 с сна.
@@ -222,7 +206,7 @@ async fn long_output_is_truncated_for_model_but_kept_in_trace() {
     .await;
     let (store, file) = store().await;
     let agent = Agent::with_executor(
-        role(&["seq"], Some(url), true),
+        role(Some(url), true),
         LlmClient::new(),
         store.clone(),
         Executor::Sh,
@@ -267,12 +251,7 @@ async fn failed_commands_go_back_to_model() {
     ])
     .await;
     let (store, file) = store().await;
-    let agent = Agent::with_executor(
-        role(&["ls"], Some(url), true),
-        LlmClient::new(),
-        store,
-        Executor::Sh,
-    );
+    let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh);
     let outcome = agent.run("t-reject", task(), None).await.unwrap();
     assert!(matches!(outcome, AgentOutcome::Answer(t) if t == "Понял"));
     let bodies = bodies.lock().unwrap().clone();
@@ -295,12 +274,7 @@ async fn native_ask_human_returns_question_and_parks_task() {
     })])
     .await;
     let (store, file) = store().await;
-    let agent = Agent::with_executor(
-        role(&[], Some(url), true),
-        LlmClient::new(),
-        store,
-        Executor::Sh,
-    );
+    let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh);
     let outcome = agent.run("t-nq", task(), None).await.unwrap();
     assert!(
         matches!(&outcome, AgentOutcome::Question { question, .. } if question == "Куда катимся?")
@@ -320,7 +294,7 @@ async fn text_mode_runs_whole_bash_block_and_publishes_note() {
     .await;
     let (store, file) = store().await;
     let agent = Agent::with_executor(
-        role(&["echo", "cat"], Some(url), false),
+        role(Some(url), false),
         LlmClient::new(),
         store,
         Executor::Sh,
@@ -357,7 +331,7 @@ async fn text_mode_ask_human_returns_question_and_parks_task() {
     .await;
     let (store, file) = store().await;
     let agent = Agent::with_executor(
-        role(&[], Some(url), false),
+        role(Some(url), false),
         LlmClient::new(),
         store,
         Executor::Sh,
@@ -390,12 +364,7 @@ async fn text_mode_ask_human_returns_question_and_parks_task() {
 async fn exhausted_steps_report_unfinished_task() {
     let (url, llm, _) = mock_llm_seq(vec![shell_call("c", "echo again")]).await;
     let (store, file) = store().await;
-    let agent = Agent::with_executor(
-        role(&["echo"], Some(url), true),
-        LlmClient::new(),
-        store,
-        Executor::Sh,
-    );
+    let agent = Agent::with_executor(role(Some(url), true), LlmClient::new(), store, Executor::Sh);
     let outcome = agent.run("t-max", task(), None).await.unwrap();
     assert!(matches!(outcome, AgentOutcome::Answer(t) if t.contains("Лимит шагов (4)")));
     let trace = agent.trace_store.get_trace("t-max").await.unwrap().unwrap();
@@ -429,7 +398,7 @@ async fn mcp_tools_are_offered_and_called_natively() {
         crate::mcp::tests::FAKE_STDIO_SERVER
     );
     let agent = Agent::with_executor(
-        with_mcp(role(&[], Some(url), true), &cmd),
+        with_mcp(role(Some(url), true), &cmd),
         LlmClient::new(),
         store,
         Executor::Sh,
@@ -474,7 +443,7 @@ async fn unavailable_mcp_server_is_reported_and_run_continues() {
     let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("ok")]).await;
     let (store, file) = store().await;
     let agent = Agent::with_executor(
-        with_mcp(role(&[], Some(url), true), "exit 1"),
+        with_mcp(role(Some(url), true), "exit 1"),
         LlmClient::new(),
         store,
         Executor::Sh,
@@ -498,7 +467,7 @@ async fn text_mode_does_not_start_mcp_servers() {
     let marker = crate::testing::temp_dir().join(format!("aga_mcp_text_{}", uuid::Uuid::new_v4()));
     let agent = Agent::with_executor(
         with_mcp(
-            role(&[], Some(url), false),
+            role(Some(url), false),
             &format!("touch '{}'", marker.display()),
         ),
         LlmClient::new(),
@@ -599,7 +568,7 @@ async fn run_printing_secret() -> (Step, Vec<serde_json::Value>, String) {
         secrets: vec![secret.to_string()],
     });
     let agent = Agent::with_stations(
-        role(&["echo"], Some(url), true),
+        role(Some(url), true),
         LlmClient::new(),
         store.clone(),
         stations,
@@ -665,10 +634,41 @@ fn common_prompt_describes_admin_agents_and_folders() {
     let prompt = COMMON_PROMPT;
     assert!(prompt.contains("Агент-админ"), "{prompt}");
     assert!(prompt.contains("держателя и гостей нет"), "{prompt}");
+    assert!(
+        prompt.contains("любую программу, которая есть на станции"),
+        "{prompt}"
+    );
     assert!(prompt.contains("apply_station_secret"), "{prompt}");
     assert!(
         prompt.contains("значение модели не показывается"),
         "{prompt}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_admin_agent_to_mention_who_asked_after_granting_access() {
+    assert!(
+        COMMON_PROMPT
+            .contains("выдав доступ или закончив настройку, упоминает в ответе того, кто просил"),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_admin_agent_to_update_description_after_installing_or_removing() {
+    assert!(
+        COMMON_PROMPT.contains(
+            "Поставил что-то на станцию или убрал с неё — сразу обнови её описание (`describe_station`)"
+        ),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_search_station_only_for_what_description_lacks() {
+    assert!(
+        COMMON_PROMPT.contains("на станции ищи только то, чего в описании нет"),
+        "{COMMON_PROMPT}"
     );
 }
 
@@ -728,13 +728,8 @@ async fn agent_runs_command_on_station_named_in_call() {
     let (store, file) = store().await;
     let root = temp_dir("station_root");
     let (stations, asked) = fake_stations(None, None);
-    let agent = Agent::with_stations(
-        role(&["pwd"], Some(url), true),
-        LlmClient::new(),
-        store,
-        stations,
-    )
-    .with_station_root(&root.to_string_lossy());
+    let agent = Agent::with_stations(role(Some(url), true), LlmClient::new(), store, stations)
+        .with_station_root(&root.to_string_lossy());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     agent.run("t-station", task(), Some(tx)).await.unwrap();
     // Станция взята из вызова; агент-админ работает на ней от root.
@@ -775,13 +770,8 @@ async fn ordinary_agent_without_station_folder_access_is_refused_with_reason() {
         Some("ws-3: нет доступа к папкам станции — попроси агента-админа"),
         None,
     );
-    let agent = Agent::with_stations(
-        role(&["touch"], Some(url), true),
-        LlmClient::new(),
-        store,
-        stations,
-    )
-    .with_station_root(&root.to_string_lossy());
+    let agent = Agent::with_stations(role(Some(url), true), LlmClient::new(), store, stations)
+        .with_station_root(&root.to_string_lossy());
     agent.run("t-refused", task(), None).await.unwrap();
     // Команда не выполнилась, причина — результатом вызова у модели.
     assert!(!marker.exists());
@@ -802,6 +792,33 @@ async fn ordinary_agent_without_station_folder_access_is_refused_with_reason() {
 }
 
 #[tokio::test]
+async fn script_with_bash_syntax_runs_on_station() {
+    // В POSIX sh нет ни массивов, ни `[[ ]]`, ни `${x^^}`.
+    let script = r#"x=(один two); [[ ${x[1]} == t* ]] && echo "${#x[@]}-${x[1]^^}""#;
+    let (url, llm, bodies) = mock_llm_seq(vec![
+        station_shell_call("c1", script, Some("ws-1")),
+        serde_json::json!("Готово"),
+    ])
+    .await;
+    let (store, file) = store().await;
+    let root = temp_dir("bash");
+    let (stations, _) = fake_stations(None, None);
+    let agent = Agent::with_stations(role(Some(url), true), LlmClient::new(), store, stations)
+        .with_station_root(&root.to_string_lossy());
+    agent.run("t-bash", task(), None).await.unwrap();
+    let output = bodies.lock().unwrap()[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["content"]
+        .clone();
+    assert_eq!(output, "2-TWO\n");
+    let _ = std::fs::remove_dir_all(&root);
+    llm.abort();
+    cleanup(&file).await;
+}
+
+#[tokio::test]
 async fn command_without_station_is_refused_and_agent_sees_station_is_needed() {
     let (url, llm, bodies) = mock_llm_seq(vec![
         station_shell_call("c1", "pwd", None),
@@ -810,12 +827,7 @@ async fn command_without_station_is_refused_and_agent_sees_station_is_needed() {
     .await;
     let (store, file) = store().await;
     let (stations, asked) = fake_stations(None, None);
-    let agent = Agent::with_stations(
-        role(&["pwd"], Some(url), true),
-        LlmClient::new(),
-        store,
-        stations,
-    );
+    let agent = Agent::with_stations(role(Some(url), true), LlmClient::new(), store, stations);
     agent.run("t-nostation", task(), None).await.unwrap();
     assert!(asked.lock().unwrap().is_empty());
     let last = bodies.lock().unwrap()[1]["messages"]
@@ -843,13 +855,8 @@ async fn text_mode_command_goes_to_station_named_in_sh_block() {
     let (store, file) = store().await;
     let root = temp_dir("station_text");
     let (stations, asked) = fake_stations(None, None);
-    let agent = Agent::with_stations(
-        role(&["pwd"], Some(url), false),
-        LlmClient::new(),
-        store,
-        stations,
-    )
-    .with_station_root(&root.to_string_lossy());
+    let agent = Agent::with_stations(role(Some(url), false), LlmClient::new(), store, stations)
+        .with_station_root(&root.to_string_lossy());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     agent.run("t-text-station", task(), Some(tx)).await.unwrap();
     assert_eq!(asked.lock().unwrap().clone(), vec!["ws-7".to_string()]);
@@ -869,10 +876,7 @@ async fn stdio_mcp_server_of_agent_starts_on_its_station() {
     let root = temp_dir("mcp_station");
     let (stations, _) = fake_stations(None, None);
     let agent = Agent::with_stations(
-        with_mcp(
-            role(&[], Some(url), true),
-            crate::mcp::tests::FAKE_STDIO_SERVER,
-        ),
+        with_mcp(role(Some(url), true), crate::mcp::tests::FAKE_STDIO_SERVER),
         LlmClient::new(),
         store,
         stations,
@@ -896,7 +900,7 @@ async fn without_own_station_stdio_mcp_server_does_not_start_and_agent_sees_why(
     let (stations, _) = fake_stations(None, Some("своей станции у тебя нет — займи станцию"));
     let agent = Agent::with_stations(
         with_mcp(
-            role(&[], Some(url), true),
+            role(Some(url), true),
             &format!("touch '{}'", marker.display()),
         ),
         LlmClient::new(),

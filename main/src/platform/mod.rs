@@ -291,7 +291,6 @@ impl PlatformStore {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL UNIQUE,
                 description TEXT NOT NULL DEFAULT '',
-                tools TEXT NOT NULL DEFAULT '[]',
                 max_iterations INTEGER NOT NULL DEFAULT 3,
                 llm_id INTEGER,
                 enabled INTEGER NOT NULL DEFAULT 1,
@@ -305,6 +304,12 @@ impl PlatformStore {
         // Миграция старых БД: флаг агента-админа.
         if !table_has_column(&pool, "agents", "is_admin").await? {
             sqlx::query("ALTER TABLE agents ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+                .execute(&pool)
+                .await?;
+        }
+        // Миграция старых БД: списка разрешённых команд у агента больше нет.
+        if table_has_column(&pool, "agents", "tools").await? {
+            sqlx::query("ALTER TABLE agents DROP COLUMN tools")
                 .execute(&pool)
                 .await?;
         }

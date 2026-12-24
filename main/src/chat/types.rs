@@ -176,8 +176,9 @@ pub struct Workstation {
 pub enum StationAccess {
     /// Агент-админ — полный доступ через root к любой станции.
     Admin,
-    /// Обычный агент — только в выданных папках, от пользователя станции `aga`.
-    Folders(Vec<String>),
+    /// Обычный агент — только в выданных папках, от своего пользователя станции
+    /// (по нему — `user_id`, пользователь агента).
+    Folders { user_id: i64, folders: Vec<String> },
 }
 
 /// Команда, распознанная в теле сообщения. Команды — это обычные сообщения,
@@ -198,6 +199,10 @@ pub enum SessionError {
     Db(#[from] sqlx::Error),
 }
 
+/// Предел описания станции, символов: оно уходит модели при каждом запуске
+/// каждого агента.
+pub const MAX_STATION_DESCRIPTION: usize = 1000;
+
 /// Отказы в действиях со станцией. Текст уходит агенту результатом
 /// инструмента — он должен понять причину и что делать дальше.
 #[derive(Debug, thiserror::Error)]
@@ -212,6 +217,12 @@ pub enum StationError {
     BadFolder(String),
     #[error("участник @{0} не найден")]
     UnknownUser(String),
+    #[error(
+        "описание не записано: в нём {0} символов, а можно не больше {max} — его читает каждый \
+         агент при каждом запуске",
+        max = MAX_STATION_DESCRIPTION
+    )]
+    LongDescription(usize),
     #[error("база данных: {0}")]
     Db(#[from] sqlx::Error),
 }

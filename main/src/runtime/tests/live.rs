@@ -1,0 +1,618 @@
+//! Живые проверки границ агентов на поде станции: их держит ОС, поэтому
+//! заглушка kubectl их не проверит. У каждого теста свой под из образа
+//! станции; команды идут тем же путём, что в работе: сообщение → прогон агента
+//! → `kubectl exec`. Запуск — `make test-station` (нужен поднятый стенд).
+
+use std::process::Command;
+
+use super::stations::{admin_agent, st, tool};
+use super::*;
+
+/// Под станции: удаляется вместе с тестом, даже если тот упал.
+struct Pod {
+    namespace: String,
+    name: String,
+}
+
+impl Pod {
+    fn kubectl(&self, args: &[&str]) {
+        let out = Command::new("kubectl")
+            .args(["-n", &self.namespace])
+            .args(args)
+            .output()
+            .expect("kubectl недоступен");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+impl Drop for Pod {
+    fn drop(&mut self) {
+        let _ = Command::new("kubectl")
+            .args(["-n", &self.namespace, "delete", "pod", &self.name])
+            .args(["--wait=false", "--grace-period=1"])
+            .output();
+    }
+}
+
+/// Станция с двумя обычными агентами (alice, bob) и агентом-админом (ops).
+struct Live {
+    runtime: AgentRuntime,
+    chat: ChatStore,
+    chat_id: i64,
+    ws: i64,
+    asker: i64,
+    file: std::path::PathBuf,
+    _pod: Pod,
+}
+
+/// LLM, которая выполняет команду из сообщения (`RUN` и JSON `[станция,
+/// команда]`), а её вывод отдаёт ответом в чат.
+async fn obedient_llm() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            let last = body["messages"].as_array().unwrap().last().unwrap().clone();
+            let text = last["content"].as_str().unwrap_or_default();
+            let message = if last["role"] == "tool" {
+                serde_json::json!({"role": "assistant", "content": format!("Вывод:\n{text}")})
+            } else {
+                let task = &text[text.rfind("RUN ").expect("нет команды") + 4..];
+                let (station, command): (String, String) = serde_json::Deserializer::from_str(task)
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                let args = serde_json::json!({"station": station, "command": command});
+                serde_json::json!({"role": "assistant", "content": null, "tool_calls": [{
+                    "id": "c1", "type": "function",
+                    "function": {"name": "shell", "arguments": args.to_string()}
+                }]})
+            };
+            axum::Json(serde_json::json!({ "choices": [{ "message": message }] }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/v1")
+}
+
+async fn live() -> Live {
+    let (mut runtime, _alice, chat_id, platform, chat, file, llm) = fixture("Готово").await;
+    llm.abort();
+    let conn = platform
+        .create_llm_connection(&crate::platform::LlmConnectionSpec {
+            name: "obedient".into(),
+            api_url: obedient_llm().await,
+            api_key: None,
+            model_name: "m".into(),
+            native_tools: true,
+            max_tokens: None,
+            temperature: None,
+        })
+        .await
+        .unwrap();
+    platform.set_default_llm(conn).await.unwrap();
+    let bob = user_id(&chat, "bob").await;
+    platform.create_agent(&spec(bob)).await.unwrap();
+    admin_agent(&runtime, chat_id, "ops").await;
+    let asker = chat
+        .insert_user("asker", "human", false, None, None)
+        .await
+        .unwrap();
+
+    // Номер станции — имя её пода: случайный, чтобы не совпасть со станциями
+    // стенда и соседними тестами.
+    let ws = 1_000_000 + (uuid::Uuid::new_v4().as_u128() % 1_000_000_000) as i64;
+    let row = stations::ready_station(&chat, "live").await;
+    let pool = crate::db::open(&file.to_string_lossy()).await.unwrap();
+    sqlx::query("UPDATE workstations SET id = ? WHERE id = ?")
+        .bind(ws)
+        .bind(row)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    // Без своего kubeconfig стенда поды ушли бы в текущий контекст kubectl — а
+    // это может быть любой кластер, в том числе рабочий.
+    std::env::var("KUBECONFIG").expect("KUBECONFIG стенда: запускай через make test-station");
+    runtime.cluster = Cluster {
+        kubectl: "kubectl".into(),
+        namespace: std::env::var("AGA_K8S_NAMESPACE").expect("AGA_K8S_NAMESPACE"),
+    };
+    // Адрес не открывается: проверяем, кому виден выданный команде доступ.
+    runtime.station_core_url = Some("http://core.invalid:8080".into());
+    let image = std::env::var("AGA_WS_IMAGE").expect("AGA_WS_IMAGE");
+    let pod = Pod {
+        namespace: runtime.cluster.namespace.clone(),
+        name: runtime.cluster.pod_name(ws),
+    };
+    // Рабочая папка — как после entrypoint; Docker станции здесь не нужен.
+    let start = "mkdir -p /work && chown 1000:1000 /work && exec sleep 300";
+    pod.kubectl(&[
+        "run",
+        &pod.name,
+        &format!("--image={image}"),
+        "--restart=Never",
+        "--privileged",
+        "--command",
+        "--",
+        "sh",
+        "-c",
+        start,
+    ]);
+    pod.kubectl(&[
+        "wait",
+        "--for=condition=Ready",
+        &format!("pod/{}", pod.name),
+        "--timeout=90s",
+    ]);
+    Live {
+        runtime,
+        chat,
+        chat_id,
+        ws,
+        asker,
+        file,
+        _pod: pod,
+    }
+}
+
+impl Live {
+    /// Попросить агента выполнить команду на станции; ответ — то, что увидела
+    /// модель: вывод команды или отказ.
+    async fn run(&self, agent: &str, command: &str) -> String {
+        let task = serde_json::json!([st(self.ws), command]);
+        let body = format!("@{agent} RUN {task}");
+        let msg = say(&self.chat, self.chat_id, self.asker, &body).await;
+        assert!(self.runtime.handle_message(msg.id).await, "{agent} молчит");
+        let author = user_id(&self.chat, agent).await;
+        let messages = self.chat.list_messages(self.chat_id).await.unwrap();
+        let answer = messages
+            .iter()
+            .rev()
+            .find(|m| m.author_id == author && m.body.starts_with("Вывод:"))
+            .unwrap_or_else(|| panic!("{agent} не ответил: {:?}", messages.last()));
+        answer.body["Вывод:".len()..].trim().to_string()
+    }
+
+    async fn admin_tool(&self, name: &str, agent: &str, folder: &str) -> String {
+        let ops = user_id(&self.chat, "ops").await;
+        let args = serde_json::json!({"station": st(self.ws), "agent": agent, "folder": folder});
+        tool(&self.runtime, ops, self.chat_id, true, name, args).await
+    }
+
+    async fn grant(&self, agent: &str, folder: &str) {
+        let answer = self.admin_tool("grant_station_folder", agent, folder).await;
+        assert!(answer.contains("выдан доступ"), "{answer}");
+    }
+
+    async fn revoke(&self, agent: &str, folder: &str) {
+        let answer = self
+            .admin_tool("revoke_station_folder", agent, folder)
+            .await;
+        assert!(answer.contains("отозван"), "{answer}");
+    }
+
+    /// Пользователь станции, под которым работает агент.
+    async fn station_user(&self, agent: &str) -> String {
+        format!("agent-{}", user_id(&self.chat, agent).await)
+    }
+
+    /// Команда от пользователя станции агента мимо песочницы ядра: видно, что
+    /// решает сама ОС.
+    async fn as_station_user(&self, agent: &str, command: &str) -> String {
+        let user = self.station_user(agent).await;
+        let command = crate::shell::quote(command);
+        self.run("ops", &format!("su -s /bin/bash {user} -c {command} 2>&1"))
+            .await
+    }
+
+    async fn finish(self) {
+        cleanup(&self.file).await;
+    }
+}
+
+/// Фоновый процесс агента, который переживёт его команду.
+const BACKGROUND: &str = "setsid sleep 271 >/dev/null 2>&1 </dev/null & echo запущен";
+
+#[tokio::test]
+#[ignore]
+async fn new_bot_runs_commands_in_granted_folder_without_tool_setup() {
+    let live = live().await;
+    let mut bot = spec(
+        live.chat
+            .insert_user("novice", "bot", false, None, None)
+            .await
+            .unwrap(),
+    );
+    bot.description = String::new();
+    live.runtime.platform.create_agent(&bot).await.unwrap();
+    let project = stations::project_of(&live.chat, live.chat_id).await;
+    let project = live.runtime.platform.get_project(project).await.unwrap();
+    live.runtime
+        .platform
+        .add_team_member(
+            project.unwrap().team_id.unwrap(),
+            bot.user_id,
+            "novice",
+            by(1),
+        )
+        .await
+        .unwrap();
+    live.run("ops", "mkdir -p /work/shop").await;
+    live.grant("novice", "/work/shop").await;
+    let out = live
+        .run("novice", "echo привет > hello.txt && pwd && cat hello.txt")
+        .await;
+    assert_eq!(out, "/work/shop\nпривет");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_agent_installs_package_and_ordinary_agent_runs_any_installed_program() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /work/shop").await;
+    live.grant("bob", "/work/shop").await;
+    let before = live.run("bob", "jq --version || echo нет").await;
+    assert!(before.contains("нет"), "{before}");
+    let installed = live
+        .run("ops", "apk add --no-cache jq >/dev/null && echo готово")
+        .await;
+    assert_eq!(installed, "готово");
+    let out = live
+        .run(
+            "bob",
+            "echo '{\"a\":42}' | jq .a && awk 'BEGIN {print 6*7}'",
+        )
+        .await;
+    assert_eq!(out, "42\n42");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn script_with_bash_syntax_runs_on_station() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /work/shop").await;
+    live.grant("bob", "/work/shop").await;
+    let script =
+        "x=(one two)\nif [[ ${x[1]} == t* ]]; then echo \"${x[1]^^}\"; fi\ncat <(echo sub)";
+    for agent in ["ops", "bob"] {
+        assert_eq!(live.run(agent, script).await, "TWO\nsub", "{agent}");
+    }
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn commands_of_every_ordinary_agent_run_as_its_own_station_user() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /work/shop").await;
+    for agent in ["alice", "bob"] {
+        live.grant(agent, "/work/shop").await;
+        let user = live.station_user(agent).await;
+        assert_eq!(live.run(agent, "id -un").await, user);
+        assert_ne!(live.run(agent, "id -u").await, "0");
+    }
+    assert_ne!(
+        live.station_user("alice").await,
+        live.station_user("bob").await
+    );
+    assert_eq!(live.run("ops", "id -un").await, "root");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn ordinary_agent_writes_to_granted_folder_created_by_admin_agent() {
+    let live = live().await;
+    live.run(
+        "ops",
+        "umask 077; mkdir -p /srv/shop/src && echo v1 > /srv/shop/src/a.txt",
+    )
+    .await;
+    live.grant("bob", "/srv/shop").await;
+    let out = live
+        .run(
+            "bob",
+            "echo v2 >> src/a.txt && mkdir new && echo n > new/b.txt && cat src/a.txt new/b.txt",
+        )
+        .await;
+    assert_eq!(out, "v1\nv2\nn");
+    // За пределами выданной папки писать нельзя.
+    let out = live
+        .run(
+            "bob",
+            "touch /etc/x /usr/bin/x /srv/x 2>/dev/null || echo нельзя",
+        )
+        .await;
+    assert_eq!(out, "нельзя");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn file_of_one_agent_in_shared_folder_is_changed_by_another_agent_granted_it() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /work/shop").await;
+    live.grant("alice", "/work/shop").await;
+    live.grant("bob", "/work/shop").await;
+    live.run("alice", "mkdir docs && echo alice > docs/a.txt")
+        .await;
+    let out = live
+        .run("bob", "sed -i s/alice/bob/ docs/a.txt && cat docs/a.txt")
+        .await;
+    assert_eq!(out, "bob");
+    // И обратно: после правки файл не стал чужим для первого.
+    let out = live
+        .run("alice", "echo again >> docs/a.txt && cat docs/a.txt")
+        .await;
+    assert_eq!(out, "bob\nagain");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn ordinary_agent_does_not_read_folders_of_another_agent_through_its_processes() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /work/a /work/b").await;
+    live.grant("alice", "/work/a").await;
+    live.grant("bob", "/work/b").await;
+    live.run("alice", &format!("echo тайна > secret; {BACKGROUND}"))
+        .await;
+    let pid = live.run("ops", "pgrep -xf 'sleep 271'").await;
+    let read = format!(
+        "cat /proc/{pid}/root/work/a/secret /proc/{pid}/cwd/secret \
+         /proc/[0-9]*/root/work/a/secret 2>&1; ls /proc | grep -cx {pid} || true"
+    );
+    // Путь через процесс рабочий: root им пройдёт.
+    let root = live.run("ops", &read).await;
+    assert!(root.contains("тайна"), "{root}");
+    let out = live.run("bob", &read).await;
+    assert!(!out.contains("тайна"), "{out}");
+    assert!(out.ends_with('0'), "чужой процесс виден: {out}");
+    // И мимо песочницы ядра: в чужой процесс не пускает сама ОС.
+    let through = format!("cat /proc/{pid}/root/work/a/secret /proc/{pid}/cwd/secret");
+    let out = live.as_station_user("bob", &through).await;
+    assert_eq!(out.matches("Permission denied").count(), 2, "{out}");
+    assert!(!out.contains("тайна"), "{out}");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn ordinary_agent_does_not_see_core_access_given_to_command_of_another_agent() {
+    let live = Arc::new(live().await);
+    live.run("ops", "mkdir -p /work/a /work/b").await;
+    live.grant("alice", "/work/a").await;
+    live.grant("bob", "/work/b").await;
+    // Команда ещё идёт: доступ есть и у неё, и в командных строках root над ней.
+    let running = tokio::spawn({
+        let live = live.clone();
+        async move {
+            live.run("alice", "echo $AGA_TOKEN > token; sleep 271")
+                .await
+        }
+    });
+    let mut token = String::new();
+    for _ in 0..30 {
+        token = live
+            .run("ops", "cat /work/a/token 2>/dev/null || true")
+            .await;
+        if token.len() > 20 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(token.len() > 20, "доступ не выдан: {token}");
+    let look =
+        "{ cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' '\\n'; ps -ef; } \
+                | grep -aoE '(AGA_TOKEN=|Bearer )[^ ]+' | sort -u; echo конец";
+    let root = live.run("ops", look).await;
+    assert!(root.contains(&token), "проверка не находит {token}: {root}");
+    let out = live.run("bob", look).await;
+    assert!(out.ends_with("конец"), "{out}");
+    assert!(out.contains("AGA_TOKEN="), "своего доступа нет: {out}");
+    assert!(!out.contains(&token), "{out}");
+    running.abort();
+    cleanup(&live.file).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn ordinary_agent_does_not_stop_processes_of_another_agent() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /work/a /work/b").await;
+    live.grant("alice", "/work/a").await;
+    live.grant("bob", "/work/b").await;
+    live.run("alice", BACKGROUND).await;
+    let pid = live.run("ops", "pgrep -xf 'sleep 271'").await;
+    let kill = format!("kill -9 {pid}; pkill -9 sleep; kill -9 -1; true");
+    live.run("bob", &kill).await;
+    live.as_station_user("bob", &format!("kill -9 {pid} || true"))
+        .await;
+    assert_eq!(live.run("ops", "pgrep -xf 'sleep 271'").await, pid);
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn after_revoke_station_os_does_not_let_agent_into_folder() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /srv/shop && chmod 700 /srv/shop")
+        .await;
+    live.grant("bob", "/srv/shop").await;
+    live.grant("alice", "/srv/shop").await;
+    live.run("bob", "echo мой > mine.txt").await;
+    let enter = "cat /srv/shop/mine.txt && echo x > /srv/shop/new.txt && echo вошёл";
+    let before = live.as_station_user("bob", enter).await;
+    assert_eq!(before, "мой\nвошёл");
+    live.revoke("bob", "/srv/shop").await;
+    let after = live.as_station_user("bob", enter).await;
+    assert!(after.contains("Permission denied"), "{after}");
+    assert!(!after.contains("вошёл"), "{after}");
+    // Файлы остались, другому агенту папка открыта.
+    // Внутри песочницы папки не видно совсем, даже открытой всем на чтение.
+    live.run("ops", "mkdir /work/b && chmod 755 /srv/shop")
+        .await;
+    live.grant("bob", "/work/b").await;
+    let inside = live.run("bob", "ls /srv/shop 2>&1 || true").await;
+    assert!(inside.contains("No such file"), "{inside}");
+    let other = live
+        .run("alice", "cat mine.txt && echo y >> mine.txt && echo ок")
+        .await;
+    assert_eq!(other, "мой\nок");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn revoking_folder_stops_processes_agent_left_on_station() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /work/shop").await;
+    live.grant("alice", "/work/shop").await;
+    live.grant("bob", "/work/shop").await;
+    live.run("alice", BACKGROUND).await;
+    live.run("bob", BACKGROUND).await;
+    let count = "pgrep -xf 'sleep 271' | wc -l";
+    assert_eq!(live.run("ops", count).await, "2");
+    live.revoke("bob", "/work/shop").await;
+    // Остался только процесс другого агента.
+    assert_eq!(live.run("ops", count).await, "1");
+    let user = live.station_user("bob").await;
+    // Убитые остаются зомби: PID 1 станции (`sleep`) их не собирает.
+    let alive = format!(
+        "for p in $(pgrep -u {user}); do grep -H '^State:.[^Z]' /proc/$p/status; done; echo конец"
+    );
+    assert_eq!(live.run("ops", &alive).await, "конец");
+    live.finish().await;
+}
+
+/// До обновления все обычные агенты работали от общего `aga`, а права на
+/// станции выдача не ставила: есть только запись.
+#[tokio::test]
+#[ignore]
+async fn folder_granted_before_update_stays_available_to_agent() {
+    let live = live().await;
+    live.run(
+        "ops",
+        "mkdir -p /work/old && echo aga > /work/old/a.txt && chown -R aga:aga /work/old \
+         && echo root > /work/old/r.txt",
+    )
+    .await;
+    let bob = user_id(&live.chat, "bob").await;
+    live.chat
+        .grant_folder(live.ws, bob, "/work/old")
+        .await
+        .unwrap();
+    let out = live
+        .run(
+            "bob",
+            "echo bob >> a.txt && echo bob >> r.txt && echo n > n.txt && cat a.txt r.txt n.txt",
+        )
+        .await;
+    assert_eq!(out, "aga\nbob\nroot\nbob\nn");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn people_see_files_created_on_station_by_any_agent() {
+    let live = live().await;
+    live.run(
+        "ops",
+        "umask 077; mkdir -p /work/project && echo r > /work/project/root.txt",
+    )
+    .await;
+    live.grant("alice", "/work/project").await;
+    live.grant("bob", "/work/project").await;
+    for agent in ["alice", "bob"] {
+        let script = format!("mkdir -p {agent} && echo '{agent} был' > {agent}/note.txt");
+        live.run(agent, &script).await;
+    }
+    let executor =
+        crate::workstation::executor_for_workstation(Some(live.ws), &live.runtime.cluster);
+    for path in ["alice/note.txt", "bob/note.txt", "root.txt"] {
+        let file = crate::project_files::read(&executor, "/work/project", path).await;
+        assert!(file.is_ok(), "{path}: {:?}", file.err());
+    }
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn missing_folder_is_not_granted_on_station_and_reason_is_visible() {
+    let live = live().await;
+    let answer = live
+        .admin_tool("grant_station_folder", "bob", "/srv/none")
+        .await;
+    assert!(
+        answer.contains("доступ не выдан: папки /srv/none на станции нет"),
+        "{answer}"
+    );
+    let bob = user_id(&live.chat, "bob").await;
+    let folders = live.chat.station_folders(live.ws, bob).await.unwrap();
+    assert!(folders.is_empty(), "{folders:?}");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn folder_replaced_by_link_does_not_open_what_link_points_to() {
+    let live = live().await;
+    live.run(
+        "ops",
+        "mkdir -p /work/shop /srv/closed && echo тайна > /srv/closed/s && chmod 700 /srv/closed",
+    )
+    .await;
+    live.grant("alice", "/work/shop").await;
+    live.run("ops", "mkdir /work/shop/docs").await;
+    live.grant("bob", "/work/shop/docs").await;
+    // alice распоряжается папкой, внутри которой лежит папка bob.
+    live.run(
+        "alice",
+        "rm -rf docs && ln -s /srv/closed docs && ln -s /srv/closed/s file && ln -s /etc/passwd p",
+    )
+    .await;
+    let out = live.run("bob", "cat s").await;
+    assert!(out.contains("ведёт через ссылку"), "{out}");
+    assert!(!out.contains("тайна"), "{out}");
+    let answer = live
+        .admin_tool("grant_station_folder", "bob", "/work/shop/docs")
+        .await;
+    assert!(answer.contains("доступ не выдан"), "{answer}");
+    // Ссылки внутри папки прав на то, куда ведут, при выдаче не дают.
+    live.grant("alice", "/work/shop").await;
+    let acl = live
+        .run("ops", "getfacl -cp /srv/closed /srv/closed/s /etc/passwd")
+        .await;
+    assert!(acl.contains("user::") && !acl.contains("agent-"), "{acl}");
+    let out = live.as_station_user("alice", "cat /work/shop/file").await;
+    assert!(!out.contains("тайна"), "{out}");
+    live.finish().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn granting_again_opens_files_moved_into_folder() {
+    let live = live().await;
+    live.run("ops", "mkdir -p /work/shop").await;
+    live.grant("bob", "/work/shop").await;
+    live.run(
+        "ops",
+        "umask 077; echo перенесён > /work/m.txt; mv /work/m.txt /work/shop/m.txt",
+    )
+    .await;
+    let before = live.run("bob", "cat m.txt 2>&1").await;
+    assert!(before.contains("Permission denied"), "{before}");
+    live.grant("bob", "/work/shop").await;
+    assert_eq!(live.run("bob", "cat m.txt").await, "перенесён");
+    live.finish().await;
+}

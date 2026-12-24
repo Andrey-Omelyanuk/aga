@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::stations::RuntimeStations;
 use super::{resolve_agent, AgentRuntime, Job};
 use crate::agent::{Agent, AgentOutcome, Step, StepSender, ThreadStarter};
 
@@ -37,6 +38,8 @@ impl AgentRuntime {
             }
         };
 
+        let stations = self.stations_for(job.author_id, job.chat_id, job.agent.is_admin);
+        let note = self.note(job.chat_id, &stations).await;
         let runner = Agent::with_stations(
             role_config,
             // Разговор для провайдера LLM — агент этого пользователя в чате.
@@ -44,11 +47,11 @@ impl AgentRuntime {
                 .clone()
                 .for_session(&format!("aga-{}-{}", job.chat_id, job.author_id)),
             self.trace_store.clone(),
-            Arc::new(self.stations_for(job.author_id, job.chat_id, job.agent.is_admin)),
+            Arc::new(stations),
         )
         .with_thread_starter(self.thread_starter(job))
         .with_chat_name(&user_name)
-        .with_note(self.project_note(job.chat_id).await)
+        .with_note(note)
         .with_keep_going(self.keep_going(job.author_id));
 
         let _ = self
@@ -161,6 +164,25 @@ impl AgentRuntime {
             }
         });
         (tx, poster)
+    }
+
+    /// Заметка агенту на прогон: проект чата и станции с описаниями — чтобы он
+    /// с первого шага знал, где что есть, и не искал сам.
+    async fn note(&self, chat_id: i64, stations: &RuntimeStations) -> Option<String> {
+        let list = match stations.list_stations().await {
+            Ok(list) => Some(format!("Станции сейчас:\n{list}")),
+            Err(e) => {
+                tracing::warn!("runtime: список станций для агента: {e}");
+                None
+            }
+        };
+        let notes: Vec<String> = self
+            .project_note(chat_id)
+            .await
+            .into_iter()
+            .chain(list)
+            .collect();
+        (!notes.is_empty()).then(|| notes.join("\n"))
     }
 
     /// Заметка агенту о проекте чата: где его git-репозиторий в ядре. Нет

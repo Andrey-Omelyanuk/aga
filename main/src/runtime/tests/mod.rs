@@ -5,6 +5,7 @@ use super::*;
 use crate::platform::{Actor, AgentSpec, CapabilityKind};
 
 mod apps;
+mod live;
 mod stations;
 
 /// Актор правок команды в тестах (имя для истории не важно).
@@ -94,7 +95,6 @@ fn spec(user_id: i64) -> AgentSpec {
     AgentSpec {
         user_id,
         description: format!("Правила агента {user_id}"),
-        tools: vec!["git".to_string()],
         max_iterations: 3,
         llm_id: None,
         skills: vec![],
@@ -634,7 +634,6 @@ async fn bound_agent_resolves_own_rules_and_llm() {
     let dev_id = store
         .create_agent(&AgentSpec {
             description: "Правила разработчика".to_string(),
-            tools: vec!["git".to_string(), "make".to_string()],
             max_iterations: 4,
             llm_id: Some(conn_a),
             ..spec(1)
@@ -644,7 +643,6 @@ async fn bound_agent_resolves_own_rules_and_llm() {
     let deploy_id = store
         .create_agent(&AgentSpec {
             description: "Правила деплоера".to_string(),
-            tools: vec!["docker".to_string()],
             max_iterations: 4,
             llm_id: Some(conn_b),
             ..spec(2)
@@ -652,12 +650,11 @@ async fn bound_agent_resolves_own_rules_and_llm() {
         .await
         .unwrap();
 
-    // Агент получает свои правила, инструменты и LLM своего подключения
+    // Агент получает свои правила и LLM своего подключения
     // (url, ключ и модель).
     let dev = store.get_agent(dev_id).await.unwrap().unwrap();
     let dev = resolve_agent(&store, &dev).await.unwrap();
     assert_eq!(dev.prompt, "Правила разработчика");
-    assert_eq!(dev.tools, vec!["git".to_string(), "make".to_string()]);
     assert_eq!(dev.max_iterations, 4);
     assert_eq!(dev.llm.api_url.as_deref(), Some("http://a/v1"));
     assert_eq!(dev.llm.api_key.as_deref(), Some("key-a"));
@@ -666,7 +663,6 @@ async fn bound_agent_resolves_own_rules_and_llm() {
     let deploy = store.get_agent(deploy_id).await.unwrap().unwrap();
     let deploy = resolve_agent(&store, &deploy).await.unwrap();
     assert_eq!(deploy.prompt, "Правила деплоера");
-    assert_eq!(deploy.tools, vec!["docker".to_string()]);
     assert_eq!(deploy.llm.api_url.as_deref(), Some("http://b/v1"));
     assert!(deploy.llm.api_key.is_none());
     assert_eq!(deploy.llm.model.as_deref(), Some("qwen3:1b"));
@@ -726,7 +722,6 @@ async fn bound_agent_applies_skills_and_tools() {
     let id = store
         .create_agent(&AgentSpec {
             description: "Бэкенд".to_string(),
-            tools: vec!["git".to_string(), "make".to_string()],
             skills: vec!["review".to_string()],
             ..spec(1)
         })
@@ -738,7 +733,6 @@ async fn bound_agent_applies_skills_and_tools() {
     assert!(config.prompt.contains("Прогон тестов и правки"));
     assert!(config.prompt.contains("review"));
     assert!(!config.prompt.contains("Формат диффов"));
-    assert_eq!(config.tools, vec!["git".to_string(), "make".to_string()]);
     cleanup(&file).await;
 }
 
@@ -977,7 +971,6 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
         .unwrap();
     platform
         .create_agent(&AgentSpec {
-            tools: vec!["git".into(), "make".into()],
             skills: vec!["review".into()],
             mcp: vec!["gh".into()],
             llm_id: Some(conn),

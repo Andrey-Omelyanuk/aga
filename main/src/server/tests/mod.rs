@@ -185,7 +185,6 @@ fn agent_json(user_id: i64) -> serde_json::Value {
     serde_json::json!({
         "user_id": user_id,
         "description": format!("Правила {user_id}"),
-        "tools": ["git", "make"],
         "max_iterations": 3,
         "llm_id": null,
         "skills": [],

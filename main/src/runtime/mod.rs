@@ -128,9 +128,8 @@ const SEEN_WINDOW: i64 = 10_000;
 const HEARTBEAT_SECS: u64 = 10;
 
 /// Собрать конфиг агента: промпт = правила + данные агенту скиллы
-/// (единственное содержимое каталога), инструменты — отдельный список
-/// без версий; MCP-серверы — из каталога по именам; LLM — выбранное
-/// подключение (url и ключ), без подключения — дефолтная LLM. От проекта и
+/// (единственное содержимое каталога); MCP-серверы — из каталога по именам;
+/// LLM — выбранное подключение (url и ключ), без подключения — дефолтная LLM. От проекта и
 /// чата конфиг не зависит: агент одинаков всюду, где отвечает.
 pub async fn resolve_agent(
     store: &PlatformStore,
@@ -138,7 +137,6 @@ pub async fn resolve_agent(
 ) -> Result<RoleConfig, sqlx::Error> {
     Ok(RoleConfig {
         prompt: store.agent_prompt(agent).await?,
-        tools: agent.tools.clone(),
         max_iterations: agent.max_iterations,
         llm: store.llm_config_for(agent).await?,
         mcp_servers: store.mcp_servers_by_names(&agent.mcp).await?,
@@ -485,10 +483,7 @@ impl AgentRuntime {
     /// проекта чужой команды агент не пишет).
     async fn answering_agent(&self, user_id: i64, chat_id: i64) -> Option<AgentDef> {
         let agent = self.platform.agent_for_user(user_id).await.ok()??;
-        if !agent.enabled {
-            return None;
-        }
-        crate::access::can_write(&self.chat_store, &self.platform, chat_id, user_id)
+        crate::access::agent_answers(&self.chat_store, &self.platform, chat_id, &agent)
             .await
             .then_some(agent)
     }

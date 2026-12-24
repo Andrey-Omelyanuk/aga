@@ -206,7 +206,6 @@ async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
         .create_agent(&crate::platform::AgentSpec {
             user_id: uid,
             description: "админ станций".into(),
-            tools: vec!["git".into()],
             max_iterations: 3,
             llm_id: None,
             skills: vec![],
@@ -558,7 +557,6 @@ async fn own_admin_agent_is_not_called_by_its_users_change() {
         .create_agent(&crate::platform::AgentSpec {
             user_id: alice_id,
             description: "админ станций".into(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: None,
             skills: vec![],

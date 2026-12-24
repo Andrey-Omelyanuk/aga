@@ -486,7 +486,10 @@ async fn admin_agent_grants_ordinary_agent_folder_access() {
     assert_eq!(folder, "/work/project");
     assert_eq!(
         store.station_access(ws, bob).await.unwrap(),
-        StationAccess::Folders(vec!["/work/project".into()])
+        StationAccess::Folders {
+            user_id: bob,
+            folders: vec!["/work/project".into()]
+        }
     );
     cleanup_db(&path);
 }
@@ -498,7 +501,10 @@ async fn ordinary_agent_can_receive_several_folders_on_station() {
     store.grant_folder(ws, bob, "/var/log/app").await.unwrap();
     assert_eq!(
         store.station_access(ws, bob).await.unwrap(),
-        StationAccess::Folders(vec!["/var/log/app".into(), "/work/project".into()])
+        StationAccess::Folders {
+            user_id: bob,
+            folders: vec!["/var/log/app".into(), "/work/project".into()]
+        }
     );
     cleanup_db(&path);
 }

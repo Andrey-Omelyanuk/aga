@@ -160,7 +160,6 @@ async fn migrate_removes_legacy_command_capabilities() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "".to_string(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: None,
             skills: vec![cap("review")],
@@ -317,7 +316,6 @@ async fn each_agent_keeps_own_rules_and_llm() {
     let s1 = AgentSpec {
         user_id: 1,
         description: "Правила разработчика".to_string(),
-        tools: vec!["git".to_string(), "make".to_string()],
         max_iterations: 2,
         llm_id: Some(conn),
         skills: vec![],
@@ -327,7 +325,6 @@ async fn each_agent_keeps_own_rules_and_llm() {
     let s2 = AgentSpec {
         user_id: 2,
         description: "Правила деплоера".to_string(),
-        tools: vec!["docker".to_string()],
         max_iterations: 9,
         llm_id: None,
         skills: vec![],
@@ -339,10 +336,8 @@ async fn each_agent_keeps_own_rules_and_llm() {
     let dev = &store.get_agent(dev_id).await.unwrap().unwrap();
     let deploy = &store.get_agent(deploy_id).await.unwrap().unwrap();
     assert_eq!(dev.description, "Правила разработчика");
-    assert_eq!(dev.tools, vec!["git".to_string(), "make".to_string()]);
     assert_eq!(dev.max_iterations, 2);
     assert_eq!(dev.llm_id, Some(conn));
-    assert_eq!(deploy.tools, vec!["docker".to_string()]);
     assert_eq!(deploy.max_iterations, 9);
     assert!(deploy.llm_id.is_none());
     let _ = std::fs::remove_file(format!("{}-wal", file.display()));
@@ -370,7 +365,6 @@ async fn updated_connection_changes_url_and_key_for_agents() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "Правила".to_string(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: Some(conn),
             skills: vec![],
@@ -432,7 +426,6 @@ async fn deleted_default_connection_clears_default_and_agent_has_no_llm() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "Правила".to_string(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: Some(conn),
             skills: vec![],
@@ -481,7 +474,6 @@ async fn agent_without_connection_uses_default_llm() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "Правила".to_string(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: Some(conn),
             skills: vec![],
@@ -534,7 +526,6 @@ async fn own_connection_wins_over_default() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "Правила".to_string(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: Some(own),
             skills: vec![],
@@ -638,7 +629,6 @@ async fn tools_are_plain_list_capabilities_have_single_content() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "".to_string(),
-            tools: vec!["git".to_string(), "make".to_string()],
             max_iterations: 3,
             llm_id: None,
             skills: vec![cap("review")],
@@ -649,7 +639,6 @@ async fn tools_are_plain_list_capabilities_have_single_content() {
         .unwrap();
     let dev = &store.get_agent(set_id).await.unwrap().unwrap();
     // Инструменты — плоский список без версий.
-    assert_eq!(dev.tools, vec!["git".to_string(), "make".to_string()]);
     assert_eq!(dev.skills.len(), 1);
     assert_eq!(dev.skills[0], "review");
     // У записи каталога одно текущее содержимое — версий и фиксации нет.
@@ -689,7 +678,6 @@ async fn agent_uses_only_assigned_skills() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "Правила".to_string(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: None,
             skills: vec![cap("review")],
@@ -721,7 +709,6 @@ async fn agent_always_uses_latest_capability_content() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "Правила".to_string(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: None,
             skills: vec![cap("review")],
@@ -846,7 +833,6 @@ async fn capability_renamed_and_deleted_with_history() {
         .create_agent(&AgentSpec {
             user_id: 1,
             description: "".to_string(),
-            tools: vec![],
             max_iterations: 3,
             llm_id: None,
             skills: vec![cap("review")],

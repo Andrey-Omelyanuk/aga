@@ -226,10 +226,9 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     // --- Агенты: на ботах (coder, reviewer) — настраивает админ; агент alice
     // — её замена, пока её нет (настроила сама): выключен.
-    let agent = |user_id: i64, description: &str, tools: &[&str], skills: &[&str]| AgentSpec {
+    let agent = |user_id: i64, description: &str, skills: &[&str]| AgentSpec {
         user_id,
         description: description.into(),
-        tools: tools.iter().map(|t| t.to_string()).collect(),
         max_iterations: 5,
         llm_id: None,
         skills: skills.iter().map(|s| s.to_string()).collect(),
@@ -240,7 +239,6 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .create_agent(&agent(
             coder,
             "Разработчик: API, БД, интеграции, UI-компоненты.",
-            &["cat", "ls", "grep", "find", "git"],
             &["git-workflow", "ui-review"],
         ))
         .await
@@ -249,7 +247,6 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .create_agent(&agent(
             reviewer,
             "Ревьюер: читает дифф и код, замечания — списком.",
-            &["cat", "grep", "git"],
             &["code-review"],
         ))
         .await
@@ -260,7 +257,6 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             ..agent(
                 alice,
                 "Замена alice, пока её нет: отвечает на вопросы о проекте по коду.",
-                &["cat", "ls", "grep"],
                 &[],
             )
         })
@@ -280,10 +276,6 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
                  ветки и описанием изменений. Во всех остальных случаях — \
                  рассказ о себе, планы, «принято», «спасибо», «жду» — пишет \
                  имена без @.",
-                &[
-                    "cat", "ls", "grep", "find", "head", "tail", "wc", "sort", "diff", "sed",
-                    "tee", "mkdir", "cp", "mv", "rm", "touch", "git", "aga",
-                ],
                 &["git-workflow"],
             )
         })
@@ -301,9 +293,6 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
                  ему нужно исправить замечания. Во всех остальных случаях — \
                  замечаний нет, проверять нечего, «принято», «жду» — пишет \
                  имена без @.",
-                &[
-                    "cat", "ls", "grep", "find", "head", "tail", "wc", "diff", "git",
-                ],
                 &["code-review"],
             )
         })
@@ -360,14 +349,16 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     chat.set_workstation_state(ws2.id, "ready").await?;
     chat.describe_workstation(
         ws1.id,
-        "backend (example.com/backend.git) в /work/project, ветка feature/auth; \
-         Docker для интеграционных тестов",
+        "Установлено: git, curl, bash, Docker с docker compose. backend \
+         (example.com/backend.git) — в /work/project, ветка feature/auth; \
+         интеграционные тесты — в Docker.",
     )
     .await?;
     chat.grant_folder(ws1.id, alice, "/work/project").await?;
     chat.describe_workstation(
         ws2.id,
-        "playground в /work/project — станция команды opencode",
+        "Установлено: git, curl, bash, Docker с docker compose. playground — в \
+         /work/project; станция команды opencode.",
     )
     .await?;
     for bot in [developer, critic] {

@@ -71,14 +71,20 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Описание станции: что на ней стоит и для чего она годится.
+    /// Описание станции: что на ней стоит и для чего она годится. Длиннее
+    /// `MAX_STATION_DESCRIPTION` — отказ, прежнее остаётся.
     pub async fn describe_workstation(
         &self,
         id: i64,
         description: &str,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<(), StationError> {
+        let description = description.trim();
+        let length = description.chars().count();
+        if length > MAX_STATION_DESCRIPTION {
+            return Err(StationError::LongDescription(length));
+        }
         sqlx::query("UPDATE workstations SET description = ? WHERE id = ?")
-            .bind(description.trim())
+            .bind(description)
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -173,7 +179,7 @@ impl ChatStore {
         if folders.is_empty() {
             return Err(StationError::NotYours);
         }
-        Ok(StationAccess::Folders(folders))
+        Ok(StationAccess::Folders { user_id, folders })
     }
 
     /// Записать переменную или секрет проекта в окружение станции (передан

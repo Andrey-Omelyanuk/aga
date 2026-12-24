@@ -152,9 +152,14 @@ async fn notify_admin_agents(
             Ok(Some(msg)) => {
                 state.centrifuge.publish_message(chat, msg.id, actor).await;
                 // То же правило, по которому рантайм решает, отвечать ли агенту.
-                if agent.enabled
-                    && agent.user_id != actor
-                    && super::can_write(state, chat, agent.user_id).await
+                if agent.user_id != actor
+                    && crate::access::agent_answers(
+                        &state.chat_store,
+                        &state.platform,
+                        chat,
+                        &agent,
+                    )
+                    .await
                 {
                     notice = Notice::Sent;
                 }

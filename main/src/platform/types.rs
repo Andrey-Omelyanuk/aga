@@ -29,15 +29,14 @@ pub struct Project {
 /// его имени. Пользователь про агента ничего не знает: связь живёт у агента
 /// (`user_id`, у пользователя не больше одного агента). Способности — скиллы
 /// из общего каталога (имя записи; агент всегда берёт последнее содержимое);
-/// инструменты — список исполняемого в консоли станции, без версий; LLM —
-/// выбранное подключение (llm_id), своей модели и температуры у агента нет.
+/// LLM — выбранное подключение (llm_id), своей модели и температуры у агента
+/// нет. Что агенту можно на станции, решают его права там, а не настройки.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentDef {
     pub id: i64,
     /// Пользователь, за которого отвечает агент.
     pub user_id: i64,
     pub description: String,
-    pub tools: Vec<String>,
     pub max_iterations: u32,
     /// Подключение к LLM (см. llm_connections). Нет — дефолтная LLM.
     pub llm_id: Option<i64>,
@@ -59,8 +58,6 @@ pub struct AgentSpec {
     pub user_id: i64,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub tools: Vec<String>,
     #[serde(default = "default_max_iterations")]
     pub max_iterations: u32,
     #[serde(default)]

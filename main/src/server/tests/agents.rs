@@ -97,15 +97,12 @@ async fn user_changes_settings_of_own_agent() {
     let agent = bind_ok(&state, &alice, alice_id).await;
     let mut spec = agent_json(alice_id);
     spec["description"] = serde_json::json!("Новые правила");
-    spec["tools"] = serde_json::json!(["cargo"]);
+    spec["max_iterations"] = serde_json::json!(7);
     let (status, body) = edit(&state, &alice, agent, spec).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let body = agent_body(&state, agent).await;
     assert_eq!(json_get(&body, &["description"]).unwrap(), "Новые правила");
-    assert_eq!(
-        json_get(&body, &["tools"]).unwrap(),
-        serde_json::json!(["cargo"])
-    );
+    assert_eq!(json_get(&body, &["max_iterations"]).unwrap(), 7);
     // Перепривязать агента к другому пользователю нельзя — 400.
     let bob_id = user_id(&state, &auth_headers("bob", &["participant"])).await;
     let (status, _) = edit(&state, &alice, agent, agent_json(bob_id)).await;
@@ -310,9 +307,25 @@ async fn agents_list_shows_user_state_and_settings() {
     assert_eq!(a["user_name"], "coder");
     assert_eq!(a["enabled"], false);
     assert_eq!(a["description"], format!("Правила {coder}"));
-    assert_eq!(a["tools"], serde_json::json!(["git", "make"]));
     assert_eq!(a["skills"], serde_json::json!(["review"]));
     assert_eq!(a["max_iterations"], 3);
+    cleanup(&file).await;
+}
+
+/// Список в запросе старого клиента не мешает сохранить агента.
+#[tokio::test]
+async fn agent_has_no_tool_list_in_api() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let alice_id = user_id(&state, &alice).await;
+    let mut spec = agent_json(alice_id);
+    spec["tools"] = serde_json::json!(["git"]);
+    let (status, body) = bind(&state, &alice, spec).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, list) = get("/agents", &alice, state.clone()).await;
+    let agents: serde_json::Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(agents[0]["user_id"], alice_id);
+    assert!(agents[0].get("tools").is_none(), "{list}");
     cleanup(&file).await;
 }
 

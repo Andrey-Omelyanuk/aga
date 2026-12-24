@@ -7,11 +7,13 @@
 //! обычного агента к папке станции и всем её дочерним
 //! (`ChatStore::station_folders`, `StationAccess::Folders`); агент-админ имеет
 //! `StationAccess::Admin` на любой `ready` станции. Инструменты (нативный
-//! режим): `stations` (список: `ws-<id>`, имя, состояние, описание; для админа
-//! — любая, для обычного — выданные папки),
+//! режим): `stations` (все станции: `ws-<id>`, имя, состояние, описание;
+//! обычному — его папки или что доступа нет и у кого его просить; тот же список
+//! — в системном промпте прогона, `runtime/job.rs`),
 //! `grant_station_folder`/`revoke_station_folder` (только `is_admin`:
-//! выдать/отозвать папку пользователю; папка — абсолютный путь в любом месте
-//! станции, без `..`), `describe_station` (админ),
+//! выдать/отозвать папку пользователю — и права на самой станции, и запись;
+//! папка — абсолютный путь в любом месте станции, без `..` и ссылок),
+//! `describe_station` (админ; не длиннее `MAX_STATION_DESCRIPTION`),
 //! `apply_station_variable`/`apply_station_secret` (админ: записать значение в
 //! `/etc/aga/env` и `workstation_env`; секрет — только по имени, значение
 //! модели не возвращается), `restart_station` (админ: обновить окружение из
@@ -20,11 +22,11 @@
 //! приложений (админ, `runtime/apps.rs`). `shell`
 //! требует `station` и работает только при `station_access` (станция `ready`):
 //! админ — root, cwd `/work` (`scope::admin_command`); обычный агент — только в
-//! выданных папках от пользователя `aga` без root/sudo
-//! (`scope::folders_sandbox_command`: `unshare` + `chroot` с bind выданных
-//! папок и ro-системными каталогами + `su -s /bin/sh aga`). Без выданного
-//! доступа — отказ с причиной «попроси агента-админа». Текст отказа уходит
-//! агенту результатом инструмента. Станционных мьютексов нет: админ и обычные
+//! выданных папках от своего пользователя станции без root/sudo
+//! (`scope::folders_sandbox_command`). Без выданного доступа — отказ, где
+//! назван агент-админ, который ответит в этом чате (`access::agent_answers`),
+//! или сказано, что просить некого. Текст отказа уходит агенту результатом
+//! инструмента. Станционных мьютексов нет: админ и обычные
 //! агенты работают одновременно. Docker станции (DinD) общий. Текстовый режим:
 //! блок ```` ```sh ws-3 ```` — команда на станции ws-3, управлять станциями
 //! нельзя. Шаг в чате — `ws-3$ <команда>`, станция — и в аргументах вызова
@@ -35,6 +37,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::AgentRuntime;
+use crate::access::agent_answers;
 use crate::chat::{ChatStore, StationError, Workstation};
 use crate::cluster::Cluster;
 use crate::platform::PlatformStore;
@@ -106,7 +109,7 @@ pub(super) fn station_handle(ws_id: i64) -> String {
 }
 
 /// Строка станции в списке для агента: имя, состояние, описание и (обычному
-/// агенту) выданные папки.
+/// агенту) выданные папки или что доступа нет.
 fn station_line(ws: &Workstation, folders: Option<&[String]>) -> String {
     let description = if ws.description.is_empty() {
         "—"
@@ -114,8 +117,9 @@ fn station_line(ws: &Workstation, folders: Option<&[String]>) -> String {
         ws.description.as_str()
     };
     let folders = match folders {
-        Some(list) if !list.is_empty() => format!("\n  папки: {}", list.join(", ")),
-        _ => String::new(),
+        Some([]) => "\n  доступа нет".to_string(),
+        Some(list) => format!("\n  папки: {}", list.join(", ")),
+        None => String::new(),
     };
     format!(
         "{} «{}» — {}\n  описание: {description}{folders}",
@@ -134,43 +138,46 @@ impl RuntimeStations {
         }
     }
 
+    /// Служебная команда на станции от root. `failed` — что не вышло: с этого
+    /// начинается причина для агента.
+    async fn root(&self, ws_id: i64, command: &str, failed: &str) -> Result<(), String> {
+        let executor = executor_for_workstation(Some(ws_id), &self.cluster);
+        let out = crate::agent::run_as(&executor, command, crate::agent::RunAs::Root)
+            .await
+            .map_err(|e| format!("{failed}: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        // Свою строку о коде выхода kubectl дописывает к причине.
+        let reason = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|line| !line.starts_with("command terminated with exit code"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Err(format!("{failed}: {}", reason.trim()))
+    }
+
     /// Записать окружение станции на сам под (без перезапуска).
     async fn write_env(&self, ws_id: i64, env: &[(String, String)]) -> Result<(), String> {
-        let executor = executor_for_workstation(Some(ws_id), &self.cluster);
-        let out = crate::agent::run_as(
-            &executor,
+        self.root(
+            ws_id,
             &crate::scope::station_env_command(env),
-            crate::agent::RunAs::Root,
+            "окружение станции не записано",
         )
         .await
-        .map_err(|e| format!("окружение станции не записано: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "окружение станции не записано: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(())
     }
 
     /// Перезапустить станцию с её окружением: процессы останавливаются,
     /// Docker станции поднимается заново, файлы и папки остаются. Ждёт конца
     /// перезапуска (до 90 с).
     async fn restart(&self, ws_id: i64, env: &[(String, String)]) -> Result<(), String> {
-        let executor = executor_for_workstation(Some(ws_id), &self.cluster);
-        let out = crate::agent::run_as(
-            &executor,
+        self.root(
+            ws_id,
             &crate::scope::station_restart_command(env),
-            crate::agent::RunAs::Root,
+            "перезапуск не запустился",
         )
-        .await
-        .map_err(|e| format!("перезапуск не запустился: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "перезапуск не запустился: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
+        .await?;
+        let executor = executor_for_workstation(Some(ws_id), &self.cluster);
         let done = format!("test -f {}", crate::scope::RESTART_DONE);
         for _ in 0..90 {
             let ready = crate::agent::run_as(&executor, &done, crate::agent::RunAs::Root)
@@ -353,8 +360,39 @@ impl RuntimeStations {
         }
     }
 
-    /// `stations`: админу — все станции, обычному агенту — где есть папки.
-    async fn list_stations(&self) -> Result<String, String> {
+    /// Агенты-админы, которые ответят обычному агенту в этом чате (`@имя`):
+    /// остальных просить без толку — они промолчат.
+    async fn answering_admins(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for agent in self.platform.list_admin_agents().await.unwrap_or_default() {
+            if agent.user_id == self.user_id
+                || !agent_answers(&self.chat_store, &self.platform, self.chat_id, &agent).await
+            {
+                continue;
+            }
+            if let Ok(Some(user)) = self.chat_store.get_user(agent.user_id).await {
+                names.push(format!("@{}", user.name));
+            }
+        }
+        names
+    }
+
+    /// У кого просить доступ — или что в этом чате просить некого.
+    async fn whom_to_ask(&self) -> String {
+        match self.answering_admins().await.as_slice() {
+            [] => "попросить доступ некого: в этом чате не ответит ни один агент-админ \
+                   (нет их, выключены или не в команде проекта) — скажи об этом людям"
+                .to_string(),
+            names => format!(
+                "попроси агента-админа выдать доступ к папке: {}",
+                names.join(", ")
+            ),
+        }
+    }
+
+    /// Все станции с описаниями: обычный агент по ним выбирает, где работать и
+    /// куда просить доступ. Они же — в системном промпте прогона.
+    pub(super) async fn list_stations(&self) -> Result<String, String> {
         let list = self
             .chat_store
             .list_workstations()
@@ -373,50 +411,84 @@ impl RuntimeStations {
                 .chat_store
                 .station_folders(ws.id, self.user_id)
                 .await
-                .unwrap_or_default();
-            if !folders.is_empty() {
-                lines.push(station_line(ws, Some(&folders)));
-            }
+                .map_err(|e| e.to_string())?;
+            lines.push(station_line(ws, Some(&folders)));
         }
-        if lines.is_empty() {
-            return Ok(
-                "Тебе не выдано папок ни на одной станции — попроси агента-админа выдать доступ."
-                    .to_string(),
-            );
+        if !self.is_admin {
+            lines.push(format!(
+                "Нужна другая папка — {}.",
+                self.whom_to_ask().await
+            ));
         }
         Ok(lines.join("\n"))
     }
 
+    /// Выдать папку: сначала права на самой станции, потом запись — иначе в
+    /// списке была бы папка, в которой агент не работает.
     async fn grant_folder(&self, ws: &Workstation, args: &Value) -> Result<String, String> {
-        let agent = required(args, "agent", "@имя")?;
+        let agent = required(args, "agent", "@имя")?.trim_start_matches('@');
         let folder = required(args, "folder", "")?;
         let name = station_handle(ws.id);
-        let folder = self
-            .chat_store
-            .grant_folder(ws.id, self.user(agent).await?, folder)
+        let refuse = |e: StationError| format!("{name}: {e}");
+        if ws.state != "ready" {
+            return Err(refuse(StationError::NotReady(ws.state.clone())));
+        }
+        let user_id = self.user(agent).await?;
+        let folder =
+            crate::scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
+        self.root(
+            ws.id,
+            &crate::scope::grant_folder_command(user_id, &folder),
+            &format!("{name}: доступ не выдан"),
+        )
+        .await?;
+        self.chat_store
+            .grant_folder(ws.id, user_id, &folder)
             .await
-            .map_err(|e| format!("{name}: {e}"))?;
+            .map_err(refuse)?;
         Ok(format!(
-            "Агенту @{} выдан доступ к папке {folder} станции {name} (со всеми дочерними).",
-            agent.trim_start_matches('@')
+            "Агенту @{agent} выдан доступ к папке {folder} станции {name} (со всеми дочерними). \
+             Сам он об этом не узнает — напиши в ответе @{agent}, что доступ есть."
         ))
     }
 
+    /// Отозвать папку: сначала запись — новых команд уже не будет, — потом
+    /// права на самой станции.
     async fn revoke_folder(&self, ws: &Workstation, args: &Value) -> Result<String, String> {
-        let agent = required(args, "agent", "@имя")?;
+        let agent = required(args, "agent", "@имя")?.trim_start_matches('@');
         let folder = required(args, "folder", "")?;
         let name = station_handle(ws.id);
-        let removed = self
-            .chat_store
-            .revoke_folder(ws.id, self.user(agent).await?, folder)
+        let refuse = |e: StationError| format!("{name}: {e}");
+        let user_id = self.user(agent).await?;
+        let folder =
+            crate::scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
+        let store = &self.chat_store;
+        if !store
+            .revoke_folder(ws.id, user_id, &folder)
             .await
-            .map_err(|e| format!("{name}: {e}"))?;
-        let agent = agent.trim_start_matches('@');
-        if !removed {
+            .map_err(refuse)?
+        {
             return Err(format!("доступ к этой папке у @{agent} не выдан"));
         }
+        let left = store
+            .station_folders(ws.id, user_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(outer) = left.iter().find(|f| crate::scope::inside(&folder, f)) {
+            return Ok(format!(
+                "Доступ @{agent} к папке {folder} станции {name} отозван, но она лежит в {outer} — \
+                 к ней доступ остался."
+            ));
+        }
+        self.root(
+            ws.id,
+            &crate::scope::revoke_folder_command(user_id, &folder),
+            &format!("{name}: доступ отозван, но права на самой станции не сняты"),
+        )
+        .await?;
         Ok(format!(
-            "Доступ @{agent} к папке {folder} станции {name} отозван."
+            "Доступ @{agent} к папке {folder} станции {name} отозван, его процессы на станции \
+             остановлены."
         ))
     }
 
@@ -506,16 +578,13 @@ impl Stations for RuntimeStations {
                 }
                 crate::chat::StationAccess::Admin
             } else {
-                this.chat_store
-                    .station_access(ws.id, this.user_id)
-                    .await
-                    .map_err(|e| match e {
-                        StationError::NotYours => format!(
-                            "{name}: {e} — попроси агента-админа выдать доступ к папке; \
-                             список — инструмент stations"
-                        ),
-                        e => format!("{name}: {e}"),
-                    })?
+                match this.chat_store.station_access(ws.id, this.user_id).await {
+                    Ok(access) => access,
+                    Err(e @ StationError::NotYours) => {
+                        return Err(format!("{name}: {e} — {}", this.whom_to_ask().await))
+                    }
+                    Err(e) => return Err(format!("{name}: {e}")),
+                }
             };
             this.placement_for(&ws, access).await
         })
@@ -538,17 +607,22 @@ impl Stations for RuntimeStations {
                         .station_folders(ws.id, this.user_id)
                         .await
                         .unwrap_or_default();
-                    (!folders.is_empty()).then_some(crate::chat::StationAccess::Folders(folders))
+                    (!folders.is_empty()).then_some(crate::chat::StationAccess::Folders {
+                        user_id: this.user_id,
+                        folders,
+                    })
                 };
                 if let Some(access) = access {
                     return this.placement_for(&ws, access).await;
                 }
             }
-            Err(
-                "stdio MCP-серверу нужна станция с доступной папкой — попроси агента-админа \
-                 выдать доступ (список — инструмент stations)"
-                    .to_string(),
-            )
+            if this.is_admin {
+                return Err("stdio MCP-серверу нужна готовая станция, а их нет".to_string());
+            }
+            Err(format!(
+                "stdio MCP-серверу нужна станция с доступной папкой — {}",
+                this.whom_to_ask().await
+            ))
         })
     }
 

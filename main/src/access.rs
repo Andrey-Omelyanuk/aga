@@ -18,7 +18,7 @@
 //! решает, отвечать ли агенту за пользователя.
 
 use crate::chat::ChatStore;
-use crate::platform::PlatformStore;
+use crate::platform::{AgentDef, PlatformStore};
 
 /// Может ли пользователь писать в чат.
 /// - Деактивированный — никуда (и его агент молчит: наследует права).
@@ -60,6 +60,17 @@ pub async fn can_write(
         Ok(Some(project_id)) => in_project_team(platform, project_id, user_id).await,
         _ => false,
     }
+}
+
+/// Ответит ли агент в чате, если его пользователя там спросят: он включён и
+/// наследует право пользователя писать в чат.
+pub async fn agent_answers(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    chat_id: i64,
+    agent: &AgentDef,
+) -> bool {
+    agent.enabled && can_write(chat, platform, chat_id, agent.user_id).await
 }
 
 /// Пишет ли пользователь в сам проект — файлы, git, переменные: активен и член

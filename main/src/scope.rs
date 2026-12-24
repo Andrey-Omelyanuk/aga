@@ -1,7 +1,7 @@
 //! # git на станции — с репозиторием любого владельца (`scope::GIT_ANY_OWNER`, `safe.directory=*`)
 //!
-//! Участники станции работают от root, ядро (Changes) — от uid 1000; без этого
-//! git отказывал бы с «dubious ownership» в чужом репозитории. Живая проверка —
+//! Агент-админ работает от root, обычные агенты — каждый от своего
+//! пользователя, ядро (Changes) — от uid 1000; без этого git отказывал бы с «dubious ownership» в чужом репозитории. Живая проверка —
 //! `station_live_changes_show_project_set_up_by_admin_agent`.
 
 use crate::chat::StationAccess;
@@ -12,16 +12,20 @@ use crate::shell::quote as shell_quote;
 // На станции работают только агенты. Агент-админ заходит на любую станцию под
 // root без песочницы: ставит системные пакеты и пишет куда угодно. Обычный
 // агент получает от агента-админа доступ к папкам в любом месте станции и
-// работает от пользователя станции `aga` (uid 1000, без sudo): видит только
-// выданные папки (со всеми дочерними), пишет только в них. Песочница — chroot
-// в отдельном mount namespace: системные каталоги только читаются, выданные
-// папки примонтированы на запись, остальное скрыто.
+// работает от своего пользователя станции (`agent-<id>`, без root и sudo):
+// видит только выданные папки (со всеми дочерними), пишет только в них.
+// Держит это ОС станции: права на папку — ACL для этого пользователя, а
+// песочница (chroot в отдельном mount namespace) прячет остальное — на станции
+// много файлов, открытых на чтение всем.
 
 /// Рабочая область станции по умолчанию: cwd команд агента-админа.
 pub const STATION_ROOT: &str = "/work";
 
-/// Пользователь станции, от которого работают обычные агенты.
+/// Пользователь станции, от которого ядро показывает людям её файлы и
+/// изменения. Ему открыты все папки, выданные агентам.
 pub const WORKSTATION_USER: &str = "aga";
+/// Его uid в образе станции.
+const WORKSTATION_UID: i64 = 1000;
 
 /// Окружение проекта станции: переменные и секреты, переданные агентом-админом.
 pub const STATION_ENV_FILE: &str = "/etc/aga/env";
@@ -32,9 +36,9 @@ const SOURCE_STATION_ENV: &str = "{ [ ! -r /etc/aga/env ] || . /etc/aga/env; }";
 /// Признак конца перезапуска станции (`aga-restart` в образе станции).
 pub const RESTART_DONE: &str = "/run/aga-restart.done";
 
-/// git на станции работает с репозиторием любого владельца: агент-админ (root)
-/// и пользователь станции (обычные агенты, просмотр изменений ядром) создают
-/// репозитории друг для друга — иначе git отказался бы с ними работать.
+/// git на станции работает с репозиторием любого владельца: агент-админ (root),
+/// обычные агенты и просмотр изменений ядром работают с репозиториями друг
+/// друга — иначе git отказался бы с ними работать.
 pub const GIT_ANY_OWNER: &str =
     "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'";
 
@@ -138,10 +142,119 @@ fn core_access_exports(core: &CoreAccess) -> String {
     )
 }
 
+/// Общая часть скриптов папок, исполняются от root в своём mount namespace.
+/// Содержимым папок распоряжаются агенты, поэтому root не ходит по их путям
+/// напрямую: подложенная ссылка на `/etc` дала бы агенту права на него.
+/// - `enter` — встать в папку; путь через ссылку отклоняется. Дальше работаем с
+///   `.`: папку уже не подменить.
+/// - `boxed` — команда в chroot, где на запись есть только эта папка
+///   (`/folder`): ссылка из неё не ведёт никуда.
+/// - `grant` — права агенту `$uid` и пользователю станции (просмотр людьми) на
+///   всё, что в папке есть и появится (ACL по умолчанию).
+const FOLDER_FUNCTIONS: &str = r#"
+die() { echo "$1" >&2; exit 1; }
+enter() {
+  cd -P -- "$1" 2>/dev/null || die "папки $1 на станции нет"
+  [ "$(pwd -P)" = "$1" ] || die "путь $1 ведёт через ссылку, на деле это $(pwd -P)"
+}
+boxed() {
+  box=/run/aga-box; mkdir -p "$box"; mount -t tmpfs -o mode=755 aga-box "$box"
+  for d in bin usr lib; do
+    mkdir "$box/$d"; mount --bind "/$d" "$box/$d"; mount -o remount,bind,ro none "$box/$d"
+  done
+  mkdir "$box/folder"; mount --bind . "$box/folder"
+  chroot "$box" "$@" 2>/dev/null || true
+  umount "$box/folder" "$box/lib" "$box/usr" "$box/bin" "$box"
+}
+granted() {
+  acl=$(getfacl -cpn . 2>/dev/null) || return 1
+  for rule in "user:$uid:rwx" "default:user:$uid:rwx"; do
+    printf '%s\n' "$acl" | grep -qxF "$rule" || return 1
+  done
+}
+grant() {
+  boxed setfacl -R -P -m "u:$uid:rwX,u:$viewer:rwX,d:u:$uid:rwX,d:u:$viewer:rwX" /folder
+  granted || die "права на папку $1 не выданы: её файловая система не хранит ACL"
+}
+"#;
+
+/// Имя и uid пользователя станции, под которым работает обычный агент
+/// пользователя `user_id`. uid одинаков на всех станциях и выше тех, что
+/// встречаются в образах: процесс контейнера станции не совпадёт с агентом.
+fn agent_user(user_id: i64) -> (String, i64) {
+    (format!("agent-{user_id}"), 100_000 + user_id)
+}
+
+/// Скрипт папок агента `user_id` от root: в отдельном mount namespace,
+/// с функциями `FOLDER_FUNCTIONS`. Пользователь станции заводится по надобности:
+/// список пользователей пода не переживает его пересоздания.
+fn folders_script(user_id: i64, steps: &str) -> String {
+    let (name, uid) = agent_user(user_id);
+    let exists = format!("id -u {name} >/dev/null 2>&1");
+    let script = format!(
+        "set -e\nuid={uid} viewer={WORKSTATION_UID}{FOLDER_FUNCTIONS}\
+         {exists} || flock /run/aga-agents.lock sh -c \
+         '{exists} || adduser -D -H -h /tmp -s /bin/bash -u {uid} {name}'\n{steps}"
+    );
+    format!("unshare -m sh -c {} aga-sandbox", shell_quote(&script))
+}
+
+/// Выдать агенту права на папку станции (root). Повторная выдача заново
+/// проставляет права на всё содержимое: файлы, перенесённые в папку через `mv`,
+/// её прав не получают.
+pub fn grant_folder_command(user_id: i64, folder: &str) -> String {
+    let folder = shell_quote(folder);
+    folders_script(user_id, &format!("enter {folder}\ngrant {folder}"))
+}
+
+/// Отобрать у агента права на папку станции (root). Процессы агента на станции
+/// останавливаются: у запущенных до отзыва папка осталась бы открытой. Файлы
+/// агента в папке переходят пользователю станции. Папки уже нет — отзывать
+/// нечего.
+pub fn revoke_folder_command(user_id: i64, folder: &str) -> String {
+    let (name, uid) = agent_user(user_id);
+    let folder = shell_quote(folder);
+    folders_script(
+        user_id,
+        &format!(
+            "pkill -KILL -u {name} || true\n\
+             [ -d {folder} ] || exit 0\n\
+             enter {folder}\n\
+             boxed find /folder -user {uid} -exec chown -h \"$viewer:$viewer\" {{}} +\n\
+             boxed setfacl -R -P -x \"u:$uid,d:u:$uid\" /folder"
+        ),
+    )
+}
+
+/// Папки без вложенных в другие из списка: их открывает внешняя.
+pub fn outer_folders(folders: &[String]) -> Vec<&String> {
+    folders
+        .iter()
+        .filter(|f| !folders.iter().any(|outer| inside(f, outer)))
+        .collect()
+}
+
+/// Лежит ли папка внутри другой (сама в себе — нет).
+pub fn inside(folder: &str, outer: &str) -> bool {
+    folder
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Команда обычного агента в папках станции: chroot в отдельном mount
-/// namespace, системные каталоги только читаются, выданные папки — на запись,
-/// всё остальное скрыто. Команда идёт от пользователя станции `aga`.
-fn folders_sandbox_command(folders: &[String], core: Option<&CoreAccess>, command: &str) -> String {
+/// namespace, где есть системные каталоги и выданные папки, а остального нет.
+/// Команда идёт от своего пользователя станции, поэтому чужие файлы, процессы и
+/// доступ к ядру закрывает сама ОС; чужих процессов в `/proc` не видно
+/// (`hidepid`): в их командных строках бывает доступ к ядру. Права на папку
+/// проверяются перед каждой командой: выдача могла быть до появления своих
+/// пользователей, а папку могли пересоздать.
+fn folders_sandbox_command(
+    user_id: i64,
+    folders: &[String],
+    core: Option<&CoreAccess>,
+    command: &str,
+) -> String {
+    let (name, _) = agent_user(user_id);
     let first = folders
         .first()
         .cloned()
@@ -155,34 +268,34 @@ fn folders_sandbox_command(folders: &[String], core: Option<&CoreAccess>, comman
         inner.push_str(&core_access_exports(core));
     }
     inner.push_str(&format!(
-        " && exec su -s /bin/sh {WORKSTATION_USER} -c {}",
+        " && exec su -s /bin/bash {name} -c {}",
         shell_quote(command)
     ));
-    let readonly = ["bin", "sbin", "usr", "lib", "lib64", "etc", "dev", "proc"]
-        .iter()
-        .map(|d| format!("d=/{d}; [ ! -e \"$d\" ] || {{ mkdir -p \"$jail$d\"; mount --rbind \"$d\" \"$jail$d\"; }}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let writable = folders
+    // Вложенная папка отдельно не монтируется: место для неё лежало бы внутри
+    // папки, которой распоряжается агент, и ссылка увела бы его из песочницы.
+    let writable = outer_folders(folders)
         .iter()
         .map(|f| {
             let q = shell_quote(f);
-            format!("mkdir -p \"$jail\"{q}; mount --bind {q} \"$jail\"{q}")
+            format!(
+                "enter {q}; granted || grant {q}; mkdir -p \"$jail\"{q}; mount --bind . \"$jail\"{q}"
+            )
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let steps = [
-        "set -e".to_string(),
-        "jail=/tmp/aga-jail.$$; rm -rf \"$jail\"; mkdir -p \"$jail\"".to_string(),
-        readonly,
-        writable,
-        "mkdir -p \"$jail/tmp\"; mount -t tmpfs -o mode=1777 aga-tmp \"$jail/tmp\"".to_string(),
-        format!("chroot \"$jail\" /bin/sh -c {}", shell_quote(&inner)),
-    ];
-    format!(
-        "unshare -m sh -c {} aga-sandbox",
-        shell_quote(&steps.join("\n"))
-    )
+    let steps = format!(
+        r#"jail=/run/aga-jail; mkdir -p "$jail"; mount -t tmpfs -o mode=755 aga-jail "$jail"
+for d in bin sbin usr lib lib64 etc dev; do
+  [ ! -e "/$d" ] || {{ mkdir "$jail/$d"; mount --rbind "/$d" "$jail/$d"; }}
+done
+mkdir "$jail/proc" "$jail/tmp"
+mount -t proc -o hidepid=2 proc "$jail/proc"
+mount -t tmpfs -o mode=1777 aga-tmp "$jail/tmp"
+{writable}
+exec chroot "$jail" /bin/sh -c {}"#,
+        shell_quote(&inner)
+    );
+    folders_script(user_id, &steps)
 }
 
 /// Команда агента на станции: агент-админ — root без песочницы; обычный агент —
@@ -202,7 +315,9 @@ pub fn station_command(
             ),
             None => admin_command(root, command),
         },
-        StationAccess::Folders(folders) => folders_sandbox_command(folders, core, command),
+        StationAccess::Folders { user_id, folders } => {
+            folders_sandbox_command(*user_id, folders, core, command)
+        }
     }
 }
 
@@ -211,7 +326,26 @@ mod tests {
     use super::*;
 
     fn folder(path: &str) -> StationAccess {
-        StationAccess::Folders(vec![path.to_string()])
+        folders(&[path])
+    }
+
+    fn folders(paths: &[&str]) -> StationAccess {
+        StationAccess::Folders {
+            user_id: 7,
+            folders: paths.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+
+    /// Папки, примонтированные в песочницу на запись.
+    fn mounted(cmd: &str) -> Vec<&str> {
+        cmd.split("mount --bind . \"$jail\"")
+            .skip(1)
+            .map(|rest| {
+                rest.split(['\n', '\''])
+                    .find(|p| !p.is_empty() && *p != "\\")
+                    .unwrap()
+            })
+            .collect()
     }
 
     #[test]
@@ -232,13 +366,13 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_agent_works_as_station_user_aga_without_root_or_sudo() {
+    fn ordinary_agent_works_as_its_own_station_user_without_root_or_sudo() {
         let cmd = station_command(&folder("/work/project"), "/work", None, "id -u");
-        assert!(cmd.contains("su -s /bin/sh aga -c"), "{cmd}");
+        assert!(cmd.contains("exec su -s /bin/bash agent-7 -c"), "{cmd}");
         assert!(!cmd.contains("sudo"), "{cmd}");
         // Песочница — отдельный mount namespace и chroot.
         assert!(cmd.starts_with("unshare -m sh -c"), "{cmd}");
-        assert!(cmd.contains("chroot \"$jail\""), "{cmd}");
+        assert!(cmd.contains("exec chroot \"$jail\""), "{cmd}");
     }
 
     #[test]
@@ -260,28 +394,21 @@ mod tests {
     #[test]
     fn ordinary_agent_writes_only_in_granted_folders() {
         let cmd = station_command(&folder("/work/project"), "/work", None, "touch x");
-        assert!(
-            cmd.contains("mount --bind") && cmd.contains("/work/project"),
-            "{cmd}"
-        );
+        assert!(mounted(&cmd) == ["/work/project"], "{cmd}");
     }
 
     #[test]
     fn ordinary_agent_write_outside_granted_folders_fails() {
         // В chroot монтируется только выданная папка; соседние пути отсутствуют.
         let cmd = station_command(&folder("/work/project/docs"), "/work", None, "touch x");
-        assert_eq!(cmd.matches("mount --bind").count(), 1, "{cmd}");
-        assert!(cmd.contains("/work/project/docs"), "{cmd}");
+        assert_eq!(mounted(&cmd), ["/work/project/docs"], "{cmd}");
     }
 
     #[test]
     fn granted_folder_gives_access_to_child_folders() {
         // Папка монтируется целиком (--bind), значит и все вложенные доступны.
         let cmd = station_command(&folder("/work/project"), "/work", None, "ls docs");
-        assert!(
-            cmd.contains("mount --bind") && cmd.contains("/work/project"),
-            "{cmd}"
-        );
+        assert!(mounted(&cmd) == ["/work/project"], "{cmd}");
         assert!(cmd.contains("ls docs"), "{cmd}");
     }
 
@@ -301,18 +428,23 @@ mod tests {
             "{cmd}"
         );
         assert!(cmd.contains("git status"), "{cmd}");
-        assert!(cmd.contains("su -s /bin/sh aga -c"), "{cmd}");
+        assert!(cmd.contains("su -s /bin/bash agent-7 -c"), "{cmd}");
     }
 
     #[test]
     fn multiple_folders_are_writable_in_sandbox() {
-        let access = StationAccess::Folders(vec!["/work/project".into(), "/var/log/app".into()]);
+        let access = folders(&["/work/project", "/var/log/app"]);
         let cmd = station_command(&access, "/work", None, "ls");
-        assert_eq!(cmd.matches("mount --bind").count(), 2, "{cmd}");
-        assert!(
-            cmd.contains("/work/project") && cmd.contains("/var/log/app"),
-            "{cmd}"
-        );
+        assert_eq!(mounted(&cmd), ["/work/project", "/var/log/app"], "{cmd}");
+    }
+
+    /// Место для вложенной папки лежало бы в папке, которой распоряжается агент:
+    /// ссылка на этом месте увела бы монтирование из песочницы.
+    #[test]
+    fn folder_inside_another_granted_one_is_not_mounted_separately() {
+        let access = folders(&["/work/a", "/work/a/b", "/work/ab"]);
+        let cmd = station_command(&access, "/work", None, "ls");
+        assert_eq!(mounted(&cmd), ["/work/a", "/work/ab"], "{cmd}");
     }
 
     #[test]
@@ -324,7 +456,7 @@ mod tests {
             "apk add --no-cache jq",
         );
         assert!(cmd.contains("apk add --no-cache jq"), "{cmd}");
-        assert!(!cmd.contains("su -s /bin/sh aga"), "{cmd}");
+        assert!(!cmd.contains("su -s"), "{cmd}");
     }
 
     #[test]

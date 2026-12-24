@@ -18,9 +18,10 @@
 //! Выключатель `POST /agents/:id/enabled`: пользователь агента; глобальный
 //! админ выключает любого, а включает только агента бота (агента человека
 //! включает сам человек — 403). Настройки агента — правила (`description`),
-//! скиллы и MCP-серверы каталога по имени, инструменты, подключение к LLM
-//! (любое из списка, ключи не видны), лимит шагов; от проекта и чата не зависят
-//! (`runtime::resolve_agent`).
+//! скиллы и MCP-серверы каталога по имени, подключение к LLM (любое из списка,
+//! ключи не видны), лимит шагов; от проекта и чата не зависят
+//! (`runtime::resolve_agent`). Разрешённых команд среди них нет: что агенту
+//! можно на станции, решают его права там (`scope.rs`).
 
 use super::*;
 use crate::config::LlmConfig;
@@ -38,14 +39,12 @@ impl PlatformStore {
     /// `AgentError::UserTaken`.
     pub async fn create_agent(&self, spec: &AgentSpec) -> Result<i64, AgentError> {
         let mut tx = self.pool.begin().await?;
-        let tools = serde_json::to_string(&spec.tools).unwrap_or_else(|_| "[]".into());
         let result = sqlx::query(
-            "INSERT INTO agents (user_id, description, tools, max_iterations, llm_id, enabled)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO agents (user_id, description, max_iterations, llm_id, enabled)
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(spec.user_id)
         .bind(&spec.description)
-        .bind(&tools)
         .bind(spec.max_iterations as i64)
         .bind(spec.llm_id)
         .bind(spec.enabled)
@@ -68,15 +67,13 @@ impl PlatformStore {
     /// Ok(false); новый пользователь уже с агентом — `AgentError::UserTaken`.
     pub async fn update_agent(&self, id: i64, spec: &AgentSpec) -> Result<bool, AgentError> {
         let mut tx = self.pool.begin().await?;
-        let tools = serde_json::to_string(&spec.tools).unwrap_or_else(|_| "[]".into());
         let result = sqlx::query(
-            "UPDATE agents SET user_id = ?, description = ?, tools = ?, max_iterations = ?,
+            "UPDATE agents SET user_id = ?, description = ?, max_iterations = ?,
                     llm_id = ?, enabled = ?
              WHERE id = ?",
         )
         .bind(spec.user_id)
         .bind(&spec.description)
-        .bind(&tools)
         .bind(spec.max_iterations as i64)
         .bind(spec.llm_id)
         .bind(spec.enabled)
@@ -175,7 +172,6 @@ impl PlatformStore {
 
     async fn load_agent(&self, row: &sqlx::sqlite::SqliteRow) -> Result<AgentDef, sqlx::Error> {
         let id: i64 = row.get("id");
-        let tools_json: String = row.get("tools");
         let skills = sqlx::query(
             "SELECT c.name FROM agent_capabilities ac JOIN capabilities c ON c.id = ac.capability_id
              WHERE ac.agent_id = ? AND c.kind = 'skill' ORDER BY c.name",
@@ -200,7 +196,6 @@ impl PlatformStore {
             id,
             user_id: row.get("user_id"),
             description: row.get("description"),
-            tools: serde_json::from_str(&tools_json).unwrap_or_default(),
             max_iterations: row.get::<i64, _>("max_iterations") as u32,
             llm_id: row.get("llm_id"),
             skills,
@@ -211,7 +206,7 @@ impl PlatformStore {
     }
 
     const AGENT_COLUMNS: &'static str =
-        "id, user_id, description, tools, max_iterations, llm_id, enabled, is_admin";
+        "id, user_id, description, max_iterations, llm_id, enabled, is_admin";
 
     pub async fn list_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
         let rows = sqlx::query(&format!(
