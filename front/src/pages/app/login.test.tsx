@@ -87,7 +87,7 @@ describe('страница входа: первый админ', () => {
     expect(localStorage.getItem('aga_token')).toBe('t');
   });
 
-  it('опечатка в пароле или пробел в логине — в ядро не уходит', async () => {
+  it('опечатка в повторе пароля или пробел в логине первого админа видны сразу, в ядро не уходят', async () => {
     await open();
     await create('root', 'root-pass', 'root-pas');
     expect(box.textContent).toContain('Пароли не совпадают');
@@ -107,7 +107,7 @@ describe('страница входа: первый админ', () => {
     expect(box.textContent).toContain('Админа уже создали');
   });
 
-  it('имя занято ботом — форма остаётся, причину видно', async () => {
+  it('имя первого админа занято ботом — форма остаётся, причина видна', async () => {
     await open();
     post.mockRejectedValue(httpError(409));
     await create('coder', 'coder-pass');

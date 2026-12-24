@@ -89,6 +89,7 @@ async function until(ready: () => unknown) {
 const start = () => box.querySelector('[data-testid="start-screen"]');
 const step = (key: string) => box.querySelector<HTMLElement>(`[data-testid="start-step-${key}"]`)!;
 const STEPS = ['llm', 'bot', 'team', 'project'];
+const done = () => STEPS.filter((key) => step(key).textContent!.includes('start.done'));
 const button = (label: string) =>
   [...box.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.textContent === label);
 
@@ -140,17 +141,23 @@ describe('стартовый экран', () => {
   it('сделанный шаг на стартовом экране отмечен', async () => {
     me.is_admin = true;
     db.llms = [{ id: 1, name: 'ollama' }];
-    // Бот без агента не ответит: шаг ещё не сделан.
-    db.users = [human, bot];
-    await open();
-    const done = () => STEPS.filter((key) => step(key).textContent!.includes('start.done'));
-    expect(done()).toEqual(['llm']);
-
-    act(() => root.unmount());
-    db.agents = [{ id: 1, user_id: bot.id, enabled: true }];
     db.teams = [core];
     await open();
-    expect(done()).toEqual(['llm', 'bot', 'team']);
+    expect(done()).toEqual(['llm', 'team']);
+  });
+
+  it('шаг «бот» не сделан, пока у бота нет агента', async () => {
+    me.is_admin = true;
+    db.users = [human, bot];
+    // Агент человека шаг не закрывает.
+    db.agents = [{ id: 1, user_id: human.id, enabled: true }];
+    await open();
+    expect(done()).toEqual([]);
+
+    act(() => root.unmount());
+    db.agents = [{ id: 2, user_id: bot.id, enabled: true }];
+    await open();
+    expect(done()).toEqual(['bot']);
   });
 
   it('шаг стартового экрана ведёт на страницу, где его делают', async () => {
@@ -195,7 +202,7 @@ describe('стартовый экран', () => {
     expect(button('projects.addProject')).toBeUndefined();
   });
 
-  it('команды не загрузились — это не «вы не в команде»', async () => {
+  it('команды не загрузились — стартовый экран не говорит, что человек не в команде', async () => {
     delete db.teams;
     await open('/chat', () => box.textContent!.includes('start.loadError'));
     expect(box.textContent).not.toContain('start.noTeam');
