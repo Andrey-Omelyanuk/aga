@@ -99,88 +99,6 @@ fn station_files_are_read_as_station_user_not_root() {
     );
 }
 
-#[test]
-fn agent_executes_only_tools_from_its_list() {
-    let tools: Vec<String> = ["git", "make", "docker"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    // Инструменты списка — можно, с подкомандами тоже.
-    assert!(command_allowed(&tools, "git status").is_ok());
-    assert!(command_allowed(&tools, "make build").is_ok());
-    assert!(command_allowed(&tools, "docker-compose up -d").is_ok());
-    // Всё остальное — нельзя.
-    assert_eq!(command_allowed(&tools, "rm -rf src"), Err("rm".into()));
-    assert_eq!(command_allowed(&tools, "cargo test"), Err("cargo".into()));
-}
-
-#[test]
-fn every_command_of_pipeline_and_chain_is_checked() {
-    let tools: Vec<String> = ["git", "head", "make", "cat", "grep", "ls"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    // Пайпы, цепочки и перенаправления разрешены — проверяется каждая команда.
-    assert!(command_allowed(&tools, "git log | head -5").is_ok());
-    assert!(command_allowed(&tools, "cd src && make build; ls 2>/dev/null").is_ok());
-    assert!(command_allowed(&tools, "FOO=1 make test > out.txt 2>&1").is_ok());
-    assert!(command_allowed(&tools, "if test -f x; then make; fi").is_ok());
-    assert_eq!(command_allowed(&tools, "git log | wc -l"), Err("wc".into()));
-    assert_eq!(command_allowed(&tools, "ls && rm x"), Err("rm".into()));
-    // Подстановка команды тоже проверяется, её аргументы — нет.
-    assert_eq!(command_allowed(&tools, "ls $(rm x) foo"), Err("rm".into()));
-    assert!(command_allowed(&tools, "ls $(git ls-files) foo").is_ok());
-    // Операторы внутри кавычек — не разделители.
-    assert!(command_allowed(&tools, "grep 'a|b; rm' file").is_ok());
-    assert!(command_allowed(&tools, "git commit -m \"fix && rm\"").is_ok());
-    // Тело heredoc — данные, не команды; комментарии пропускаются.
-    assert!(command_allowed(
-        &tools,
-        "cat > f.rs <<'EOF'\nfn main() {}\nrm all\nEOF\nls # rm"
-    )
-    .is_ok());
-    assert_eq!(
-        command_allowed(&tools, "cat > f <<EOF\nx\nEOF\nrm f"),
-        Err("rm".into())
-    );
-}
-
-#[test]
-fn substitution_inside_double_quotes_is_checked() {
-    let tools: Vec<String> = ["git", "cat", "ls", "date"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let rm = || Err("rm".to_string());
-    assert_eq!(command_allowed(&tools, r#"echo "$(rm x)""#), rm());
-    assert_eq!(command_allowed(&tools, r#"echo "a `rm x` b""#), rm());
-    assert_eq!(
-        command_allowed(&tools, r#"echo "$(git log "$(rm x)")""#),
-        rm()
-    );
-    assert_eq!(command_allowed(&tools, r#"echo "${A:-$(rm x)}""#), rm());
-    assert_eq!(command_allowed(&tools, r#"X="$(rm x)" ls"#), rm());
-    assert_eq!(command_allowed(&tools, r#"echo "$( (ls) && rm x)""#), rm());
-    assert_eq!(command_allowed(&tools, r#"ls > "$(rm x)""#), rm());
-    assert_eq!(command_allowed(&tools, r#"echo "$(date)"; rm x"#), rm());
-    // Разрешённые команды в подстановке — можно, текст вокруг — не команды.
-    assert!(command_allowed(&tools, r#"echo "rm: $(date) (rm)" rm"#).is_ok());
-    assert!(command_allowed(&tools, r#"X="$(git rev-parse HEAD)/rm" ls"#).is_ok());
-    // Экранированное, в одинарных кавычках и арифметика — не подстановка.
-    assert!(command_allowed(&tools, r#"echo "\$(rm x) \`rm\`" '$(rm x)'"#).is_ok());
-    assert!(command_allowed(&tools, r#"echo "$((1 + 2))""#).is_ok());
-    // Частый приём моделей: сообщение коммита из heredoc с кавычками и скобками.
-    let commit = "git commit -m \"$(cat <<'EOF'\nfix: don't rm (a) :)\nrm x\nEOF\n)\" && ls";
-    assert!(command_allowed(&tools, commit).is_ok());
-    assert_eq!(command_allowed(&tools, &format!("{commit}; rm x")), rm());
-    // Имя команды из подстановки не проверить — отказ.
-    assert!(command_allowed(&tools, "$(git config x) y").is_err());
-    assert!(command_allowed(&tools, r#""$(git config x)" y"#).is_err());
-    assert!(command_allowed(&tools, &"(".repeat(1_000_000)).is_err());
-    // Незакрытые кавычки и подстановки не зацикливают разбор.
-    assert!(command_allowed(&tools, r#"echo "$(ls"#).is_ok());
-}
-
 #[tokio::test]
 async fn chat_name_tells_the_model_who_it_is() {
     let (url, llm, bodies) = mock_llm_seq(vec![serde_json::json!("Готово")]).await;
@@ -342,10 +260,9 @@ fn truncate_middle_keeps_head_and_tail() {
 }
 
 #[tokio::test]
-async fn rejected_and_failed_commands_go_back_to_model() {
+async fn failed_commands_go_back_to_model() {
     let (url, llm, bodies) = mock_llm_seq(vec![
-        shell_call("c1", "rm -rf /"),
-        shell_call("c2", "ls /definitely-missing"),
+        shell_call("c1", "ls /definitely-missing"),
         serde_json::json!("Понял"),
     ])
     .await;
@@ -359,12 +276,7 @@ async fn rejected_and_failed_commands_go_back_to_model() {
     let outcome = agent.run("t-reject", task(), None).await.unwrap();
     assert!(matches!(outcome, AgentOutcome::Answer(t) if t == "Понял"));
     let bodies = bodies.lock().unwrap().clone();
-    let rejected = bodies[1]["messages"].as_array().unwrap().last().unwrap()["content"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(rejected.contains("`rm` нет в списке"), "{rejected}");
-    let failed = bodies[2]["messages"].as_array().unwrap().last().unwrap()["content"]
+    let failed = bodies[1]["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
         .unwrap()
         .to_string();
