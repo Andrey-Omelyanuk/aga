@@ -4,9 +4,10 @@
 //! # Инструменты агента — нативный function calling, текстовый режим — запасной
 //!
 //! Режим задаёт LLM-подключение (`llm_connections.native_tools`, по умолчанию
-//! 1). Нативный: в запрос уходят `tools` (`agent::tool_specs`:
-//! `shell(command)`, `ask_human(question)`), действия — `tool_calls` ответа,
-//! результат команды возвращается модели сообщением `role=tool` на id вызова.
+//! 1). Нативный: в запрос уходят `tools` (`actions::offered_tools`: `shell`,
+//! `ask_human`, `start_thread`, инструменты станций и MCP-серверов), действия —
+//! `tool_calls` ответа, результат возвращается модели сообщением `role=tool` на
+//! id вызова.
 //! Текстовый (для моделей без function calling): каждый блок ```` ```bash
 //! ````/```` ```sh ```` — один скрипт целиком, вывод возвращается
 //! user-сообщением `$ <команда>\n<вывод>`, вопрос — маркер
@@ -31,8 +32,7 @@
 //! `max_iterations_reached`. Прогон упал (ошибка LLM и т.п.) — ответ «Ошибка:
 //! …» в чат, статус `failed`; задачи, оставшиеся `running` после рестарта
 //! рантайма, при старте `aga agent` помечаются `interrupted`
-//! (`TraceStore::interrupt_running_tasks`). MCP-инструменты добавляются к
-//! `tool_specs` на прогон (см. ниже).
+//! (`TraceStore::interrupt_running_tasks`).
 
 mod actions;
 mod exec;
@@ -49,11 +49,12 @@ use crate::llm::{LlmClient, Message};
 use crate::scope;
 use crate::shell::quote;
 use crate::trace::TraceStore;
-use crate::workstation::{Placement, Stations};
-use actions::{native_actions, offered_tools, Action};
+use crate::workstation::{BoxFuture, Placement, Stations};
+use actions::{native_calls, offered_tools, Action, Call};
 use mcp_session::McpSession;
 use output::{for_model, format_output};
 use regex::Regex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
@@ -71,11 +72,8 @@ pub struct Agent {
     trace_store: TraceStore,
     command_regex: Regex,
     ask_human_regex: Regex,
-    /// Способ исполнения без станций (локальный `sh -c` и тесты).
-    executor: Executor,
     /// Станции агента: команды идут на станцию из вызова по его доступу.
-    /// None — агент без станций (фиксированный executor).
-    stations: Option<std::sync::Arc<dyn Stations>>,
+    stations: Arc<dyn Stations>,
     /// Рабочая область станции (`/work`; тесты — временный каталог).
     station_root: String,
     /// Инструмент `start_thread` (только при заданном — в чате рантайма).
@@ -138,30 +136,47 @@ impl Step {
 pub type StepSender = tokio::sync::mpsc::UnboundedSender<Step>;
 
 /// Проверка перед каждым шагом прогона: false — новый шаг не начинается.
-pub type KeepGoing = std::sync::Arc<
-    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
->;
+pub type KeepGoing = Arc<dyn Fn() -> BoxFuture<bool> + Send + Sync>;
 
 /// Начать нить от сообщения, на которое отвечает агент: (заголовок, первое
 /// сообщение) → текст результата для модели. Даёт рантайм — агент про чат не
 /// знает.
-pub type ThreadStarter = std::sync::Arc<
-    dyn Fn(
-            String,
-            String,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>
-        + Send
-        + Sync,
->;
+pub type ThreadStarter =
+    Arc<dyn Fn(String, String) -> BoxFuture<Result<String, String>> + Send + Sync>;
+
+/// Шаг прогона: куда идут записи трассы и ход работы.
+struct Turn<'a> {
+    trace: &'a TraceStore,
+    task_id: &'a str,
+    /// Номер шага; 0 — до первого запроса к модели.
+    step: i32,
+    steps: Option<&'a StepSender>,
+}
+
+impl Turn<'_> {
+    /// Запись в трассу.
+    async fn log(&self, entry_type: &str, content: &str) -> Result<(), sqlx::Error> {
+        self.trace
+            .add_entry(self.task_id, self.step, entry_type, content, None)
+            .await
+    }
+
+    /// Шаг работы — наблюдателю (в чат).
+    fn show(&self, step: Step) {
+        if let Some(steps) = self.steps {
+            let _ = steps.send(step);
+        }
+    }
+}
 
 impl Agent {
-    /// Агент без станций: команды — фиксированным executor'ом как есть.
-    pub fn with_executor(
+    /// Команды и stdio MCP-серверы агента — на `stations` по его доступу
+    /// (админ — root, обычный — выданные папки).
+    pub fn new(
         role_config: RoleConfig,
         llm_client: LlmClient,
         trace_store: TraceStore,
-        executor: Executor,
+        stations: Arc<dyn Stations>,
     ) -> Self {
         // Блок ```sh ws-3 — команда на станции ws-3 (имя после языка).
         let command_regex =
@@ -174,8 +189,7 @@ impl Agent {
             trace_store,
             command_regex,
             ask_human_regex,
-            executor,
-            stations: None,
+            stations,
             station_root: scope::STATION_ROOT.to_string(),
             thread_starter: None,
             command_timeout: command_timeout(),
@@ -183,19 +197,6 @@ impl Agent {
             note: None,
             keep_going: None,
         }
-    }
-
-    /// Агент на станциях: команды и stdio MCP-серверы — на станциях по его
-    /// доступу (админ — root, обычный — выданные папки).
-    pub fn with_stations(
-        role_config: RoleConfig,
-        llm_client: LlmClient,
-        trace_store: TraceStore,
-        stations: std::sync::Arc<dyn Stations>,
-    ) -> Self {
-        let mut agent = Self::with_executor(role_config, llm_client, trace_store, Executor::Sh);
-        agent.stations = Some(stations);
-        agent
     }
 
     /// Другая рабочая область станции (тесты: временный каталог).
@@ -266,10 +267,8 @@ impl Agent {
         )
     }
 
-    /// Прогон цикла. `steps` — канал наблюдателя: после каждой выполненной
-    /// команды уходит `(команда, вывод)`, а пояснение модели между вызовами —
-    /// `(текст, "")`, чтобы рантайм публиковал ход работы в чат. Агент про чат
-    /// ничего не знает.
+    /// Прогон цикла. `steps` — наблюдатель хода работы (рантайм публикует его в
+    /// чат).
     ///
     /// Режим берётся из LLM-подключения: нативный function calling (инструменты
     /// `shell`/`ask_human`) или запасной текстовый (блоки ```bash и маркер
@@ -279,7 +278,7 @@ impl Agent {
         task_id: &str,
         context: Vec<Message>,
         steps: Option<StepSender>,
-    ) -> Result<AgentOutcome, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<AgentOutcome, BoxError> {
         self.trace_store
             .create_task(
                 task_id,
@@ -291,72 +290,69 @@ impl Agent {
             )
             .await?;
 
+        let turn = |step| Turn {
+            trace: &self.trace_store,
+            task_id,
+            step,
+            steps: steps.as_ref(),
+        };
         let native = self.role_config.llm.native_tools;
         // MCP — только в нативном режиме: в текстовом вызывать их нечем.
-        let mut mcp = if native {
-            self.connect_mcp(task_id, steps.as_ref()).await?
-        } else {
-            McpSession::default()
-        };
-        mcp.start_thread = native && self.thread_starter.is_some();
-        mcp.stations = native && self.stations.is_some();
-        mcp.external = native && self.stations.as_ref().is_some_and(|s| s.is_admin());
-        let tools = if native {
-            offered_tools(&mcp)
-        } else {
-            Vec::new()
-        };
+        let mut mcp = McpSession::default();
+        let mut tools = Vec::new();
+        if native {
+            mcp = self.connect_mcp(&turn(0)).await?;
+            mcp.start_thread = self.thread_starter.is_some();
+            mcp.external = self.stations.is_admin();
+            tools = offered_tools(&mcp);
+        }
         let mut messages = vec![Message::system(&self.system_prompt())];
         messages.extend(context);
         let max_steps = self.role_config.max_iterations as i32;
         let mut answer: Option<String> = None;
 
         for step in 1..=max_steps {
+            let turn = turn(step);
             // Шаг — запрос к модели и все действия её ответа: начатый
             // доделывается целиком, следующий не начинается.
             if let Some(keep_going) = &self.keep_going {
                 if !keep_going().await {
-                    self.trace_store
-                        .add_entry(task_id, step, "stopped", "шаг не начат", None)
-                        .await?;
+                    turn.log("stopped", "шаг не начат").await?;
                     self.trace_store.complete_task(task_id, "stopped").await?;
                     return Ok(AgentOutcome::Stopped);
                 }
             }
-            let reply = self.ask_model(task_id, step, &messages, &tools).await?;
-            let (actions, note) = if native {
-                (
-                    native_actions(&reply, &mcp),
-                    reply.content.trim().to_string(),
-                )
+            let reply = self.ask_model(&turn, &messages, &tools).await?;
+            let (calls, note) = if native {
+                (native_calls(&reply, &mcp), reply.content.trim().to_string())
             } else {
-                self.text_actions(&reply.content)
+                self.text_calls(&reply.content)
             };
-            if actions.is_empty() {
+            if calls.is_empty() {
                 answer = Some(reply.content.trim().to_string());
                 break;
             }
             if !note.is_empty() {
-                if let Some(tx) = &steps {
-                    let _ = tx.send(Step::note(note));
-                }
+                turn.show(Step::note(note));
             }
             messages.push(if native {
-                reply.clone()
+                reply
             } else {
                 Message::assistant(&reply.content)
             });
 
             let mut text_results: Vec<String> = Vec::new();
-            for action in actions {
-                if let Action::AskHuman(question) = &action {
-                    return self.ask_human(task_id, step, question).await;
-                }
-                let (call_id, output) = self
-                    .act(task_id, step, action, &mut mcp, steps.as_ref())
-                    .await?;
+            for call in calls {
+                let output = match call.action {
+                    Ok(Action::AskHuman(question)) => return self.ask_human(&turn, question).await,
+                    Ok(action) => self.act(&turn, action, &mut mcp).await?,
+                    Err(error) => {
+                        turn.log("error", &error).await?;
+                        error
+                    }
+                };
                 if native {
-                    messages.push(Message::tool(&call_id, &output));
+                    messages.push(Message::tool(&call.id, &output));
                 } else {
                     text_results.push(output);
                 }
@@ -387,34 +383,26 @@ impl Agent {
     /// Запрос к модели: ответ с токенами и вызовами — в трассу.
     async fn ask_model(
         &self,
-        task_id: &str,
-        step: i32,
+        turn: &Turn<'_>,
         messages: &[Message],
         tools: &[serde_json::Value],
-    ) -> Result<Message, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Message, BoxError> {
         let llm_reply = self
             .llm_client
             .chat(&self.role_config.llm, messages, tools)
             .await?;
         if let Some(usage) = llm_reply.usage {
             self.trace_store
-                .add_task_usage(task_id, usage.prompt_tokens, usage.completion_tokens)
+                .add_task_usage(turn.task_id, usage.prompt_tokens, usage.completion_tokens)
                 .await?;
-            self.trace_store
-                .add_entry(
-                    task_id,
-                    step,
-                    "llm_usage",
-                    &serde_json::to_string(&usage).unwrap_or_default(),
-                    None,
-                )
-                .await?;
+            let usage = serde_json::to_string(&usage).unwrap_or_default();
+            turn.log("llm_usage", &usage).await?;
         }
         let mut reply = llm_reply.message;
         // id вызова обязателен для ответа на него; часть серверов его не даёт.
         for (i, call) in reply.tool_calls.iter_mut().enumerate() {
             if call.id.is_empty() {
-                call.id = format!("call_{step}_{i}");
+                call.id = format!("call_{}_{i}", turn.step);
             }
         }
         let mut logged = reply.content.clone();
@@ -424,154 +412,101 @@ impl Agent {
                 serde_json::to_string(&reply.tool_calls).unwrap_or_default()
             ));
         }
-        self.trace_store
-            .add_entry(task_id, step, "llm_response", &logged, None)
-            .await?;
+        turn.log("llm_response", &logged).await?;
         Ok(reply)
     }
 
-    /// Выполнить действие: id вызова и результат для модели. Отказ и провал —
+    /// Выполнить действие и вернуть результат для модели. Отказ и провал —
     /// тоже результат; ошибка прогона — только сбой трассы.
     async fn act(
         &self,
-        task_id: &str,
-        step: i32,
+        turn: &Turn<'_>,
         action: Action,
         mcp: &mut McpSession,
-        steps: Option<&StepSender>,
-    ) -> Result<(String, String), Box<dyn std::error::Error + Send + Sync>> {
-        Ok(match action {
-            Action::Shell {
-                call_id,
-                command,
-                station,
-            } => {
-                let output = self.shell(task_id, step, &command, station, steps).await?;
-                if self.role_config.llm.native_tools {
-                    (call_id, output)
+    ) -> Result<String, BoxError> {
+        match action {
+            Action::Shell { command, station } => {
+                let output = self.shell(turn, &command, station).await?;
+                Ok(if self.role_config.llm.native_tools {
+                    output
                 } else {
-                    (call_id, format!("$ {command}\n{output}"))
-                }
+                    format!("$ {command}\n{output}")
+                })
             }
-            Action::Station {
-                call_id,
-                name,
-                arguments,
-            } => {
-                let output = self
-                    .station_tool(task_id, step, &name, arguments, steps)
-                    .await?;
-                (call_id, output)
-            }
-            Action::Mcp {
-                call_id,
-                tool,
-                arguments,
-            } => {
-                let output = self
-                    .mcp_call(task_id, step, mcp, tool, arguments, steps)
-                    .await?;
-                (call_id, output)
-            }
-            Action::StartThread {
-                call_id,
-                title,
-                message,
-            } => {
-                let output = self.start_thread(task_id, step, title, message).await?;
-                (call_id, output)
-            }
-            Action::Invalid { call_id, error } => {
-                self.trace_store
-                    .add_entry(task_id, step, "error", &error, None)
-                    .await?;
-                (call_id, error)
-            }
+            Action::Station { name, arguments } => self.station_tool(turn, &name, arguments).await,
+            Action::Mcp { tool, arguments } => self.mcp_call(turn, mcp, tool, arguments).await,
+            Action::StartThread { title, message } => self.start_thread(turn, title, message).await,
             // Вопрос завершает прогон — его обрабатывает `run`.
-            Action::AskHuman(question) => (String::new(), question),
-        })
+            Action::AskHuman(question) => Ok(question),
+        }
     }
 
     /// Инструмент `start_thread`: трасса и вызов рантайма.
     async fn start_thread(
         &self,
-        task_id: &str,
-        step: i32,
+        turn: &Turn<'_>,
         title: String,
         message: String,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        self.trace_store
-            .add_entry(
-                task_id,
-                step,
-                "command",
-                &format!("start_thread «{title}»: {message}"),
-                None,
-            )
+    ) -> Result<String, BoxError> {
+        turn.log("command", &format!("start_thread «{title}»: {message}"))
             .await?;
         let result = match &self.thread_starter {
-            Some(start) => match start(title, message).await {
-                Ok(text) => text,
-                Err(e) => format!("Ошибка: {e}"),
-            },
+            Some(start) => start(title, message)
+                .await
+                .unwrap_or_else(|e| format!("Ошибка: {e}")),
             None => "Ошибка: нити здесь недоступны".to_string(),
         };
-        self.trace_store
-            .add_entry(task_id, step, "command_output", &result, None)
-            .await?;
+        turn.log("command_output", &result).await?;
         Ok(result)
     }
 
-    /// Действия текстового режима и пояснение (текст ответа без блоков команд).
+    /// Вызовы текстового режима и пояснение (текст ответа без блоков команд).
     /// Вопрос человеку важнее команд того же ответа.
-    fn text_actions(&self, text: &str) -> (Vec<Action>, String) {
-        if let Some(q) = self
-            .ask_human_regex
-            .captures(text)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string())
-            .filter(|q| !q.is_empty())
-        {
-            return (vec![Action::AskHuman(q)], String::new());
+    fn text_calls(&self, text: &str) -> (Vec<Call>, String) {
+        let call = |action| Call {
+            id: String::new(),
+            action: Ok(action),
+        };
+        let group = |c: &regex::Captures, i: usize| {
+            c.get(i)
+                .map(|m| m.as_str().trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let question = self.ask_human_regex.captures(text);
+        if let Some(question) = question.and_then(|c| group(&c, 1)) {
+            return (vec![call(Action::AskHuman(question))], String::new());
         }
-        let actions: Vec<Action> = self
+        let calls = self
             .command_regex
             .captures_iter(text)
             .filter_map(|c| {
-                let station = c
-                    .get(1)
-                    .map(|m| m.as_str().trim().to_string())
-                    .filter(|s| !s.is_empty());
-                let command = c.get(2)?.as_str().trim().to_string();
-                (!command.is_empty()).then_some(Action::Shell {
-                    call_id: String::new(),
-                    command,
-                    station,
-                })
+                Some(call(Action::Shell {
+                    command: group(&c, 2)?,
+                    station: group(&c, 1),
+                }))
             })
             .collect();
         let note = self.command_regex.replace_all(text, "").trim().to_string();
-        (actions, note)
+        (calls, note)
     }
 
     /// Вопрос человеку: запрос в БД, задача — `waiting_human`.
-    async fn ask_human(
-        &self,
-        task_id: &str,
-        step: i32,
-        question: &str,
-    ) -> Result<AgentOutcome, Box<dyn std::error::Error + Send + Sync>> {
-        let request_id = self
-            .trace_store
-            .create_human_request(task_id, question)
+    async fn ask_human(&self, turn: &Turn<'_>, question: String) -> Result<AgentOutcome, BoxError> {
+        let (trace, task_id) = (turn.trace, turn.task_id);
+        let request_id = trace.create_human_request(task_id, &question).await?;
+        trace
+            .add_entry(
+                task_id,
+                turn.step,
+                "human_request",
+                &question,
+                Some(&request_id),
+            )
             .await?;
-        self.trace_store
-            .add_entry(task_id, step, "human_request", question, Some(&request_id))
-            .await?;
-        self.trace_store.wait_human_task(task_id).await?;
+        trace.wait_human_task(task_id).await?;
         Ok(AgentOutcome::Question {
             request_id,
-            question: question.to_string(),
+            question,
         })
     }
 
@@ -580,125 +515,79 @@ impl Agent {
     /// уходит модели результатом, она может исправиться.
     async fn shell(
         &self,
-        task_id: &str,
-        step: i32,
+        turn: &Turn<'_>,
         command: &str,
         station: Option<String>,
-        steps: Option<&StepSender>,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        let output = match self.placement(station.clone()).await {
+    ) -> Result<String, BoxError> {
+        let place = match &station {
+            Some(station) => self.stations.place(station.clone()).await,
+            None => Err("укажи станцию (station: ws-<номер>) — где у тебя доступ; \
+                 список — инструмент stations"
+                .to_string()),
+        };
+        let output = match place {
             Err(reason) => {
                 let error = format!("Команда не выполнена: {reason}");
-                self.trace_store
-                    .add_entry(task_id, step, "error", &error, None)
-                    .await?;
+                turn.log("error", &error).await?;
                 error
             }
             Ok(place) => {
-                self.trace_store
-                    .add_entry(task_id, step, "command", command, None)
-                    .await?;
-                let output = self.execute_command(command, place.as_ref()).await?;
+                turn.log("command", command).await?;
+                let output = self.execute_command(command, &place).await?;
                 // Секреты проекта станции — `***` и в трассе, и в чате, и для
                 // модели. Это защита от случайной утечки, не граница.
-                let output = match &place {
-                    Some(place) => mask_secrets(&output, &place.secrets),
-                    None => output,
-                };
-                self.trace_store
-                    .add_entry(task_id, step, "command_output", &output, None)
-                    .await?;
+                let output = mask_secrets(&output, &place.secrets);
+                turn.log("command_output", &output).await?;
                 output
             }
         };
-        if let Some(tx) = steps {
-            // В чате видно, на какой станции шла команда.
-            let (body, arguments) = match &station {
-                Some(st) => (
-                    format!("{st}$ {command}"),
-                    serde_json::json!({"command": command, "station": st}),
-                ),
-                None => (command.to_string(), serde_json::json!({"command": command})),
-            };
-            let _ = tx.send(Step::call(body, output.clone(), "shell", arguments));
-        }
+        // В чате видно, на какой станции шла команда.
+        let (body, arguments) = match &station {
+            Some(st) => (
+                format!("{st}$ {command}"),
+                serde_json::json!({"command": command, "station": st}),
+            ),
+            None => (command.to_string(), serde_json::json!({"command": command})),
+        };
+        turn.show(Step::call(body, output.clone(), "shell", arguments));
         Ok(for_model(&output))
-    }
-
-    /// Место команды: у агента на станциях — станция из вызова по его
-    /// доступу; без станций — фиксированный executor (None).
-    async fn placement(&self, station: Option<String>) -> Result<Option<Placement>, String> {
-        let Some(stations) = &self.stations else {
-            return Ok(None);
-        };
-        let Some(station) = station else {
-            return Err("укажи станцию (station: ws-<номер>) — где у тебя доступ; \
-                 список — инструмент stations"
-                .to_string());
-        };
-        stations.place(station).await.map(Some)
     }
 
     /// Инструмент управления станциями: трасса, вызов рантайма, шаг в чат.
     async fn station_tool(
         &self,
-        task_id: &str,
-        step: i32,
+        turn: &Turn<'_>,
         name: &str,
         arguments: serde_json::Value,
-        steps: Option<&StepSender>,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<String, BoxError> {
         let label = format!("{name} {arguments}");
-        self.trace_store
-            .add_entry(task_id, step, "command", &label, None)
-            .await?;
-        let output = match &self.stations {
-            Some(stations) => stations.call(name.to_string(), arguments.clone()).await,
-            None => "Ошибка: станции здесь недоступны".to_string(),
-        };
-        self.trace_store
-            .add_entry(task_id, step, "command_output", &output, None)
-            .await?;
-        if let Some(tx) = steps {
-            let _ = tx.send(Step::call(label, output.clone(), name, arguments));
-        }
+        turn.log("command", &label).await?;
+        let output = self
+            .stations
+            .call(name.to_string(), arguments.clone())
+            .await;
+        turn.log("command_output", &output).await?;
+        turn.show(Step::call(label, output.clone(), name, arguments));
         Ok(output)
     }
 
-    /// Процесс команды агента: на станции — по его доступу (админ — root,
-    /// обычный — песочница выданных папок); без станций — фиксированным
-    /// executor'ом как есть.
-    fn process(&self, command: &str, interactive: bool, place: Option<&Placement>) -> Command {
-        match place {
-            Some(place) => {
-                let wrapped = scope::station_command(
-                    &place.access,
-                    &self.station_root,
-                    place.core.as_ref(),
-                    command,
-                );
-                exec_command(&place.executor, &wrapped, interactive, RunAs::Root)
-            }
-            None => exec_command(&self.executor, command, interactive, RunAs::Station),
-        }
+    /// Процесс команды агента на станции — по его доступу: админ — root,
+    /// обычный — песочница выданных папок.
+    fn process(&self, command: &str, interactive: bool, place: &Placement) -> Command {
+        let core = place.core.as_ref();
+        let wrapped = scope::station_command(&place.access, &self.station_root, core, command);
+        exec_command(&place.executor, &wrapped, interactive, RunAs::Root)
     }
 
     /// Исполнить команду агента и вернуть её вывод. Время ограничено
-    /// `command_timeout`: на станции команду дополнительно оборачивает
-    /// `timeout -s KILL` внутри станции — убийство локального
-    /// `kubectl exec` процесс в поде не останавливает (дочерние процессы,
-    /// ушедшие в фон, `timeout` не добивает). Локальный клиент убивается при
-    /// выходе за предел с запасом (`kill_on_drop`), модель получает пометку.
-    async fn execute_command(
-        &self,
-        command: &str,
-        place: Option<&Placement>,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    /// `command_timeout`: команду оборачивает `timeout -s KILL` внутри станции —
+    /// убийство локального `kubectl exec` процесс в поде не останавливает
+    /// (дочерние процессы, ушедшие в фон, `timeout` не добивает). Локальный
+    /// клиент убивается при выходе за предел с запасом (`kill_on_drop`), модель
+    /// получает пометку.
+    async fn execute_command(&self, command: &str, place: &Placement) -> Result<String, BoxError> {
         let secs = self.command_timeout.as_secs().max(1);
-        let command = match place {
-            Some(_) => format!("exec timeout -s KILL {secs} bash -c {}", quote(command)),
-            None => command.to_string(),
-        };
+        let command = format!("exec timeout -s KILL {secs} bash -c {}", quote(command));
         let mut process = self.process(&command, false, place);
         process.kill_on_drop(true);
         let started = Instant::now();

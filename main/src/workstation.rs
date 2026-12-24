@@ -92,7 +92,16 @@ pub const STATION_TOOLS: &[&str] = &[
 /// обычному агенту они не показываются — о внешнем репозитории он не знает.
 pub const EXTERNAL_TOOLS: &[&str] = &["external_repo", "push_external", "pull_external"];
 
-fn tool(
+/// Строковый аргумент инструмента (обрезанный, непустой).
+pub fn str_arg<'a>(args: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+    args.get(name)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+/// Описание инструмента для модели (OpenAI-compatible `tools`).
+pub fn tool(
     name: &str,
     description: &str,
     props: serde_json::Value,
@@ -257,18 +266,12 @@ pub fn external_tool_specs() -> Vec<serde_json::Value> {
     ]
 }
 
-/// Разрешить способ исполнения команд для воркстейшна.
-///
-/// Воркстейшн — под `ws-<id>` в Kubernetes, команды выполняются внутри него
-/// через `kubectl exec`. Без воркстейшна — локальный `sh -c`.
-pub fn executor_for_workstation(ws_id: Option<i64>, cluster: &Cluster) -> Executor {
-    match ws_id {
-        Some(id) => Executor::KubectlExec {
-            kubectl: cluster.kubectl.clone(),
-            namespace: cluster.namespace.clone(),
-            pod: cluster.pod_name(id),
-        },
-        None => Executor::Sh,
+/// Способ исполнения команд на станции: `kubectl exec` в её под `ws-<id>`.
+pub fn executor_for_workstation(ws_id: i64, cluster: &Cluster) -> Executor {
+    Executor::KubectlExec {
+        kubectl: cluster.kubectl.clone(),
+        namespace: cluster.namespace.clone(),
+        pod: cluster.pod_name(ws_id),
     }
 }
 
@@ -285,20 +288,12 @@ mod tests {
 
     #[test]
     fn workstation_executor_targets_its_pod() {
-        match executor_for_workstation(Some(5), &cluster()) {
+        match executor_for_workstation(5, &cluster()) {
             Executor::KubectlExec { namespace, pod, .. } => {
                 assert_eq!(namespace, "aga");
                 assert_eq!(pod, "ws-5");
             }
             _ => panic!("expected kubectl exec"),
         }
-    }
-
-    #[test]
-    fn without_workstation_executor_is_local_sh() {
-        assert!(matches!(
-            executor_for_workstation(None, &cluster()),
-            Executor::Sh
-        ));
     }
 }

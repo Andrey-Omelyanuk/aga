@@ -1,9 +1,13 @@
-//! Исполнение команд: локальный `sh` или под станции (`kubectl exec`).
+//! Исполнение команд в поде станции (`kubectl exec`).
 
 use std::time::Duration;
+
 use tokio::process::Command;
 
 use crate::scope::WORKSTATION_USER;
+
+/// Ошибка, которую ловят только ради текста.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Предел времени команды агента: env `AGA_COMMAND_TIMEOUT_SECS` (600 по
 /// умолчанию). Зависшая команда (сервер, `watch`, ожидание ввода) иначе
@@ -20,10 +24,10 @@ pub fn command_timeout() -> Duration {
 }
 
 /// Способ исполнения команд.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub enum Executor {
-    /// Локальное исполнение `sh -c` (без станции).
-    #[default]
+    /// Локальное исполнение `sh -c` — вместо станции в тестах.
+    #[cfg(test)]
     Sh,
     /// Исполнение внутри пода воркстейшна через `kubectl exec`.
     /// `kubectl` — путь к бинарю (`AGA_K8S_KUBECTL` кластера).
@@ -52,8 +56,9 @@ pub fn kubectl_exec_args(namespace: &str, pod: &str, command: &str, run_as: RunA
         .collect()
 }
 
-/// От чьего имени идёт команда в воркстейшне: пользователь станции `aga`
-/// (обычный агент в выданных папках) или root (агент-админ).
+/// От чьего имени идёт команда в воркстейшне: пользователь станции `aga` (файлы
+/// и git для людей) или root (команды агентов: обычного в его пользователя
+/// переводит песочница, `scope.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunAs {
     Station,
@@ -70,6 +75,7 @@ pub fn exec_command(
     run_as: RunAs,
 ) -> Command {
     match executor {
+        #[cfg(test)]
         Executor::Sh => {
             let mut c = Command::new("sh");
             c.arg("-c").arg(command);
@@ -91,44 +97,28 @@ pub fn exec_command(
     }
 }
 
-/// Исполнить `command` выбранным executor'ом и вернуть stdout строкой.
-/// Общий путь для служебных команд ядра (просмотр файлов, git, ws_ops):
-/// ненулевой код выхода — ошибка.
-pub async fn execute_via_executor(
-    executor: &Executor,
-    command: &str,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    collect_output(run_via_executor(executor, command).await?)
+/// Исполнить `command` от пользователя станции и вернуть stdout строкой.
+/// Общий путь для служебных команд ядра (просмотр файлов, git): ненулевой код
+/// выхода — ошибка.
+pub async fn execute_via_executor(executor: &Executor, command: &str) -> Result<String, BoxError> {
+    let output = run_as(executor, command, RunAs::Station).await?;
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    if output.status.success() {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(format!("Command failed: {stderr}\n{stdout}").into())
 }
 
-/// Исполнить `command` и вернуть процесс целиком (код выхода, stdout, stderr).
-/// Ошибка — только если не удалось запустить сам executor.
-pub async fn run_via_executor(
-    executor: &Executor,
-    command: &str,
-) -> Result<std::process::Output, Box<dyn std::error::Error + Send + Sync>> {
-    run_as(executor, command, RunAs::Station).await
-}
-
-/// То же от выбранного пользователя.
+/// Исполнить `command` от выбранного пользователя и вернуть процесс целиком
+/// (код выхода, stdout, stderr). Ошибка — только если не удалось запустить сам
+/// executor.
 pub async fn run_as(
     executor: &Executor,
     command: &str,
     run_as: RunAs,
-) -> Result<std::process::Output, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<std::process::Output, BoxError> {
     Ok(exec_command(executor, command, false, run_as)
         .output()
         .await?)
-}
-
-fn collect_output(
-    output: std::process::Output,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    if output.status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("Command failed: {}\n{}", stderr, stdout).into())
-    }
 }

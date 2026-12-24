@@ -514,8 +514,7 @@ async fn people_see_files_created_on_station_by_any_agent() {
         let script = format!("mkdir -p {agent} && echo '{agent} был' > {agent}/note.txt");
         live.run(agent, &script).await;
     }
-    let executor =
-        crate::workstation::executor_for_workstation(Some(live.ws), &live.runtime.cluster);
+    let executor = crate::workstation::executor_for_workstation(live.ws, &live.runtime.cluster);
     for path in ["alice/note.txt", "bob/note.txt", "root.txt"] {
         let file = crate::project_files::read(&executor, "/work/project", path).await;
         assert!(file.is_ok(), "{path}: {:?}", file.err());

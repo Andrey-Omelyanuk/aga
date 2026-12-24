@@ -194,7 +194,7 @@ impl RuntimeStations {
 
     /// Приложение отвечает на своём порту — так, как его увидит ядро.
     async fn answers(&self, app: &Publication) -> Result<(), String> {
-        let executor = executor_for_workstation(Some(app.workstation_id), &self.cluster);
+        let executor = executor_for_workstation(app.workstation_id, &self.cluster);
         let out = crate::agent::run_as(
             &executor,
             &crate::scope::port_check_command(app.port),

@@ -121,17 +121,8 @@ pub(super) async fn mcp_server_tools(
         let reason = "stdio-сервер запускается в воркстейшне агента и отсюда не проверяется";
         return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
     }
-    // У http-сервера процесса нет — запуск не понадобится.
-    let launch = |c: &str| {
-        crate::agent::exec_command(
-            &crate::agent::Executor::Sh,
-            c,
-            true,
-            crate::agent::RunAs::Station,
-        )
-    };
     let failed = |e| AppError::Text(StatusCode::BAD_GATEWAY, e);
-    let client = crate::mcp::McpClient::connect(&server, launch).await;
+    let client = crate::mcp::McpClient::connect(&server, None).await;
     let tools = client.map_err(failed)?.list_tools().await;
     Ok(Json(tools.map_err(failed)?))
 }

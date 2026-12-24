@@ -48,7 +48,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::platform::McpServer;
 
@@ -99,13 +99,10 @@ pub struct McpClient {
 }
 
 impl McpClient {
-    /// Подключиться к серверу каталога и пройти `initialize`. Stdio-сервер
-    /// запускается процессом из `launch` (агент даёт `exec -i` в свою
-    /// песочницу владения на станции).
-    pub async fn connect(
-        server: &McpServer,
-        launch: impl Fn(&str) -> tokio::process::Command,
-    ) -> McpResult<Self> {
+    /// Подключиться к серверу каталога и пройти `initialize`. `process` —
+    /// процесс stdio-сервера (агент даёт `exec -i` в свою песочницу на
+    /// станции); http-серверу он не нужен.
+    pub async fn connect(server: &McpServer, process: Option<Command>) -> McpResult<Self> {
         let transport = match server.transport.as_str() {
             "http" => Transport::Http {
                 client: reqwest::Client::new(),
@@ -115,7 +112,8 @@ impl McpClient {
                 protocol: None,
             },
             "stdio" => {
-                let mut child = launch(&server.command)
+                let mut child = process
+                    .ok_or("stdio-серверу негде работать")?
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -412,13 +410,10 @@ pub(crate) mod tests {
     pub(crate) const FAKE_STDIO_SERVER: &str = r#"read l; echo 'log: starting'; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}'; read l; read l; echo '{"jsonrpc":"2.0","id":"srv-1","method":"roots/list"}'; echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"add","description":"Сложить числа","inputSchema":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}}}}]}}'; read l; n=3; while read l; do case "$l" in *srv-1*) continue;; esac; echo touched > "${MCP_OUT:-mcp-touched.txt}"; echo "{\"jsonrpc\":\"2.0\",\"id\":$n,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"5\"}]}}"; n=$((n+1)); done"#;
 
     /// Локальный запуск stdio-сервера (`sh -c`).
-    pub(crate) fn local(command: &str) -> tokio::process::Command {
-        crate::agent::exec_command(
-            &crate::agent::Executor::Sh,
-            command,
-            true,
-            crate::agent::RunAs::Station,
-        )
+    fn local(command: &str) -> Command {
+        let mut process = Command::new("sh");
+        process.arg("-c").arg(command);
+        process
     }
 
     pub(crate) fn stdio_server(command: &str) -> McpServer {
@@ -436,12 +431,11 @@ pub(crate) mod tests {
     async fn stdio_server_lists_and_calls_tools() {
         let dir = crate::testing::temp_path("mcp");
         std::fs::create_dir_all(&dir).unwrap();
-        let cwd = dir.to_str().unwrap().to_string();
-        let mut client = McpClient::connect(&stdio_server(FAKE_STDIO_SERVER), |c| {
-            local(&format!("cd '{cwd}' && {c}"))
-        })
-        .await
-        .unwrap();
+        let mut process = local(FAKE_STDIO_SERVER);
+        process.current_dir(&dir);
+        let mut client = McpClient::connect(&stdio_server(FAKE_STDIO_SERVER), Some(process))
+            .await
+            .unwrap();
         let tools = client.list_tools().await.unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "add");
@@ -451,14 +445,14 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!((text.as_str(), is_error), ("5", false));
-        // Процесс работал в cwd из обёртки.
+        // Процесс работал в своём cwd.
         assert!(dir.join("mcp-touched.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn stdio_server_that_exits_reports_error() {
-        let err = McpClient::connect(&stdio_server("true"), local)
+        let err = McpClient::connect(&stdio_server("true"), Some(local("true")))
             .await
             .err()
             .unwrap();
@@ -532,7 +526,7 @@ pub(crate) mod tests {
             command: String::new(),
             api_key: Some("k".into()),
         };
-        let mut client = McpClient::connect(&cfg, local).await.unwrap();
+        let mut client = McpClient::connect(&cfg, None).await.unwrap();
         let tools = client.list_tools().await.unwrap();
         assert_eq!(tools[0].name, "echo");
         assert_eq!(tools[0].description, "");

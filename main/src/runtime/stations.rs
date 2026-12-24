@@ -145,7 +145,7 @@ impl RuntimeStations {
     /// Служебная команда на станции от root. `failed` — что не вышло: с этого
     /// начинается причина для агента.
     async fn root(&self, ws_id: i64, command: &str, failed: &str) -> Result<(), String> {
-        let executor = executor_for_workstation(Some(ws_id), &self.cluster);
+        let executor = executor_for_workstation(ws_id, &self.cluster);
         let out = crate::agent::run_as(&executor, command, crate::agent::RunAs::Root)
             .await
             .map_err(|e| format!("{failed}: {e}"))?;
@@ -181,7 +181,7 @@ impl RuntimeStations {
             "перезапуск не запустился",
         )
         .await?;
-        let executor = executor_for_workstation(Some(ws_id), &self.cluster);
+        let executor = executor_for_workstation(ws_id, &self.cluster);
         let done = format!("test -f {}", crate::scope::RESTART_DONE);
         for _ in 0..90 {
             let ready = crate::agent::run_as(&executor, &done, crate::agent::RunAs::Root)
@@ -342,7 +342,7 @@ impl RuntimeStations {
             .await
             .unwrap_or_default();
         Ok(Placement {
-            executor: executor_for_workstation(Some(ws.id), &self.cluster),
+            executor: executor_for_workstation(ws.id, &self.cluster),
             access,
             core,
             revoke,

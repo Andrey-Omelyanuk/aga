@@ -358,7 +358,7 @@ async fn agents_have_no_tool_to_set_secret() {
     );
     // Задать секрет агент не может: есть только передача существующего секрета
     // проекта по имени (значение модели не показывается).
-    let specs = crate::agent::tool_specs(true)
+    let specs = crate::agent::tool_specs()
         .into_iter()
         .chain(crate::workstation::station_tool_specs())
         .collect::<Vec<_>>();

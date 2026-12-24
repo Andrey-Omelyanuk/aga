@@ -44,7 +44,7 @@ impl AgentRuntime {
 
         let stations = self.stations_for(job.author_id, job.chat_id, job.agent.is_admin);
         let note = self.note(job.chat_id, &stations, native).await;
-        let runner = Agent::with_stations(
+        let runner = Agent::new(
             role_config,
             // Разговор для провайдера LLM — агент этого пользователя в чате.
             self.llm_client
