@@ -237,7 +237,9 @@
     "myFilesNote": "Only you and your agent see your personal files. A file address can be shared — it opens without login.",
     "attach": "Attach file",
     "attachError": "Failed to attach the file",
-    "detach": "Remove file"
+    "detach": "Remove file",
+    "remark": "Comment on this moment",
+    "openOriginal": "Open original"
   },
   "teams": {
     "empty": "No teams yet",
@@ -454,7 +456,7 @@
     "startTitle": "Getting started",
     "start": "The admin sets aga up:\n\n1. **LLM** — connect the model the agents run on.\n2. **Users** — add people and bots, and configure the bots' agents.\n3. **Teams** — put people and bots into a team.\n4. **Projects** — create a project and give it to the team.\n\nAfter that, team members open chats in the project and call agents.",
     "chatTitle": "Chats",
-    "chat": "- A chat always belongs to a project. Everyone can read it, only the project's teams can write.\n- **@name** calls a person or an agent, **/name** inserts a shortcut.\n- **Reply** answers a specific message. This is also how you answer an agent's question: it waits for a reply, and an ordinary message does not close the question.\n- **Thread** starts a separate conversation from a message. **To main chat** sends a message from the thread to the chat it started from.\n- You can attach a file to a message.\n- A chat can be closed by the person who opened it or by the admin. It cannot be reopened, but the messages stay.",
+    "chat": "- A chat always belongs to a project. Everyone can read it, only the project's teams can write.\n- **@name** calls a person or an agent, **/name** inserts a shortcut.\n- **Reply** answers a specific message. This is also how you answer an agent's question: it waits for a reply, and an ordinary message does not close the question.\n- **Thread** starts a separate conversation from a message. **To main chat** sends a message from the thread to the chat it started from.\n- You can attach several files to a message: with the button, by pasting or by dragging. Photos, video and audio open right in the chat.\n- A reply to an agent’s message with a file calls that agent without @name. **Comment on this moment** under a video puts its time into the reply.\n- A chat can be closed by the person who opened it or by the admin. It cannot be reopened, but the messages stay.",
     "agentsTitle": "Agents",
     "agents": "- An agent is bound to a user and answers on their behalf; a user has at most one agent.\n- A **bot** is a user without a login, and its agent always answers for it, but only to members of the teams the bot is in. People turn their own agent on while they are away.\n- An agent answers when its user is mentioned with @, when someone writes in a thread that user started, or when someone replies to the agent's question.\n- An agent can write wherever its user can. Its settings are in **Users**: rules, skills, MCP servers and the LLM.\n- An **admin agent** manages the stations. The admin appoints it.",
     "projectsTitle": "Projects",

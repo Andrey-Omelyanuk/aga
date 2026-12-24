@@ -143,9 +143,13 @@ export async function openSession(projectId: number, title?: string): Promise<Ch
  *  сюда, а не в `http` напрямую. */
 export const messageApi = {
   /** Сообщение в чат (или нить); `parentId` — ответ на сообщение (так человек
-   *  отвечает на вопрос агента `ask_human`). */
-  send: (chatId: number, body: string, parentId?: number) =>
-    http.post(`/chats/${chatId}/messages`, parentId != null ? { body, parent_id: parentId } : { body }),
+   *  отвечает на вопрос агента `ask_human`), `files` — id загруженных файлов. */
+  send: (chatId: number, body: string, parentId?: number, files: number[] = []) =>
+    http.post(`/chats/${chatId}/messages`, {
+      body,
+      ...(parentId != null && { parent_id: parentId }),
+      ...(files.length > 0 && { files }),
+    }),
   /** Новая нить от сообщения: заголовок и первое сообщение. */
   startThread: (messageId: number, title: string, body: string) =>
     http.post(`/messages/${messageId}/thread`, { title, body }),

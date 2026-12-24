@@ -12,6 +12,14 @@ export function formatClock(iso: string): string {
   return new Date(iso).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' });
 }
 
+/** Место в ролике: «0:07», «1:02:03». */
+export function formatPlayTime(seconds: number): string {
+  const total = Math.floor(seconds);
+  const [h, m, s] = [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60];
+  const two = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
+
 /** Полночь дня по местному времени — ключ дня. */
 export function dayOf(iso: string | number | Date): number {
   return new Date(iso).setHours(0, 0, 0, 0);

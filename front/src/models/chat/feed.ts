@@ -101,6 +101,10 @@ export function lastMessageId(messages: ChatMessage[], threads: ChatThread[]): n
   );
 }
 
+/** Текст сообщения, к которому приложили файлы, а сами ничего не написали. */
+export const filesCaption = (files: Array<{ name: string }>) =>
+  `📎 ${files.map((f) => f.name).join(', ')}`;
+
 /** Реплика одной строкой без разметки — для списка чатов и цитат. */
 export function plainPreview(body: string): string {
   const line =

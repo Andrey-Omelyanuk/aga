@@ -8,6 +8,7 @@ import http from '@/services/http';
 import { loadChatDetail } from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
+import { toaster } from '@/utils/toaster';
 import { click, field, renderLoaded, type } from '@/test/render';
 
 let eventHandler: ((event: PubSubEvent) => void) | null = null;
@@ -406,18 +407,193 @@ describe('ChatPage', () => {
     await click(button(container, 'common.back'));
     expect(byTestId(container, 'chat-list-route')).toBeTruthy();
   });
+});
 
-  it('прикреплённый файл виден у сообщения ссылкой на его адрес', async () => {
+/** Файл сообщения, как его отдаёт ядро. */
+const coreFile = (name: string, content_type: string) => ({
+  name, path: `m5/${name}`, is_dir: false, size: 6, content_type, address: `/f/c42~s/m5~s/${name}~s`,
+});
+const urlOf = (name: string) => `http://api.test/f/c42~s/m5~s/${name}~s`;
+
+const videoMessage = () =>
+  msg(5, '📎 clip.mp4', { author_id: 2, origin: 'agent', files: [coreFile('clip.mp4', 'video/mp4')] });
+
+/** Выбрать файлы кнопкой «Прикрепить». Как в браузере, очистка поля опустошает и
+ *  уже полученный список. */
+function choose(container: Element, ...files: File[]) {
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  Object.defineProperty(input, 'files', { value: files, configurable: true });
+  Object.defineProperty(input, 'value', { set: () => files.splice(0), configurable: true });
+  act(() => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+/** Вставить или перетащить файлы. */
+function give(el: Element, event: 'paste' | 'drop', files: File[]) {
+  const data = { files, types: ['Files'] };
+  const e = new Event(event, { bubbles: true, cancelable: true });
+  Object.assign(e, { clipboardData: data, dataTransfer: data });
+  act(() => {
+    el.dispatchEvent(e);
+  });
+}
+
+describe('файлы сообщений', () => {
+  const photo = new File(['a'], 'a.jpg');
+  const second = new File(['b'], 'b.jpg');
+  const uploads = () => vi.mocked(http.put).mock.calls.map(([, file]) => (file as File).name);
+
+  beforeEach(() => {
+    vi.mocked(http.put).mockReset();
+    let id = 70;
+    vi.mocked(http.put).mockImplementation(async () => ({ data: { id: ++id } }));
+  });
+
+  it('к одному сообщению прикрепляется несколько файлов', async () => {
+    const container = await open();
+    choose(container, photo);
+    give(chatInput(container), 'paste', [second]);
+    give(byTestId(container, 'composer')!, 'drop', [new File(['c'], 'c.mp4'), new File(['d'], 'd.txt')]);
+    await click(button(container, 'files.detach: d.txt'));
+    type(chatInput(container), 'сделай ролик');
+    await click(button(container, 'chat.send'));
+
+    expect(vi.mocked(http.put).mock.calls[0]).toEqual([
+      '/chats/42/files',
+      photo,
+      { params: { name: 'a.jpg' }, headers: { 'Content-Type': 'application/octet-stream' } },
+    ]);
+    expect(uploads()).toEqual(['a.jpg', 'b.jpg', 'c.mp4']);
+    expect(sentMessages()).toEqual([
+      ['/chats/42/messages', { body: 'сделай ролик', files: [71, 72, 73] }],
+    ]);
+    expect(byTestId(container, 'pending-attachment')).toBeNull();
+    expect(chatInput(container).value).toBe('');
+  });
+
+  it('файлы можно отправить без текста: сообщение подписано их именами', async () => {
     const container = await open({
       messages: [
-        msg(5, 'отчёт', {
-          files: [{ name: 'report.txt', path: 'm5/report.txt', is_dir: false, size: 6, content_type: 'text/plain', address: '/f/c42~s/m5~s/report.txt~s' }],
+        msg(5, '📎 a.jpg, b.jpg', {
+          files: [coreFile('a.jpg', 'image/jpeg'), coreFile('b.jpg', 'image/jpeg')],
         }),
       ],
     });
-    const link = byTestId(container, 'message-file') as HTMLAnchorElement;
-    expect(link.textContent).toContain('report.txt');
-    expect(link.getAttribute('href')).toBe('http://api.test/f/c42~s/m5~s/report.txt~s');
+    expect(container.querySelectorAll('[data-testid="message"] img')).toHaveLength(2);
+    expect(byTestId(container, 'message')!.textContent).not.toContain('📎');
+    choose(container, photo, second);
+    await click(button(container, 'chat.send'));
+    expect(sentMessages()[0][1]).toEqual({ body: '📎 a.jpg, b.jpg', files: [71, 72] });
+  });
+
+  it('если файл не загрузился, сообщение не уходит, а текст и файлы остаются в поле ввода', async () => {
+    const container = await open();
+    choose(container, photo, second);
+    type(chatInput(container), 'сделай ролик');
+    vi.mocked(http.put)
+      .mockResolvedValueOnce({ data: { id: 5 } })
+      .mockRejectedValueOnce(new Error('сеть'));
+    await click(button(container, 'chat.send'));
+    expect(sentMessages()).toEqual([]);
+    expect(toaster.show).toHaveBeenCalledWith({ message: 'files.attachError', intent: 'danger' });
+    expect(chatInput(container).value).toBe('сделай ролик');
+    const pending = byTestId(container, 'pending-attachment')!;
+    expect(pending.textContent).toContain('a.jpg');
+    expect(pending.textContent).toContain('b.jpg');
+
+    // Повтор загружает только то, что не загрузилось.
+    vi.mocked(http.put).mockClear();
+    await click(button(container, 'chat.send'));
+    expect(uploads()).toEqual(['b.jpg']);
+    expect(sentMessages()).toHaveLength(1);
+    expect((sentMessages()[0][1] as { files: number[] }).files[0]).toBe(5);
+  });
+
+  it('прикреплённая фотография видна прямо в чате', async () => {
+    const container = await open({
+      messages: [msg(5, 'фото', { files: [coreFile('a.jpg', 'image/jpeg')] })],
+    });
+    const image = container.querySelector('[data-testid="message"] img')!;
+    expect(image.getAttribute('src')).toBe(urlOf('a.jpg'));
+    expect(image.getAttribute('alt')).toBe('a.jpg');
+    expect(byTestId(container, 'message')!.textContent).toContain('фото');
+  });
+
+  it('фотография по клику открывается в полный размер', async () => {
+    const container = await open({
+      messages: [msg(5, 'фото', { files: [coreFile('a.jpg', 'image/jpeg')] })],
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await click(container.querySelector('[data-testid="message"] img')!);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('img')!.getAttribute('src')).toBe(urlOf('a.jpg'));
+    expect(dialog.querySelector('a')!.getAttribute('href')).toBe(urlOf('a.jpg'));
+  });
+
+  it.each([
+    ['видео', 'video', 'clip.mp4', 'video/mp4'],
+    ['звук', 'audio', 'voice.mp3', 'audio/mpeg'],
+  ])('прикреплённое %s проигрывается прямо в чате', async (_, tag, name, type) => {
+    const container = await open({ messages: [msg(5, 'вот', { files: [coreFile(name, type)] })] });
+    const player = container.querySelector(`[data-testid="message"] ${tag}`)!;
+    expect(player.getAttribute('src')).toBe(urlOf(name));
+    expect(player.hasAttribute('controls')).toBe(true);
+    // Ролик не качается, пока его не включили.
+    expect(player.getAttribute('preload')).toBe('metadata');
+  });
+
+  it('файл, который браузер показать не может, остаётся ссылкой', async () => {
+    const container = await open({
+      messages: [
+        msg(5, 'отчёт', { files: [coreFile('report.txt', 'text/plain'), coreFile('old.mkv', 'video/x-matroska')] }),
+      ],
+    });
+    const links = () => [...container.querySelectorAll('[data-testid="message-file"]')];
+    expect(links().map((a) => a.textContent)).toEqual(['report.txt']);
+    // Видео в формате, которого браузер не знает.
+    act(() => {
+      container.querySelector('video')!.dispatchEvent(new Event('error'));
+    });
+    expect(links().map((a) => a.getAttribute('href'))).toEqual([urlOf('report.txt'), urlOf('old.mkv')]);
+  });
+
+  it('кнопка у видео ставит в ответ текущее время ролика', async () => {
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    const container = await open({ messages: [videoMessage(), msg(6, 'смотрю')] });
+    const video = container.querySelector('video')!;
+    Object.defineProperty(video, 'currentTime', { value: 7.8, configurable: true });
+    await click(button(container, 'files.remark'));
+    expect(pause).toHaveBeenCalled();
+    expect(chatInput(container).value).toBe('0:07 — ');
+    expect(byTestId(container, 'reply-to')!.textContent).toContain('clip.mp4');
+
+    // Следующее замечание — с новой строки, написанное остаётся.
+    type(chatInput(container), '0:07 — темно');
+    Object.defineProperty(video, 'currentTime', { value: 65, configurable: true });
+    await click(button(container, 'files.remark'));
+    expect(chatInput(container).value).toBe('0:07 — темно\n1:05 — ');
+    type(chatInput(container), '0:07 — темно\n1:05 — резко');
+    await click(button(container, 'chat.send'));
+    expect(sentMessages()[0][1]).toEqual({ body: '0:07 — темно\n1:05 — резко', parent_id: 5 });
+    pause.mockRestore();
+  });
+
+  it('в чате только для чтения видео смотрят, но замечаний не пишут', async () => {
+    const container = await open({ can_write: false, messages: [videoMessage()] });
+    expect(container.querySelector('video')).toBeTruthy();
+    expect(button(container, 'files.remark')).toBeUndefined();
+  });
+
+  it('новая версия видео приходит новым сообщением, прежняя остаётся в чате', async () => {
+    const container = await open({ messages: [videoMessage()] });
+    const files = [{ ...coreFile('clip.mp4', 'video/mp4'), address: '/f/c42~s/m31~s/clip.mp4~v2' }];
+    await messageEvent(42, '📎 clip.mp4', { author_id: 2, origin: 'agent', files });
+    const players = [...container.querySelectorAll('video')];
+    expect(players.map((v) => v.getAttribute('src'))).toEqual([
+      urlOf('clip.mp4'),
+      'http://api.test/f/c42~s/m31~s/clip.mp4~v2',
+    ]);
   });
 });
 

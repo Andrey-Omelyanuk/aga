@@ -37,12 +37,13 @@ export const coreFilesApi = {
         headers: { 'Content-Type': 'application/octet-stream' },
       })
     ).data,
-  /** Прикрепить файл к своему сообщению. */
-  attach: async (messageId: number, name: string, file: Blob): Promise<CoreFile> =>
+  /** Загрузить файл к сообщению, которое ещё не отправлено; его id уходит вместе
+   *  с сообщением (`messageApi.send`). */
+  upload: async (chatId: number, name: string, file: Blob): Promise<number> =>
     (
-      await http.put(`/messages/${messageId}/files`, file, {
+      await http.put(`/chats/${chatId}/files`, file, {
         params: { name },
         headers: { 'Content-Type': 'application/octet-stream' },
       })
-    ).data,
+    ).data.id,
 };

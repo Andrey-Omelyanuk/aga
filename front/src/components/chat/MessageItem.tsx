@@ -3,20 +3,22 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import {
+  filesCaption,
   plainPreview,
   threadHasQuestion,
   threadIsWorking,
   type ChatMessage,
   type ChatThread,
 } from '@/models/chat';
-import { addressUrl } from '@/models/files';
 import { formatClock, formatDateTime } from '@/utils/dates';
+import { MessageFiles } from './MessageFiles';
 import { MessageText } from './MessageText';
 import { WorkingDot } from './WorkingDot';
 
 /** Действия над сообщениями ленты; в чате только для чтения их нет. */
 export interface MessageActions {
-  onReply: (message: ChatMessage) => void;
+  /** Ответить; `note` — с чего начать ответ. */
+  onReply: (message: ChatMessage, note?: string) => void;
   onStartThread: (message: ChatMessage) => void;
   /** Только в нити: копия сообщения в родительский чат. */
   onToParent?: (message: ChatMessage) => void;
@@ -66,7 +68,10 @@ export function MessageItem({
     run(message);
   };
 
-  const text = <MessageText body={message.body} names={names} />;
+  // Подпись, которую сообщение получает без текста, у показанных файлов лишняя.
+  const files = message.files ?? [];
+  const captionOnly = files.length > 0 && message.body === filesCaption(files);
+  const text = captionOnly ? null : <MessageText body={message.body} names={names} />;
 
   return (
     <div
@@ -131,20 +136,15 @@ export function MessageItem({
         </div>
       ) : null}
 
-      {(!!message.files?.length || threads.length > 0) && (
+      {files.length > 0 && (
+        <MessageFiles
+          files={files}
+          onRemark={actions && ((time) => actions.onReply(message, `${time} — `))}
+        />
+      )}
+
+      {threads.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1.5">
-          {message.files?.map((f) => (
-            <a
-              key={f.address}
-              data-testid="message-file"
-              className="inline-flex max-w-full items-center rounded-lg border border-border bg-background px-2.5 py-1 text-[13px] hover:bg-muted"
-              href={addressUrl(f.address)}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <span className="truncate">{f.name}</span>
-            </a>
-          ))}
           {threads.map((thread) => (
             <button
               key={thread.id}

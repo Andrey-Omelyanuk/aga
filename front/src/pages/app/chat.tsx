@@ -7,6 +7,7 @@ import { ChatHeader } from '@/components/chat/ChatHeader';
 import { Composer } from '@/components/chat/Composer';
 import { MessageFeed } from '@/components/chat/MessageFeed';
 import { ThreadPanel, type ThreadOrigin } from '@/components/chat/ThreadPanel';
+import { useReply } from '@/components/chat/useReply';
 import {
   addMessage,
   chatApi,
@@ -38,7 +39,7 @@ const ChatPage = observer(() => {
   const { search } = useLocation();
   const { t } = useTranslation();
   const projects = useContext(AppContext)?.activeProject.options?.items ?? [];
-  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const { reply, startReply, cancelReply } = useReply();
   const [openThread, setOpenThread] = useState<OpenThread | null>(null);
 
   const chatId = id !== undefined && /^\d+$/.test(id) ? Number(id) : null;
@@ -55,7 +56,7 @@ const ChatPage = observer(() => {
   // Обновления — по websocket (centrifuge, общий канал common), без опроса по
   // таймеру: сообщение несёт само событие, остальное перечитываем.
   useEffect(() => {
-    setReplyTo(null);
+    cancelReply();
     setOpenThread(null);
     if (chatId === null) return;
     // Всплеск событий — не по запросу на событие: первое перезагружает сразу,
@@ -73,7 +74,7 @@ const ChatPage = observer(() => {
       reloadDetail.cancel();
       unsubscribe();
     };
-  }, [chatId, reload]);
+  }, [chatId, reload, cancelReply]);
 
   // Показанное прочитано — но только пока вкладка видна: пришедшее в фоне
   // отметится, когда человек вернётся.
@@ -157,7 +158,7 @@ const ChatPage = observer(() => {
           actions={
             canWrite
               ? {
-                  onReply: setReplyTo,
+                  onReply: startReply,
                   onStartThread: (m) => setOpenThread({ path: [], draftFrom: m }),
                 }
               : undefined
@@ -172,8 +173,8 @@ const ChatPage = observer(() => {
               participants={currentChat.participants}
               users={users.items}
               shortcuts={shortcuts.items}
-              replyTo={replyTo && { author: nameOf(replyTo.author_id), message: replyTo }}
-              onCancelReply={() => setReplyTo(null)}
+              replyTo={reply && { author: nameOf(reply.message.author_id), ...reply }}
+              onCancelReply={cancelReply}
               onSent={() => void reload()}
               hint
             />

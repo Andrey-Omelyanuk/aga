@@ -9,6 +9,7 @@ import { useAction } from '@/utils/useAction';
 import { Composer, type ComposerProps } from './Composer';
 import { MessageFeed, type FeedUser } from './MessageFeed';
 import { threadTitle } from './MessageItem';
+import { useReply } from './useReply';
 
 /** Сообщение, от которого нить началась (или начнётся). */
 export interface ThreadOrigin {
@@ -40,7 +41,7 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
   const { thread, origin, users, shortcuts, canWrite, onClose, onBack, onChanged } = props;
   const { t } = useTranslation();
   const { act, busy } = useAction(onChanged);
-  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const { reply, startReply, cancelReply } = useReply();
 
   const nameOf = (id: number) =>
     thread?.participants.find((p) => p.id === id)?.name ??
@@ -93,7 +94,7 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
             actions={
               canWrite
                 ? {
-                    onReply: setReplyTo,
+                    onReply: startReply,
                     onStartThread: props.onStartThread,
                     onToParent: toParent,
                   }
@@ -110,8 +111,8 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
                 participants={thread.participants}
                 users={users}
                 shortcuts={shortcuts}
-                replyTo={replyTo && { author: nameOf(replyTo.author_id), message: replyTo }}
-                onCancelReply={() => setReplyTo(null)}
+                replyTo={reply && { author: nameOf(reply.message.author_id), ...reply }}
+                onCancelReply={cancelReply}
                 onSent={onChanged}
               />
             </div>

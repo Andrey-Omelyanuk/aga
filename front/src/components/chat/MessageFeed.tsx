@@ -51,6 +51,7 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
   const { feedId, messages, participants, users = [], threads, workers = [], actions, intro } = props;
   const { t } = useTranslation();
   const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const seen = useRef<{ feed: number; last: number } | null>(null);
   const [hasNew, setHasNew] = useState(false);
@@ -74,7 +75,8 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
     else if (lastId > before.last) setHasNew(true);
   }, [feedId, lastId, lastIsOwn, workerNames]);
 
-  // Поле ввода выросло или открылась клавиатура — низ ленты остаётся виден.
+  // Поле ввода выросло, открылась клавиатура или загрузилась картинка — низ ленты
+  // остаётся виден.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -82,6 +84,7 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
       if (atBottom.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
+    if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
   }, []);
 
@@ -136,7 +139,7 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
         data-testid="feed"
         className="h-full overflow-y-auto px-4 pb-4 pt-5"
       >
-        <div role="log" className="mx-auto max-w-[720px]">
+        <div ref={content} role="log" className="mx-auto max-w-[720px]">
           {intro}
           {messages.length === 0 && (
             <p className="py-16 text-center text-sm text-muted-foreground">{t('chat.noMessages')}</p>

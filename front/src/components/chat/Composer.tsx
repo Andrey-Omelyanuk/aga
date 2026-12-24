@@ -4,10 +4,17 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
-import { messageApi, plainPreview, type ChatMessage, type ChatParticipant } from '@/models/chat';
+import {
+  filesCaption,
+  messageApi,
+  plainPreview,
+  type ChatMessage,
+  type ChatParticipant,
+} from '@/models/chat';
 import { coreFilesApi } from '@/models/files';
 import { useAction } from '@/utils/useAction';
 import type { FeedUser } from './MessageFeed';
+import type { ReplyNote } from './useReply';
 
 /** Предел высоты поля: дальше текст прокручивается внутри. */
 const MAX_HEIGHT_PX = 200;
@@ -32,8 +39,8 @@ export interface ComposerProps {
   participants: ChatParticipant[];
   users: FeedUser[];
   shortcuts: Array<{ id: number; name: string; content: string }>;
-  /** Сообщение, на которое пойдёт ответ. */
-  replyTo?: { author: string; message: ChatMessage } | null;
+  /** Сообщение, на которое пойдёт ответ, и что вписать в поле. */
+  replyTo?: { author: string; message: ChatMessage; note?: ReplyNote } | null;
   onCancelReply?: () => void;
   /** Отправлено: перечитать чат. */
   onSent: () => void;
@@ -42,7 +49,7 @@ export interface ComposerProps {
 }
 
 /** Поле ввода чата или нити: растёт с текстом, подсказывает `@имя` и
- *  `/сокращение`, прикрепляет файл (кнопкой, вставкой, перетаскиванием) и
+ *  `/сокращение`, прикрепляет файлы (кнопкой, вставкой, перетаскиванием) и
  *  отвечает на выбранное сообщение (`parent_id`) — так же отвечают на вопрос
  *  агента. Монтировать с `key={chatId}`. */
 export const Composer = observer((props: ComposerProps) => {
@@ -52,9 +59,11 @@ export const Composer = observer((props: ComposerProps) => {
   const attachInput = useRef<HTMLInputElement>(null);
   const [draft, setDraftState] = useState(() => drafts.get(chatId) ?? '');
   const [dragging, setDragging] = useState(false);
-  // Файл к следующему сообщению: прикрепляется после отправки (автор —
-  // тот же человек, файл ложится в файлы чата).
-  const [attachment, setAttachment] = useState<File | null>(null);
+  // Файлы к следующему сообщению: загружаются при отправке, до него самого.
+  const [files, setFiles] = useState<File[]>([]);
+  // Что загрузилось до отказа: повторная отправка это не загружает.
+  const uploaded = useRef(new Map<File, number>());
+  const [sending, setSending] = useState(false);
 
   const setDraft = (text: string) => {
     setDraftState(text);
@@ -70,6 +79,19 @@ export const Composer = observer((props: ComposerProps) => {
     inputRef.current?.focus();
   }, [replyId]);
 
+  const note = replyTo?.note;
+  useEffect(() => {
+    if (!note) return;
+    // Написанное не пропадает: следующее замечание — с новой строки.
+    const before = (drafts.get(chatId) ?? '').trimEnd();
+    const text = before ? `${before}\n${note.text}` : note.text;
+    drafts.set(chatId, text);
+    setDraftState(text);
+    const el = inputRef.current;
+    el?.focus();
+    requestAnimationFrame(() => el?.setSelectionRange(text.length, text.length));
+  }, [note, chatId]);
+
   useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) return;
@@ -77,31 +99,40 @@ export const Composer = observer((props: ComposerProps) => {
     el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT_PX)}px`;
   }, [draft]);
 
-  const clearAttachment = () => {
-    setAttachment(null);
-    if (attachInput.current) attachInput.current.value = '';
+  const addFiles = (list: FileList | null) => {
+    // Копия сразу: браузер опустошает список вместе с полем или концом события.
+    const added = [...(list ?? [])];
+    // Пока сообщение уходит, его файлы не меняются.
+    if (added.length > 0 && !sending) setFiles((now) => [...now, ...added]);
   };
 
-  // Черновик очищается только после успешной отправки: при ошибке текст
-  // остаётся в поле. Повторный клик во время отправки дубль не создаёт.
-  const { act, busy: sending } = useAction(() => {
+  // Поле очищается только после успешной отправки: при ошибке текст и файлы
+  // остаются. Повторный клик во время отправки дубль не создаёт.
+  const { act } = useAction(() => {
     setDraft('');
+    setFiles([]);
     onCancelReply?.();
     onSent();
   });
-  const { act: actOnFile } = useAction();
-  const send = () => {
-    const body = draft.trim() || (attachment ? `📎 ${attachment.name}` : '');
+  const { act: actOnFiles } = useAction();
+  const send = async () => {
+    const body = draft.trim() || (files.length > 0 ? filesCaption(files) : '');
     if (!body || sending) return;
-    const sendAll = async () => {
-      const sent = await messageApi.send(chatId, body, replyId);
-      if (!attachment) return;
-      // Файл не приложился — сообщение всё равно отправлено.
-      const attach = () => coreFilesApi.attach(sent.data.message.id, attachment.name, attachment);
-      await actOnFile(attach, null, 'files.attachError');
-      clearAttachment();
+    setSending(true);
+    const upload = async () => {
+      for (const file of files) {
+        if (uploaded.current.has(file)) continue;
+        uploaded.current.set(file, await coreFilesApi.upload(chatId, file.name, file));
+      }
     };
-    void act(sendAll, null, 'chat.sendFailed');
+    // Файл не загрузился — не уходит и сообщение: агент начал бы работу без него.
+    if (await actOnFiles(upload, null, 'files.attachError')) {
+      const ids = files.map((file) => uploaded.current.get(file)!);
+      // Отправка могла удаться и при потерянном ответе — тогда эти id уже заняты.
+      uploaded.current.clear();
+      await act(() => messageApi.send(chatId, body, replyId, ids), null, 'chat.sendFailed');
+    }
+    setSending(false);
   };
 
   // Автодополнение при вводе: «/» — сокращения (перечень с Config → Shortcuts),
@@ -182,7 +213,7 @@ export const Composer = observer((props: ComposerProps) => {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      send();
+      void send();
     }
   };
 
@@ -197,11 +228,10 @@ export const Composer = observer((props: ComposerProps) => {
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => {
-        const file = e.dataTransfer.files[0];
         setDragging(false);
-        if (!file) return;
+        if (!e.dataTransfer.files.length) return;
         e.preventDefault();
-        setAttachment(file);
+        addFiles(e.dataTransfer.files);
       }}
     >
       {listOpen ? (
@@ -261,35 +291,52 @@ export const Composer = observer((props: ComposerProps) => {
           aria-label={placeholder}
           rows={1}
           value={draft}
+          // Большой файл грузится долго: дописанное за это время пропало бы.
+          readOnly={sending && files.length > 0}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
           onPaste={(e) => {
-            const file = e.clipboardData.files[0];
-            if (!file) return;
+            if (!e.clipboardData.files.length) return;
             e.preventDefault();
-            setAttachment(file);
+            addFiles(e.clipboardData.files);
           }}
         />
-        {attachment && (
+        {files.length > 0 && (
           <div
             data-testid="pending-attachment"
-            className="mt-1.5 flex max-w-full items-center gap-2 text-xs text-muted-foreground"
+            className="mt-1.5 flex max-w-full flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
           >
-            <span className="truncate rounded-md border border-border px-2 py-0.5 text-foreground">
-              {attachment.name}
-            </span>
-            <button aria-label={t('files.detach')} className="px-1 hover:text-foreground" onClick={clearAttachment}>
-              ✕
-            </button>
+            {files.map((file, i) => (
+              <span
+                key={`${i}-${file.name}`}
+                className="flex max-w-full items-center rounded-md border border-border pl-2 text-foreground"
+              >
+                <span className="truncate">{file.name}</span>
+                <button
+                  aria-label={`${t('files.detach')}: ${file.name}`}
+                  className="px-2 py-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
+                  disabled={sending}
+                  onClick={() => setFiles((now) => now.filter((f) => f !== file))}
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+            {sending && <span>{t('files.loading')}</span>}
           </div>
         )}
         <div className="mt-1.5 flex items-center gap-3">
           <input
             ref={attachInput}
             type="file"
+            multiple
             className="hidden"
             aria-label={t('files.attach')}
-            onChange={(e) => setAttachment(e.target.files?.[0] ?? null)}
+            onChange={(e) => {
+              addFiles(e.target.files);
+              // Иначе убранный файл не выбрать снова: поле не изменится.
+              e.target.value = '';
+            }}
           />
           <Button
             variant="ghost"
@@ -302,7 +349,11 @@ export const Composer = observer((props: ComposerProps) => {
           <span className="flex-1 truncate text-xs text-muted-foreground">
             {props.hint && <span className="hidden sm:inline">{t('chat.inputHint')}</span>}
           </span>
-          <Button size="sm" onClick={send} disabled={sending || (!draft.trim() && !attachment)}>
+          <Button
+            size="sm"
+            onClick={() => void send()}
+            disabled={sending || (!draft.trim() && files.length === 0)}
+          >
             {t('chat.send')}
           </Button>
         </div>
