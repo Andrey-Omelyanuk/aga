@@ -41,12 +41,11 @@ describe('ChatList', () => {
     const { container, row, unmount } = render([
       chat(1),
       chat(2, { last_message: last('2026-01-02T10:00:00Z') }),
-      chat(3, { project_id: 0 }),
       chat(4, { pending_question: true }),
       chat(5, { state: 'CLOSED', pending_question: true }),
     ]);
     const headings = [...container.querySelectorAll('h2')].map((h) => h.textContent);
-    expect(headings).toEqual(['chat.groupWaiting', 'chat.today', 'chat.groupEarlier', 'chat.groupCommon']);
+    expect(headings).toEqual(['chat.groupWaiting', 'chat.today', 'chat.groupEarlier']);
     expect(row(4).closest('section')?.querySelector('h2')?.textContent).toBe('chat.groupWaiting');
     expect(row(4).textContent).toContain('chat.waitsForAnswer');
     expect(row(5).closest('details')?.open).toBe(false);

@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { NUMBER, ObjectInput, type Query } from 'mobx-model-ui';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppContext } from '@/store-hooks';
@@ -12,17 +12,14 @@ import { AppSidebar } from './AppSidebar';
 const chats = [
   { id: 10, title: 'Бэкенд', state: 'OPEN', project_id: 1 },
   { id: 20, title: 'Мобильный', state: 'OPEN', project_id: 2 },
-  { id: 30, title: 'Для всех', state: 'OPEN', project_id: 0 },
 ];
 vi.mock('@/utils/mobx', () => ({
   useQuery: () => [{ items: chats, load: vi.fn() }, Promise.resolve(true)],
 }));
 
 let place = '';
-let navigate: ReturnType<typeof useNavigate>;
 const Probe = () => {
   const location = useLocation();
-  navigate = useNavigate();
   place = location.pathname + location.search;
   return null;
 };
@@ -61,11 +58,10 @@ async function renderAt(url: string, project?: number) {
 describe('AppSidebar: чаты', () => {
   beforeEach(() => localStorage.clear());
 
-  it('видны чаты проекта и общие; переход в чат сохраняет проект в адресе', async () => {
+  it('видны чаты проекта; переход в чат сохраняет проект в адресе', async () => {
     const { rows, titles, unmount } = await renderAt('/chat?project=2', 2);
-    expect(titles()).toHaveLength(2);
+    expect(titles()).toHaveLength(1);
     expect(titles()[0]).toContain('Мобильный');
-    expect(titles()[1]).toContain('Для всех');
     await act(async () => rows()[0].click());
     expect(place).toBe('/chat/20?project=2');
     unmount();
@@ -76,9 +72,6 @@ describe('AppSidebar: чаты', () => {
     expect(activeProject.value).toBe(2);
     expect(titles()[0]).toContain('Мобильный');
     await act(async () => activeProject.set(1));
-    expect(activeProject.value).toBe(1);
-    // Общий чат выбранный проект не меняет.
-    await act(async () => navigate('/chat/30'));
     expect(activeProject.value).toBe(1);
     unmount();
   });

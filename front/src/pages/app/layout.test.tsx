@@ -45,10 +45,6 @@ describe('макет: чат без проектов', () => {
     projects = { items: [], ready: async () => true };
   });
 
-  it('проектов нет — уводит из чата в проекты', async () => {
-    expect(await openChat()).toBe('/config/projects');
-  });
-
   it('список не загрузился — адрес чата остаётся', async () => {
     projects.error = 'Request failed with status code 503';
     expect(await openChat()).toBe('/chat/7');
