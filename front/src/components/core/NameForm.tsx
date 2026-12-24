@@ -32,7 +32,7 @@ export const NameForm = ({ label, button, current, onSubmit }: NameFormProps) =>
   return (
     <form className={creating ? 'flex flex-col gap-1.5' : 'flex items-center gap-2'} onSubmit={submit}>
       <Input
-        className={creating ? 'flex-none' : 'max-w-72'}
+        className={creating ? 'flex-none' : 'min-w-0 max-w-72'}
         placeholder={label}
         aria-label={label}
         value={name}
