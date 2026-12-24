@@ -229,11 +229,11 @@ pub enum StationError {
 }
 
 /// Переменная в окружении станции. `project_id` — проект, от которого она
-/// передана; нет — передана до того, как ядро стало это запоминать.
+/// передана.
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct StationVar {
     pub workstation_id: i64,
-    pub project_id: Option<i64>,
+    pub project_id: i64,
     pub name: String,
     pub value: String,
 }

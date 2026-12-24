@@ -144,7 +144,7 @@ export interface EnvChanged {
 
 /** Переменная на станции: то же значение, прежнее, ещё не передана, удалена из
  *  проекта, занята значением другого проекта, другое значение неизвестно чьё. */
-export type StationVarState = 'current' | 'stale' | 'missing' | 'deleted' | 'other_project' | 'unknown_project';
+export type StationVarState = 'current' | 'stale' | 'missing' | 'deleted' | 'other_project';
 
 export interface StationEnv {
   workstation_id: number;

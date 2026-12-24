@@ -23,7 +23,7 @@
 //! агентов-админов нет, выключены, не пишут в чат или это агент самого автора).
 //! `workstation_env.project_id` — чьё значение на станции; `GET
 //! /projects/:id/env-stations` — состояние переменных по станциям без значений
-//! (`current`/`stale`/`missing`/`deleted`/`other_project`/`unknown_project`).
+//! (`current`/`stale`/`missing`/`deleted`/`other_project`).
 //! После изменения — `env::notify_admin_agents`: каждому агенту-админу
 //! (`agents.is_admin`) сообщение с `@его_пользователь` в чат первой сессии
 //! проекта от того, кто изменил (`origin` — user/agent); значения секретов в
@@ -223,9 +223,6 @@ pub enum StationVarState {
     Deleted,
     /// Под этим именем на станции действует значение другого проекта.
     OtherProject,
-    /// На станции другое значение, а чьё — неизвестно (передано до того, как
-    /// станция стала помнить проект).
-    UnknownProject,
 }
 
 #[derive(Serialize)]
@@ -257,25 +254,18 @@ pub(super) async fn env_on_stations(
     }
     let mut views = Vec::new();
     for (workstation_id, on_station) in stations {
-        // Проект на станции, если там есть его переменная. Переменные без
-        // проекта показываем по имени, но остальные «не переданными» не считаем.
-        let ours = on_station.iter().any(|v| v.project_id == Some(project_id));
+        // Проект на станции, если там есть его переменная.
+        if !on_station.iter().any(|v| v.project_id == project_id) {
+            continue;
+        }
         let mut list: Vec<StationVarView> = vars
             .iter()
-            .filter(|(name, _)| {
-                ours || on_station
-                    .iter()
-                    .any(|v| v.project_id.is_none() && &v.name == name)
-            })
             .map(|(name, value)| StationVarView {
                 name: name.clone(),
                 state: match on_station.iter().find(|v| &v.name == name) {
                     None => StationVarState::Missing,
                     Some(v) if &v.value == value => StationVarState::Current,
-                    Some(v) if v.project_id.is_some_and(|p| p != project_id) => {
-                        StationVarState::OtherProject
-                    }
-                    Some(v) if v.project_id.is_none() => StationVarState::UnknownProject,
+                    Some(v) if v.project_id != project_id => StationVarState::OtherProject,
                     Some(_) => StationVarState::Stale,
                 },
             })
@@ -283,19 +273,17 @@ pub(super) async fn env_on_stations(
         list.extend(
             on_station
                 .iter()
-                .filter(|v| v.project_id == Some(project_id))
+                .filter(|v| v.project_id == project_id)
                 .filter(|v| !vars.iter().any(|(name, _)| name == &v.name))
                 .map(|v| StationVarView {
                     name: v.name.clone(),
                     state: StationVarState::Deleted,
                 }),
         );
-        if !list.is_empty() {
-            views.push(StationEnvView {
-                workstation_id,
-                vars: list,
-            });
-        }
+        views.push(StationEnvView {
+            workstation_id,
+            vars: list,
+        });
     }
     Ok(Json(views))
 }

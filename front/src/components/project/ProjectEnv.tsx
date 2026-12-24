@@ -115,7 +115,6 @@ const VarRow = ({
     missing: t('projects.onStation.missing'),
     deleted: t('projects.onStation.deleted'),
     other_project: t('projects.onStation.otherProject'),
-    unknown_project: t('projects.onStation.unknownProject'),
   };
 
   return (

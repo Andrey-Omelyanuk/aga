@@ -565,39 +565,3 @@ async fn station_status_shows_stale_missing_deleted_and_foreign_variables() {
         ]}])
     );
 }
-
-/// Переменная передана до того, как станция стала помнить проект, и проект
-/// определить не удалось: это видно, но проект на станции не считается.
-#[tokio::test]
-async fn station_status_shows_variable_of_unknown_project() {
-    let state = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
-    let me = user_id(&state, &alice()).await;
-    let chat = &state.chat_store;
-    let ws = chat.create_workstation("build").await.unwrap().id;
-    for name in ["SAME", "OTHER", "ALIEN"] {
-        chat.set_station_env(ws, project, name, "1", false, me)
-            .await
-            .unwrap();
-    }
-    sqlx::query("UPDATE workstation_env SET project_id = NULL")
-        .execute(chat.pool())
-        .await
-        .unwrap();
-    for (name, value) in [("SAME", "1"), ("OTHER", "2"), ("NEW", "1")] {
-        set_var(&state, &alice(), project, name, value).await;
-    }
-    let (_, body) = get(
-        &format!("/projects/{project}/env-stations"),
-        &alice(),
-        &state,
-    )
-    .await;
-    assert_eq!(
-        parse(&body),
-        json!([{ "workstation_id": ws, "vars": [
-            {"name": "OTHER", "state": "unknown_project"},
-            {"name": "SAME", "state": "current"},
-        ]}])
-    );
-}

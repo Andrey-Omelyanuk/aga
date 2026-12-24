@@ -137,8 +137,7 @@
       "stale": "old value",
       "missing": "not passed yet",
       "deleted": "deleted",
-      "otherProject": "another project's value",
-      "unknownProject": "different value, project unknown"
+      "otherProject": "another project's value"
     },
     "log": {
       "created": "created the project",

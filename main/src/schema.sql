@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS workstation_folders (
 CREATE TABLE IF NOT EXISTS workstation_env (
     workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
     -- Проект, от которого переменная передана.
-    project_id INTEGER,
+    project_id INTEGER NOT NULL,
     name TEXT NOT NULL,
     value TEXT NOT NULL,
     is_secret INTEGER NOT NULL DEFAULT 0,

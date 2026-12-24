@@ -273,7 +273,7 @@ impl RuntimeStations {
             .await
             .map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|s| s.workstation_id == ws_id && s.project_id == Some(project))
+            .filter(|s| s.workstation_id == ws_id && s.project_id == project)
             .filter(|s| !vars.iter().any(|v| v.name == s.name))
             .map(|s| s.name)
             .collect();

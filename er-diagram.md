@@ -1,61 +1,354 @@
 # ER-диаграмма базы данных aga
 
-SQLite-БД ядра (`main/data/trace.db`, WAL). Схема создаётся в двух модулях:
-`TraceStore` (`main/src/trace.rs`) и `ChatStore` (`main/src/chat/`) — одна БД.
+База одна — SQLite (`main/data/trace.db`, WAL). Схема — `main/src/schema.sql`:
+меняете её — правьте и диаграммы. Сплошная линия — внешний ключ, пунктир —
+ссылка по id без него. Таблица, нарисованная без полей, описана в другой части.
 
-## Основная диаграмма
+## Чат
 
-Модель чата (`chat/`) и набор агентов (`trace.rs`) вынесены во внешние
-сущности `CHAT` и `AGENT_SET` — на основной диаграмме видны только их связи с
-остальными таблицами. Детали — в отдельных диаграммах ниже.
+Чат, его нити и сообщения; сессия привязывает корневой чат к проекту.
 
 ```mermaid
 erDiagram
-    PROJECTS ||--o{ PROJECT_AGENT_SET : "прикреплённый набор"
-    AGENT_SET ||--o{ PROJECT_AGENT_SET : "на многих проектах"
-    TASKS ||--o{ TRACE_ENTRIES : "шаги"
-    TASKS ||--o{ HUMAN_REQUESTS : "human-in-the-loop"
-    PROJECTS ||--o{ SESSION : "сессия проекта"
-    CHAT ||--o| SESSION : "сессия — 1:1 с корневым чатом (chat_id)"
-    CHAT_USERS ||--o{ WORKSTATIONS : "держатель (holder_id)"
-    WORKSTATIONS ||--o{ WORKSTATION_GUESTS : "гости"
-    CHAT_USERS ||--o{ WORKSTATION_GUESTS : "гость (user_id)"
+    chat_users ||--o{ chats : "создал"
+    chat_users ||--o{ chat_participants : "участвует"
+    chats ||--o{ chat_participants : "участники"
+    chats ||..o{ chats : "нити (parent_id)"
+    chats ||--o{ messages : "сообщения"
+    chat_users ||..o{ messages : "автор"
+    messages ||..o{ messages : "ответ, копия, из нити"
+    messages |o..o{ chats : "начало нити"
+    messages ||--o{ artifacts : "артефакты"
+    chats ||--o| sessions : "корневой чат"
+    chat_users ||--o{ sessions : "владелец"
+    projects ||..o{ sessions : "сессии проекта"
+    chats ||--o{ chat_reads : "прочитано"
+    chat_users ||--o{ chat_reads : "кем"
 
-    WORKSTATIONS {
+    chat_users {
         integer id PK
-        text name
-        text state "creating|ready|down"
-        text secret
-        text description "что стоит и для чего годится (пишет держатель)"
-        integer holder_id FK "держатель, nullable — свободна"
+        text name UK "по нему находит @имя"
+        text kind "human, bot, anonymous"
+        integer is_super_user
+        text sso_subject "учётка Keycloak"
+        text role
+        integer active "0 — читает, но не пишет"
+        text password_hash "локальный вход"
         datetime created_at
     }
 
-    WORKSTATION_GUESTS {
-        integer workstation_id PK, FK
-        integer user_id PK, FK
-        text folder "папка гостя внутри /work"
+    chats {
+        integer id PK
+        integer root_id "корневой чат"
+        integer parent_id "у нити — чат, откуда она"
+        integer level "глубина нити, 0 — корень"
+        text title
+        integer start_message_id "сообщение, от которого нить"
+        integer created_by_id FK
+        datetime created_at
+        datetime updated_at
+        text state "OPEN, CLOSED"
     }
 
-    SESSION {
+    sessions {
         integer id PK
-        integer chat_id FK "корневой чат, 1:1"
-        integer project_id FK
+        integer chat_id FK, UK
+        integer project_id
         integer owner_id FK
         integer result_id "сообщение-итог"
         datetime created_at
         datetime closed_at
     }
 
-    TASKS {
+    chat_participants {
+        integer chat_id PK, FK
+        integer chat_user_id PK, FK
+    }
+
+    messages {
+        integer id PK
+        integer chat_id FK
+        integer parent_id "ответ на сообщение"
+        integer author_id
+        integer shared_by_id "кто поделился"
+        integer share_of_id "оригинал копии"
+        datetime created_at
+        integer last_message_id
+        text title "заголовок нити, на первом сообщении"
+        integer thread_of_id "источник сообщения из нити"
+        text body
+        text hidden "тексты сокращений; у шага — вывод"
+        text origin "user, agent"
+        text kind "text, step"
+        text tool_call "вызов инструмента у шага, JSON"
+    }
+
+    artifacts {
+        integer id PK
+        integer message_id FK
+        text kind
+        text title
+        text content
+        datetime created_at
+    }
+
+    chat_reads {
+        integer chat_id PK, FK
+        integer user_id PK, FK
+        integer message_id "прочитано до него"
+    }
+```
+
+- Чат бывает только в проекте: у корневого чата есть сессия, нить берёт проект
+  у своего корня.
+- Удаления сообщений и чатов нет.
+
+## Проекты и команды
+
+```mermaid
+erDiagram
+    teams ||--o{ team_members : "состав"
+    chat_users ||..o{ team_members : "член"
+    teams ||--o{ team_history : "история состава"
+    teams |o--o{ projects : "ведёт"
+    projects ||..o{ project_env : "переменные и секреты"
+    projects ||..o{ project_history : "история правок"
+    projects ||..o{ publications : "приложения"
+    workstations ||..o{ publications : "где запущено"
+
+    teams {
+        integer id PK
+        text name UK
+        datetime created_at
+    }
+
+    team_members {
+        integer team_id PK, FK
+        integer user_id PK
+    }
+
+    team_history {
+        integer id PK
+        integer team_id FK
+        text action "added, removed"
+        integer user_id
+        text user_name "снимок имени"
+        integer actor_id
+        text actor_name "снимок имени"
+        datetime created_at
+    }
+
+    projects {
+        integer id PK
+        text name UK
+        integer team_id FK
+        integer has_git "есть репозиторий в ядре"
+        text external_url "внешний репозиторий"
+        text external_key "ключ к нему, наружу не отдаётся"
+        integer frozen "1 — только чтение"
+        datetime created_at
+        datetime updated_at
+    }
+
+    project_env {
+        integer project_id PK
+        text name PK
+        text value
+        integer is_secret
+        integer updated_by
+        datetime updated_at
+    }
+
+    project_history {
+        integer id PK
+        integer project_id
+        text action
+        text detail "без значений переменных"
+        integer actor_id
+        text actor_name "снимок имени"
+        datetime created_at
+    }
+
+    publications {
+        text name PK "субдомен, один на стенд"
+        integer project_id
+        integer workstation_id
+        integer port
+    }
+```
+
+## Агенты
+
+Агент привязан к пользователю, у пользователя он не больше чем один.
+
+```mermaid
+erDiagram
+    chat_users ||..o| agents : "отвечает за него"
+    llm_connections |o--o{ agents : "модель"
+    agents ||--o{ agent_capabilities : "скиллы"
+    capabilities ||--o{ agent_capabilities : "кому даны"
+    capabilities ||--o{ capability_history : "история правок"
+    agents ||--o{ agent_mcp_servers : "MCP"
+    mcp_servers ||--o{ agent_mcp_servers : "кому даны"
+
+    agents {
+        integer id PK
+        integer user_id UK
+        text description "правила агента"
+        integer max_iterations "предел шагов"
+        integer llm_id FK "нет — дефолтная LLM"
+        integer enabled
+        integer is_admin "root на станциях"
+    }
+
+    llm_connections {
+        integer id PK
+        text name UK
+        text api_url
+        text api_key "наружу не отдаётся"
+        text model
+        integer is_default "1 — не больше чем у одного"
+        integer native_tools "0 — текстовый режим"
+        integer max_tokens
+        real temperature
+    }
+
+    capabilities {
+        integer id PK
+        text kind "skill, shortcut; имя уникально в виде"
+        text name
+        text content
+        integer deleted "мягкое удаление"
+    }
+
+    capability_history {
+        integer id PK
+        integer capability_id FK
+        text action "create, update, rename, delete"
+        integer actor_id
+        text actor_name "снимок имени"
+        datetime created_at
+        text detail
+        text content "содержимое после правки"
+    }
+
+    agent_capabilities {
+        integer agent_id PK, FK
+        integer capability_id PK, FK
+    }
+
+    mcp_servers {
+        integer id PK
+        text name UK
+        text transport "http, stdio"
+        text url
+        text command
+        text api_key "наружу не отдаётся"
+    }
+
+    agent_mcp_servers {
+        integer agent_id PK, FK
+        integer server_id PK, FK
+    }
+```
+
+## Станции
+
+```mermaid
+erDiagram
+    workstations ||--o{ workstation_folders : "выданные папки"
+    chat_users ||--o{ workstation_folders : "чьему агенту"
+    workstations ||--o{ workstation_env : "окружение"
+    projects ||..o{ workstation_env : "от какого проекта"
+    chat_users ||--o{ station_tokens : "от чьего имени"
+    chats |o..o{ station_tokens : "чат агента"
+
+    workstations {
+        integer id PK
+        text name
+        text state "creating, ready, down"
+        text description "подсказка агентам"
+        datetime created_at
+    }
+
+    workstation_folders {
+        integer workstation_id PK, FK
+        integer user_id PK, FK
+        text folder PK
+    }
+
+    workstation_env {
+        integer workstation_id PK, FK
+        integer project_id
+        text name PK "одно на все проекты станции"
+        text value
+        integer is_secret
+        integer updated_by
+        datetime updated_at
+    }
+
+    station_tokens {
+        text token PK "доступ команды агента к ядру"
+        integer user_id FK
+        integer chat_id
+        datetime expires_at
+    }
+```
+
+## Файлы
+
+Здесь структура, байты — в хранилище по ключу `<секрет области>/<секрет файла>`.
+
+```mermaid
+erDiagram
+    file_areas ||..o{ file_nodes : "area_kind + area_id"
+    file_nodes |o..o{ file_nodes : "папка (parent_id)"
+    messages |o..o{ file_nodes : "прикреплён к сообщению"
+
+    file_areas {
+        text kind PK "проект, чат или пользователь"
+        integer owner_id PK "его id"
+        text secret UK "часть адреса"
+    }
+
+    file_nodes {
+        integer id PK
+        text area_kind
+        integer area_id
+        integer parent_id "0 — корень области"
+        text name "уникально в папке"
+        integer is_dir
+        text secret "часть адреса"
+        integer size
+        text content_type
+        integer message_id
+        integer updated_by
+        datetime updated_at
+    }
+```
+
+## Трассировка
+
+```mermaid
+erDiagram
+    tasks ||--o{ trace_entries : "шаги"
+    tasks ||--o{ human_requests : "вопросы людям"
+    chats |o..o{ human_requests : "где спросил"
+    messages |o..o| human_requests : "сообщение-вопрос"
+    chats ||..o{ agent_runs : "идущие прогоны"
+    chat_users ||..o{ agent_runs : "чей агент"
+
+    tasks {
         text id PK
         text role
-        text status "pending|running|done|error"
+        text status
+        integer prompt_tokens
+        integer completion_tokens
         datetime created_at
         datetime completed_at
     }
 
-    TRACE_ENTRIES {
+    trace_entries {
         text id PK
         text task_id FK
         integer step
@@ -65,215 +358,26 @@ erDiagram
         datetime created_at
     }
 
-    HUMAN_REQUESTS {
+    human_requests {
         text id PK
         text task_id FK
         text question
         text answer
-        text status "pending|answered"
+        text status
+        integer chat_id
+        integer question_message_id
+        text agent_name
         datetime created_at
         datetime answered_at
     }
 
-    PROJECTS {
+    agent_runs {
         integer id PK
-        text git_url "git-URL репозитория, UNIQUE"
-        datetime created_at
-        datetime updated_at
-    }
-
-    CHAT {
-        integer id PK "внешняя сущность — см. диаграмму Chat"
-    }
-
-    AGENT_SET {
-        integer id PK
-        text name "внешняя сущность — см. диаграмму AgentSet"
-    }
-
-    PROJECT_AGENT_SET {
-        integer project_id PK, FK
-        integer agent_set_id FK
+        integer chat_id
+        integer user_id
+        datetime started_at
     }
 ```
 
-### Замечания
-
-- **Session** — чат проекта: `project_id` связывает сессию с проектом,
-  `chat_id` — 1:1 с корневым чатом. Станции у сессии нет — станции занимают
-  агенты.
-- **Workstations** — станции: поднимает человек, занимает агент. `holder_id`
-  — держатель (пользователь, которого обслуживает агент; NULL — свободна),
-  `description` пишет держатель. `WORKSTATION_GUESTS` — гости держателя, у
-  каждого своя папка (папки гостей не пересекаются).
-- Проект в JSON API (`chats.project_id`) — производное read-модельное поле из
-  `sessions` (LEFT JOIN), в схеме `chats` его нет.
-- Сессионные поля (`result_id`) живут в `sessions`, а не в `chats`.
-  `chats.state` остаётся в `chats` — он нужен и нитям.
-- К проекту прикрепляется один набор агентов (`PROJECT_AGENT_SET`); один набор
-  можно прикрепить к нескольким проектам. Детали набора — в диаграмме AgentSet.
-- Задача (`tasks`) порождает шаги трассировки (`trace_entries`) и
-  human-in-the-loop запросы (`human_requests`).
-
-## Chat (внешняя сущность)
-
-Модель чата (`main/src/chat/`): учётки, чаты (сессии/нити), участники,
-сообщения и артефакты. Корневой чат проекта — сессия.
-
-```mermaid
-erDiagram
-    CHAT_USERS ||--o{ CHATS : "создаёт (created_by_id)"
-    CHAT_USERS ||--o{ CHAT_PARTICIPANTS : "участвует"
-    CHATS ||--o{ CHAT_PARTICIPANTS : "имеет"
-    CHAT_USERS ||--o{ MESSAGES : "автор (author_id)"
-    CHATS ||--o{ MESSAGES : "содержит"
-    MESSAGES ||--o{ ARTIFACTS : "артефакты"
-    CHATS ||--o| SESSION : "корневой чат-сессия 1:1 (sessions.chat_id UNIQUE)"
-
-    CHAT_USERS {
-        integer id PK
-        text name
-        text kind "human|agent|anonymous"
-        integer is_super_user
-        text sso_subject
-        text role
-        datetime created_at
-    }
-
-    SESSION {
-        integer id PK
-        integer chat_id FK "корневой чат, 1:1"
-        integer project_id FK
-        integer owner_id FK
-        integer result_id "сообщение-итог"
-        datetime created_at
-        datetime closed_at
-    }
-
-    CHATS {
-        integer id PK
-        integer root_id "корень сессии/ветки"
-        integer parent_id "родительский чат"
-        integer level "макс 30 уровней нитей"
-        text title
-        integer start_message_id "сообщение, от которого нить"
-        integer created_by_id FK
-        datetime created_at
-        datetime updated_at
-        text state "OPEN|CLOSED"
-    }
-
-    CHAT_PARTICIPANTS {
-        integer chat_id PK, FK
-        integer chat_user_id PK, FK
-    }
-
-    MESSAGES {
-        integer id PK
-        integer chat_id FK
-        integer parent_id "ответ на сообщение"
-        integer author_id FK
-        integer shared_by_id
-        integer share_of_id "копия-шар оригинала"
-        datetime created_at
-        integer last_message_id
-        text title "заголовок нити"
-        integer thread_of_id "из нити в родительский чат"
-        text body
-    }
-
-    ARTIFACTS {
-        integer id PK
-        integer message_id FK
-        text kind
-        text title
-        text content
-        datetime created_at
-    }
-```
-
-### Замечания
-
-- `chat_users` отделён от SSO: `sso_subject` связывает учётку с Keycloak, агенты
-  и аноним-суперпользователь `kind` не имеют `sso_subject`.
-- `chats.root_id` — корневой чат (сессия проекта); нити —
-  дочерние чаты с `parent_id` и `start_message_id`.
-- Корневой чат-сессия связан с `SESSION` 1:1 (см. основную диаграмму): через
-  `sessions.project_id` проект чата достаётся напрямую, без транзита через
-  воркстейшн. Чата без проекта не бывает. Нити своей сессии не имеют: проект —
-  у их корня, в API у нити `project_id = 0`.
-- `messages` самоссылается через `parent_id` (ответы) и `share_of_id` (шаринг).
-
-## AgentSet (внешняя сущность)
-
-Детали набора агентов: `agent_sets` — вершина, её агенты (дерево через
-`parent_id`), данные способности из общего каталога (`capabilities`) и
-подключения к LLM (`llm_connections`).
-
-```mermaid
-erDiagram
-    AGENT_SETS ||--o{ AGENTS : "агенты набора"
-    AGENTS ||--o{ AGENTS : "дерево (parent_id)"
-    AGENTS ||--o{ AGENT_CAPABILITIES : "данные способности"
-    CAPABILITIES ||--o{ AGENT_CAPABILITIES : "данные агентам"
-    CAPABILITIES ||--o{ CAPABILITY_HISTORY : "история правок"
-    LLM_CONNECTIONS ||--o{ AGENTS : "модель (llm_id)"
-
-    AGENT_SETS {
-        integer id PK
-        text name "UNIQUE"
-        datetime created_at
-        datetime updated_at
-    }
-
-    AGENTS {
-        integer id PK
-        integer set_id FK
-        text name "UNIQUE(set_id, name)"
-        text description
-        integer max_iterations
-        integer llm_id FK "подключение к LLM, ON DELETE SET NULL"
-        integer parent_id FK "дерево набора"
-    }
-
-    AGENT_CAPABILITIES {
-        integer agent_id PK, FK
-        integer capability_id PK, FK
-    }
-
-    CAPABILITIES {
-        integer id PK
-        text kind "skill|command"
-        text name "UNIQUE(kind, name)"
-        text content "единственное содержимое"
-        integer deleted "мягкое удаление"
-    }
-
-    CAPABILITY_HISTORY {
-        integer id PK
-        integer capability_id FK
-        text action "create|update|rename|delete"
-        integer actor_id
-        text actor_name
-        datetime created_at
-        text detail
-        text content "содержимое после действия"
-    }
-
-    LLM_CONNECTIONS {
-        integer id PK
-        text name "UNIQUE"
-        text api_url
-        text api_key
-        text model
-        integer is_default "дефолт один (частичный UNIQUE)"
-    }
-```
-
-### Замечания
-
-- Агенты набора образуют дерево через `parent_id`; территория агента — его узел.
-- `capabilities` и `agent_capabilities` — связь «многие-ко-многим» по имени/записи;
-  `capability_history` — журнал правок каталога.
-- `llm_connections.is_default` — единственная дефолтная LLM (частичный уникальный
-  индекс `WHERE is_default = 1`); удаление подключения сбрасывает `agents.llm_id` в NULL.
+Ещё одна таблица ни с чем не связана: `auth_settings` (`key`, `value`) —
+секрет подписи локальных токенов. Сид её не очищает, иначе всех разлогинит.

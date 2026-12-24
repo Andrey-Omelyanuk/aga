@@ -197,7 +197,7 @@ pub(super) struct ConnectionJwtResponse {
 }
 
 /// Connection-JWT для веб-клиента Centrifuge. Только для аутентифицированных
-/// (current_user → 401 без токена); Centrifugo не настроен — 404, клиент
+/// (`User` → 401 без токена); Centrifugo не настроен — 404, клиент
 /// деградирует молча.
 pub(super) async fn connection_jwt(
     User(user_id): User,

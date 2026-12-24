@@ -68,9 +68,8 @@ impl PlatformStore {
     }
 
     /// Удалить подключение. Агенты, ссылавшиеся на него, остаются без
-    /// подключения (llm_id обнуляется каскадом на новых БД, на старых —
-    /// ссылка просто не находится) и, как агенты без подключения, ходят к
-    /// дефолтной LLM. Было дефолтным — дефолт исчезает вместе с ним.
+    /// подключения (`ON DELETE SET NULL`) и ходят к дефолтной LLM. Было
+    /// дефолтным — дефолт исчезает вместе с ним.
     pub async fn delete_llm_connection(&self, id: i64) -> Result<bool, sqlx::Error> {
         let result = sqlx::query("DELETE FROM llm_connections WHERE id = ?")
             .bind(id)
