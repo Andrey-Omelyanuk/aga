@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,11 +11,11 @@ import {
   projectApi,
   type EnvNotice,
   type ProjectVar,
-  type StationEnv,
   type StationVarState,
 } from '@/models/project';
 import { formatDateTime } from '@/utils/dates';
 import { useAction } from '@/utils/useAction';
+import { useLoad } from '@/utils/useLoad';
 
 export interface ProjectEnvProps {
   projectId: number;
@@ -192,29 +192,17 @@ const VarRow = ({
 export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: ProjectEnvProps) => {
   const { t } = useTranslation();
   const { act } = useAction();
-  const [vars, setVars] = useState<ProjectVar[] | null>(null);
-  const [stations, setStations] = useState<StationEnv[]>([]);
-  const [failed, setFailed] = useState(false);
   const [notice, setNotice] = useState<EnvNotice>('sent');
 
-  const load = useCallback(async () => {
-    try {
-      const [list, onStations] = await Promise.all([projectApi.env(projectId), projectApi.envStations(projectId)]);
-      setVars(list);
-      setStations(onStations);
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
+  const { data, failed, reload } = useLoad(async () => {
+    const [vars, stations] = await Promise.all([projectApi.env(projectId), projectApi.envStations(projectId)]);
+    return { vars, stations };
   }, [projectId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { vars = null, stations = [] } = data ?? {};
 
   const change = async (action: () => Promise<{ notice: EnvNotice }>, ok: string, fail: string) => {
     const done = await act(async () => setNotice((await action()).notice), ok, fail);
-    if (done) await load();
+    if (done) await reload();
     return done;
   };
   const save = (secret: boolean, name: string, value: string) =>
@@ -246,7 +234,7 @@ export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: Projec
         {failed ? (
           <div className="mt-2 flex items-center gap-2 text-destructive">
             {t('projects.envLoadError')}
-            <Button variant="outline" size="sm" onClick={() => void load()}>
+            <Button variant="outline" size="sm" onClick={() => void reload()}>
               {t('projects.retry')}
             </Button>
           </div>

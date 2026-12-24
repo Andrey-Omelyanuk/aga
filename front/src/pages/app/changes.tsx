@@ -1,13 +1,11 @@
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Card, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/tabs';
-import { loadChanges, type ChangesSummary } from '@/models/workstation';
+import { loadChanges } from '@/models/workstation';
 import { cn } from '@/lib/utils';
-
-export type { ChangesSummary };
+import { useLoad } from '@/utils/useLoad';
 
 /** Строчный рендер unified-диффа git: мета (заголовки файлов) серым,
  * `@@`-хунки заголовками, добавленное зелёным, удалённое красным. */
@@ -47,26 +45,10 @@ function DiffLines({ diff }: { diff: string }) {
 const ChangesPage = observer(() => {
   const { id } = useParams<{ id: string }>();
   const wsId = id !== undefined && /^\d+$/.test(id) ? Number(id) : null;
-  const [summary, setSummary] = useState<ChangesSummary | null>(null);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    if (wsId === null) return;
-    setSummary(null);
-    setError(false);
-    // Ответ по прежней станции (переключились во время загрузки) не показываем.
-    let cancelled = false;
-    loadChanges(wsId)
-      .then((data) => {
-        if (!cancelled) setSummary(data);
-      })
-      .catch(() => {
-        if (!cancelled) setError(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [wsId]);
+  const { data: summary, failed } = useLoad(
+    async () => (wsId === null ? Promise.reject(new Error('no station')) : loadChanges(wsId)),
+    [wsId],
+  );
 
   return (
     <div>
@@ -77,7 +59,7 @@ const ChangesPage = observer(() => {
         <CardTitle>
           Изменения <Badge variant="info">#{wsId ?? '—'}</Badge>
         </CardTitle>
-        {error ? (
+        {failed ? (
           <EmptyState>Не удалось получить изменения</EmptyState>
         ) : summary === null ? (
           <EmptyState>Загрузка…</EmptyState>

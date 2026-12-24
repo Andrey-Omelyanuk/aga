@@ -125,7 +125,6 @@
     "noticeNoAgent": "Saved, but nobody will handle the message: there is no enabled admin agent with access to the project's chats, or it is your own agent, which does not answer your messages. Ask separately to restart the stations.",
     "historyError": "Failed to load history",
     "apps": "Published apps",
-    "appsLoading": "Loading published apps…",
     "appsEmpty": "No published apps",
     "appsError": "Failed to load published apps",
     "appsHint": "The admin agent publishes and unpublishes apps — ask it in the project's chat. Anyone can open the link, no login needed.",

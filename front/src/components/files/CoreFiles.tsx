@@ -1,10 +1,11 @@
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { addressUrl, coreFilesApi, type CoreFile, type CoreFolder, type FileAreaKind } from '@/models/files';
+import { addressUrl, coreFilesApi, type FileAreaKind } from '@/models/files';
 import { useAction } from '@/utils/useAction';
+import { useLoad } from '@/utils/useLoad';
 
 export interface CoreFilesProps {
   area: FileAreaKind;
@@ -22,21 +23,11 @@ export const CoreFiles = observer(({ area, owner, canWrite }: CoreFilesProps) =>
   const { t } = useTranslation();
   const { act } = useAction();
   const [path, setPath] = useState('');
-  const [folder, setFolder] = useState<CoreFolder | null>(null);
+  const list = () => coreFilesApi.list(area, owner, path);
+  const { data, failed, reload } = useLoad(list, [area, owner, path], { keep: true });
+  const folder = failed ? null : data;
   const fileInput = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
-
-  const load = useCallback(async () => {
-    try {
-      setFolder(await coreFilesApi.list(area, owner, path));
-    } catch {
-      setFolder({ path, address: null, entries: [] });
-    }
-  }, [area, owner, path]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const upload = async () => {
     const file = fileInput.current?.files?.[0];
@@ -45,7 +36,7 @@ export const CoreFiles = observer(({ area, owner, canWrite }: CoreFilesProps) =>
     if (!(await act(() => coreFilesApi.put(area, owner, target, file), 'files.uploaded', 'files.uploadError'))) return;
     setName('');
     if (fileInput.current) fileInput.current.value = '';
-    await load();
+    await reload();
   };
 
   const up = path.split('/').slice(0, -1).join('/');
@@ -65,11 +56,11 @@ export const CoreFiles = observer(({ area, owner, canWrite }: CoreFilesProps) =>
           </a>
         )}
       </div>
-      {folder && folder.entries.length === 0 ? (
+      {failed || folder?.entries.length === 0 ? (
         <div className="text-muted-foreground">{t('files.empty')}</div>
       ) : (
         <ul>
-          {folder?.entries.map((f: CoreFile) => (
+          {folder?.entries.map((f) => (
             <li key={f.address} className="flex items-center gap-2">
               {f.is_dir ? (
                 <button className="link" onClick={() => setPath(f.path)}>

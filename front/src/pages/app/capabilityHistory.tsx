@@ -1,5 +1,4 @@
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { Card, CardTitle } from '@/components/ui/card';
@@ -7,9 +6,8 @@ import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/tabs';
 import { Diff } from '@/components/core/Diff';
 import { formatDateTime } from '@/utils/dates';
-import { catalogApi, type CapabilityHistoryEntry } from '@/models/project';
-
-type RouteKind = 'skills' | 'shortcuts';
+import { useLoad } from '@/utils/useLoad';
+import { catalogApi, type CapabilityHistoryEntry, type CatalogKind } from '@/models/project';
 
 const ACTION_KEYS: Record<CapabilityHistoryEntry['action'], string> = {
   create: 'actionCreate',
@@ -18,7 +16,7 @@ const ACTION_KEYS: Record<CapabilityHistoryEntry['action'], string> = {
   delete: 'actionDelete',
 };
 
-const KIND_LABEL: Record<RouteKind, string> = {
+const KIND_LABEL: Record<CatalogKind, string> = {
   skills: 'Skills',
   shortcuts: 'Shortcuts',
 };
@@ -36,27 +34,8 @@ const CapabilityHistoryPage = observer(() => {
   const { t } = useTranslation();
   const { id } = useParams<{ id: string }>();
   // Вид записи — из пути (/skills/:id/history, /shortcuts/:id/history).
-  const kind = useLocation().pathname.split('/')[1] as RouteKind;
-  const [history, setHistory] = useState<CapabilityHistoryEntry[] | null>(null);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    if (!kind || !id) return;
-    setHistory(null);
-    setError(false);
-    let cancelled = false;
-    catalogApi
-      .history(kind, Number(id))
-      .then((data) => {
-        if (!cancelled) setHistory(data);
-      })
-      .catch(() => {
-        if (!cancelled) setError(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [kind, id]);
+  const kind = useLocation().pathname.split('/')[1] as CatalogKind;
+  const { data: history, failed } = useLoad(() => catalogApi.history(kind, Number(id)), [kind, id]);
 
   return (
     <div>
@@ -65,7 +44,7 @@ const CapabilityHistoryPage = observer(() => {
       </Link>
       <Card>
         <CardTitle>{t('history.historyTitle')}</CardTitle>
-        {error ? (
+        {failed ? (
           <EmptyState>{t('history.historyNotFound')}</EmptyState>
         ) : history === null ? (
           <EmptyState>{t('history.historyLoading')}</EmptyState>

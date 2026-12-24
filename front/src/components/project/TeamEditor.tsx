@@ -1,12 +1,14 @@
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta } from '@/components/ui/card';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { LoadedList } from '@/components/core/LoadedList';
 import { UserName } from '@/components/core/UserName';
+import { useLoad } from '@/utils/useLoad';
 import { useAction } from '@/utils/useAction';
 import { formatDateTime } from '@/utils/dates';
 import { teamApi, type Team, type TeamHistoryEntry } from '@/models/project';
@@ -31,20 +33,10 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
   const { team, users, canManage, onChanged, loadHistory = teamApi.history } = props;
   const [name, setName] = useState(team.name);
   const [newUser, setNewUser] = useState('');
-  const [history, setHistory] = useState<TeamHistoryEntry[] | null>(null);
   const { act, busy } = useAction();
   // Состав в истории меняется вместе с составом команды — перечитываем.
   const membersKey = team.members.map((m) => m.user_id).join(',');
-
-  useEffect(() => {
-    let alive = true;
-    loadHistory(team.id)
-      .then((entries) => alive && setHistory(entries))
-      .catch(() => alive && setHistory([]));
-    return () => {
-      alive = false;
-    };
-  }, [team.id, membersKey, loadHistory]);
+  const history = useLoad(() => loadHistory(team.id), [team.id, membersKey, loadHistory], { keep: true });
 
   const candidates = users.filter((u) => !team.hasMember(u.id));
 
@@ -145,21 +137,19 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
       </Card>
       <Card data-testid="team-history">
         <CardMeta>{t('teams.history')}</CardMeta>
-        {history === null ? (
-          <div className="text-sm text-muted-foreground">{t('history.historyLoading')}</div>
-        ) : history.length === 0 ? (
-          <div className="text-sm text-muted-foreground">{t('history.noChangesYet')}</div>
-        ) : (
-          <ol className="mt-1 space-y-0.5 text-sm">
-            {history.map((e) => (
-              <li key={e.id} data-testid="team-history-entry">
-                <span className="text-muted-foreground">{formatDateTime(e.created_at)}</span> @
-                {e.actor_name} {t(e.action === 'added' ? 'teams.historyAdded' : 'teams.historyRemoved')} @
-                {e.user_name}
-              </li>
-            ))}
-          </ol>
-        )}
+        <LoadedList list={history} error={t('projects.historyError')} empty={t('history.noChangesYet')}>
+          {(entries) => (
+            <ol className="mt-1 space-y-0.5 text-sm">
+              {entries.map((e) => (
+                <li key={e.id} data-testid="team-history-entry">
+                  <span className="text-muted-foreground">{formatDateTime(e.created_at)}</span> @
+                  {e.actor_name} {t(e.action === 'added' ? 'teams.historyAdded' : 'teams.historyRemoved')} @
+                  {e.user_name}
+                </li>
+              ))}
+            </ol>
+          )}
+        </LoadedList>
       </Card>
     </div>
   );

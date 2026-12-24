@@ -1,5 +1,5 @@
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -7,10 +7,11 @@ import { Card, CardMeta } from '@/components/ui/card';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { Input } from '@/components/ui/input';
 import { SecretTextarea } from '@/components/ui/secret-textarea';
-import { projectApi, type Project, type ProjectBranches } from '@/models/project';
+import { projectApi, type Project } from '@/models/project';
 import { formatDateTime } from '@/utils/dates';
 import { toaster } from '@/utils/toaster';
 import { useAction } from '@/utils/useAction';
+import { useLoad } from '@/utils/useLoad';
 
 export interface ProjectGitProps {
   project: Project;
@@ -27,24 +28,12 @@ export const ProjectGit = observer(({ project, canManage, onChanged }: ProjectGi
   const [url, setUrl] = useState(project.external_url ?? '');
   const [key, setKey] = useState('');
   const [chosenBranch, setBranch] = useState<string | null>(null);
-  const [git, setGit] = useState<ProjectBranches | null>(null);
-  const [failed, setFailed] = useState(false);
+  const { data: git, failed, reload: loadBranches } = useLoad(
+    async () => (project.has_git ? projectApi.branches(project.id) : null),
+    [project.id, project.has_git],
+  );
   const canEdit = canManage && !project.frozen;
   const branch = (chosenBranch ?? git?.default_branch ?? 'main').trim();
-
-  const loadBranches = useCallback(async () => {
-    if (!project.has_git) return;
-    try {
-      setGit(await projectApi.branches(project.id));
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
-  }, [project.id, project.has_git]);
-
-  useEffect(() => {
-    void loadBranches();
-  }, [loadBranches]);
 
   const run = async (action: () => Promise<unknown>, ok: string, fail: string) => {
     if (await act(action, ok, fail)) {
