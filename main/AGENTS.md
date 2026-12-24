@@ -54,7 +54,7 @@ main/
     │                        #   apps.rs — публикация приложений,
     │                        #   external.rs — внешний репозиторий проекта
     ├── agent/               # цикл агента: mod.rs — цикл, actions — инструменты модели,
-    │                        #   exec — sh/kubectl exec,
+    │                        #   exec — kubectl exec,
     │                        #   mcp_session — MCP прогона, output — обрезка и `***`
     ├── context.rs           # контекст агента из чата
     ├── llm.rs, mcp.rs       # клиенты LLM (OpenAI-compatible) и MCP (http, stdio)

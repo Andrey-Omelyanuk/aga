@@ -45,8 +45,7 @@ spec:
             - name: CENTRIFUGO_CLIENT_ALLOWED_ORIGINS
               value: __DEV_URL__
             # Unidirectional SSE (/connection/sse): транспорт агент-рантайма
-            # (`aga agent`, runtime.rs) — серверные подписки на user:<id>
-            # и каналы чатов сессий.
+            # (`aga agent`) — серверная подписка на общий канал `common`.
             - name: CENTRIFUGO_UNI_SSE_ENABLED
               value: "true"
             - name: CENTRIFUGO_UNI_SSE_HANDLER_PREFIX
