@@ -13,10 +13,11 @@
 
 use serde_json::Value;
 
-use super::stations::{required, str_arg, RuntimeStations};
+use super::stations::{required, RuntimeStations};
+use crate::agent::BoxError;
 use crate::git_host::{check_branch, public_url, External, GitError};
 use crate::platform::{Project, ProjectAction};
-use crate::workstation::EXTERNAL_TOOLS;
+use crate::workstation::{str_arg, EXTERNAL_TOOLS};
 
 /// Причина сбоя для модели: без токена из адреса и с тем, что делать дальше.
 fn reason(external: External<'_>, error: GitError) -> String {
@@ -41,12 +42,12 @@ impl RuntimeStations {
         &self,
         tool: &str,
         args: &Value,
-    ) -> Option<Result<String, String>> {
+    ) -> Option<Result<String, BoxError>> {
         if !EXTERNAL_TOOLS.contains(&tool) {
             return None;
         }
         if !self.is_admin {
-            return Some(Err(format!("неизвестный инструмент `{tool}`")));
+            return Some(Err(format!("неизвестный инструмент `{tool}`").into()));
         }
         Some(match tool {
             "push_external" => self.push_external(args).await,
@@ -71,30 +72,20 @@ impl RuntimeStations {
         ))
     }
 
-    async fn external_project(&self) -> Result<Project, String> {
-        let id = self
-            .chat_project("с внешним репозиторием работают в чате его проекта")
-            .await?;
-        self.platform
-            .get_project(id)
+    async fn external_project(&self) -> Result<Project, BoxError> {
+        self.chat_project("с внешним репозиторием работают в чате его проекта")
             .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "проекта чата нет".to_string())
     }
 
-    async fn external_repo(&self) -> Result<String, String> {
+    async fn external_repo(&self) -> Result<String, BoxError> {
         let project = self.external_project().await?;
-        let external = External::of(&project).map_err(|e| e.to_string())?;
-        let theirs = self
-            .git
+        let external = External::of(&project)?;
+        let git = &self.runtime.git;
+        let theirs = git
             .external_branches(external)
             .await
             .map_err(|e| reason(external, e))?;
-        let (_, ours) = self
-            .git
-            .branches(project.id)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (_, ours) = git.branches(project.id).await?;
         let mut lines = vec![format!(
             "Оригинал проекта «{}»: {} (ключ {}).",
             project.name,
@@ -130,12 +121,13 @@ impl RuntimeStations {
         Ok(lines.join("\n"))
     }
 
-    async fn push_external(&self, args: &Value) -> Result<String, String> {
+    async fn push_external(&self, args: &Value) -> Result<String, BoxError> {
         let branch = required(args, "branch", "ветка ядра")?;
-        check_branch(branch).map_err(|e| e.to_string())?;
+        check_branch(branch)?;
         let project = self.external_project().await?;
-        let external = External::of(&project).map_err(|e| e.to_string())?;
-        self.git
+        let external = External::of(&project)?;
+        self.runtime
+            .git
             .push_external(project.id, external, branch)
             .await
             .map_err(|e| reason(external, e))?;
@@ -147,18 +139,19 @@ impl RuntimeStations {
         ))
     }
 
-    async fn pull_external(&self, args: &Value) -> Result<String, String> {
+    async fn pull_external(&self, args: &Value) -> Result<String, BoxError> {
         let branch = required(args, "branch", "ветка оригинала")?;
         let into = str_arg(args, "into").unwrap_or(branch);
         for name in [branch, into] {
-            check_branch(name).map_err(|e| e.to_string())?;
+            check_branch(name)?;
         }
         let project = self.external_project().await?;
         if project.frozen {
             return Err("проект заморожен — его git не меняется".into());
         }
-        let external = External::of(&project).map_err(|e| e.to_string())?;
-        self.git
+        let external = External::of(&project)?;
+        self.runtime
+            .git
             .pull_external(project.id, external, branch, into)
             .await
             .map_err(|e| reason(external, e))?;

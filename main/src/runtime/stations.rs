@@ -34,16 +34,19 @@
 //! (контекст восстанавливает блок со станцией).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 
 use super::AgentRuntime;
 use crate::access::agent_answers;
-use crate::chat::{ChatStore, StationError, Workstation};
-use crate::cluster::Cluster;
-use crate::platform::{Actor, PlatformStore, ProjectAction};
-use crate::scope::CoreAccess;
-use crate::workstation::{executor_for_workstation, BoxFuture, Placement, Stations, STATION_TOOLS};
+use crate::agent::{run_as, BoxError, RunAs};
+use crate::chat::{StationAccess, StationError, Workstation};
+use crate::platform::{Actor, Project, ProjectAction};
+use crate::scope::{self, CoreAccess};
+use crate::workstation::{
+    executor_for_workstation, str_arg, BoxFuture, OnDrop, Placement, Stations, STATION_TOOLS,
+};
 
 impl AgentRuntime {
     pub(super) fn stations_for(
@@ -53,15 +56,10 @@ impl AgentRuntime {
         is_admin: bool,
     ) -> RuntimeStations {
         RuntimeStations {
-            chat_store: self.chat_store.clone(),
-            platform: self.platform.clone(),
-            cluster: self.cluster.clone(),
-            core_url: self.station_core_url.clone(),
+            runtime: self.clone(),
             user_id,
             chat_id,
             is_admin,
-            apps_zone: self.apps_zone.clone(),
-            git: self.git.clone(),
         }
     }
 }
@@ -70,32 +68,14 @@ impl AgentRuntime {
 /// в модели чата, команды — `kubectl exec` в под станции.
 #[derive(Clone)]
 pub(super) struct RuntimeStations {
-    pub(super) chat_store: ChatStore,
-    /// Проекты: их переменные и секреты — окружение станции, публикации.
-    pub(super) platform: PlatformStore,
-    pub(super) cluster: Cluster,
-    /// Адрес ядра, как его видят станции (`AGA_STATION_CORE_URL`): с ним
-    /// команды агента получают доступ к git проектов в ядре.
-    core_url: Option<String>,
+    pub(super) runtime: AgentRuntime,
     /// Пользователь, которого обслуживает агент: от его имени выдаются и
     /// отзываются папки станции.
-    pub(super) user_id: i64,
+    user_id: i64,
     /// Чат, где агент работает: по нему — проект для переменных и секретов.
     chat_id: i64,
     /// Агент-админ: root на любой станции и управление доступом к папкам.
     pub(super) is_admin: bool,
-    /// Зона публикаций: из неё ссылки на опубликованные приложения.
-    pub(super) apps_zone: crate::apps::Zone,
-    /// Репозитории проектов в ядре: обмен ветками с внешним.
-    pub(super) git: crate::git_host::GitHost,
-}
-
-/// Строковый аргумент инструмента (обрезанный, непустой).
-pub(super) fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
-    args.get(name)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
 }
 
 /// Обязательный аргумент инструмента; `hint` — подсказка о виде значения.
@@ -134,19 +114,19 @@ fn station_line(ws: &Workstation, folders: Option<&[String]>) -> String {
 }
 
 impl RuntimeStations {
-    pub(super) fn admin_only(&self) -> Result<(), String> {
+    pub(super) fn admin_only(&self) -> Result<(), BoxError> {
         if self.is_admin {
             Ok(())
         } else {
-            Err("это может делать только агент-админ".to_string())
+            Err("это может делать только агент-админ".into())
         }
     }
 
     /// Служебная команда на станции от root. `failed` — что не вышло: с этого
     /// начинается причина для агента.
-    async fn root(&self, ws_id: i64, command: &str, failed: &str) -> Result<(), String> {
-        let executor = executor_for_workstation(ws_id, &self.cluster);
-        let out = crate::agent::run_as(&executor, command, crate::agent::RunAs::Root)
+    async fn root(&self, ws_id: i64, command: &str, failed: &str) -> Result<(), BoxError> {
+        let executor = executor_for_workstation(ws_id, &self.runtime.cluster);
+        let out = run_as(&executor, command, RunAs::Root)
             .await
             .map_err(|e| format!("{failed}: {e}"))?;
         if out.status.success() {
@@ -158,14 +138,14 @@ impl RuntimeStations {
             .filter(|line| !line.starts_with("command terminated with exit code"))
             .collect::<Vec<_>>()
             .join("\n");
-        Err(format!("{failed}: {}", reason.trim()))
+        Err(format!("{failed}: {}", reason.trim()).into())
     }
 
     /// Записать окружение станции на сам под (без перезапуска).
-    async fn write_env(&self, ws_id: i64, env: &[(String, String)]) -> Result<(), String> {
+    async fn write_env(&self, ws_id: i64, env: &[(String, String)]) -> Result<(), BoxError> {
         self.root(
             ws_id,
-            &crate::scope::station_env_command(env),
+            &scope::station_env_command(env),
             "окружение станции не записано",
         )
         .await
@@ -174,23 +154,23 @@ impl RuntimeStations {
     /// Перезапустить станцию с её окружением: процессы останавливаются,
     /// Docker станции поднимается заново, файлы и папки остаются. Ждёт конца
     /// перезапуска (до 90 с).
-    async fn restart(&self, ws_id: i64, env: &[(String, String)]) -> Result<(), String> {
+    async fn restart(&self, ws_id: i64, env: &[(String, String)]) -> Result<(), BoxError> {
         self.root(
             ws_id,
-            &crate::scope::station_restart_command(env),
+            &scope::station_restart_command(env),
             "перезапуск не запустился",
         )
         .await?;
-        let executor = executor_for_workstation(ws_id, &self.cluster);
-        let done = format!("test -f {}", crate::scope::RESTART_DONE);
+        let executor = executor_for_workstation(ws_id, &self.runtime.cluster);
+        let done = format!("test -f {}", scope::RESTART_DONE);
         for _ in 0..90 {
-            let ready = crate::agent::run_as(&executor, &done, crate::agent::RunAs::Root)
+            let ready = run_as(&executor, &done, RunAs::Root)
                 .await
                 .is_ok_and(|o| o.status.success());
             if ready {
                 return Ok(());
             }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
         Err("станция не поднялась после перезапуска за 90 с".into())
     }
@@ -198,21 +178,20 @@ impl RuntimeStations {
     /// Доступ команды к ресурсам ядра от имени пользователя агента: токен на
     /// время команды (не дольше предела команды с запасом) и его отзыв, когда
     /// место команды отброшено. Адрес ядра для станций не задан — доступа нет.
-    async fn core_access(
-        &self,
-    ) -> Result<(Option<CoreAccess>, Option<Arc<crate::workstation::OnDrop>>), String> {
-        let Some(url) = self.core_url.clone() else {
+    async fn core_access(&self) -> Result<(Option<CoreAccess>, Option<Arc<OnDrop>>), BoxError> {
+        let Some(url) = self.runtime.station_core_url.clone() else {
             return Ok((None, None));
         };
-        let ttl = crate::agent::command_timeout() + std::time::Duration::from_secs(60);
+        let ttl = crate::agent::command_timeout() + Duration::from_secs(60);
         let token = self
+            .runtime
             .chat_store
             .issue_station_token(self.user_id, self.chat_id, ttl)
             .await
             .map_err(|e| format!("доступ команды к ядру не выдан: {e}"))?;
-        let store = self.chat_store.clone();
+        let store = self.runtime.chat_store.clone();
         let revoked = token.clone();
-        let revoke = crate::workstation::OnDrop::new(move || {
+        let revoke = OnDrop::new(move || {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     if let Err(e) = store.revoke_station_token(&revoked).await {
@@ -225,23 +204,21 @@ impl RuntimeStations {
     }
 
     /// Станция по имени из вызова или отказ текстом.
-    pub(super) async fn station(&self, handle: &str) -> Result<Workstation, String> {
-        match self.chat_store.find_workstation(handle).await {
-            Ok(Some(ws)) => Ok(ws),
-            Ok(None) => Err(format!(
-                "станция `{handle}` не найдена (список — инструмент stations)"
-            )),
-            Err(e) => Err(format!("станция `{handle}`: {e}")),
-        }
+    pub(super) async fn station(&self, handle: &str) -> Result<Workstation, BoxError> {
+        let found = self.runtime.chat_store.find_workstation(handle).await;
+        found
+            .map_err(|e| format!("станция `{handle}`: {e}"))?
+            .ok_or_else(|| {
+                format!("станция `{handle}` не найдена (список — инструмент stations)").into()
+            })
     }
 
     /// Участник по имени (`@имя` или `имя`).
-    async fn user(&self, name: &str) -> Result<i64, String> {
+    async fn user(&self, name: &str) -> Result<i64, BoxError> {
         let name = name.trim_start_matches('@');
-        match self.chat_store.find_user_by_name(name).await {
-            Ok(Some(user)) => Ok(user.id),
-            Ok(None) => Err(StationError::UnknownUser(name.to_string()).to_string()),
-            Err(e) => Err(e.to_string()),
+        match self.runtime.chat_store.find_user_by_name(name).await? {
+            Some(user) => Ok(user.id),
+            None => Err(StationError::UnknownUser(name.to_string()).into()),
         }
     }
 
@@ -249,33 +226,24 @@ impl RuntimeStations {
     /// (на сам под их кладёт перезапуск). Возвращает переменные, которых в
     /// проекте больше нет, и пометку о затёртых значениях других проектов.
     /// Чат без проекта — окружение не меняется.
-    async fn refresh_env(&self, ws_id: i64) -> Result<(Vec<String>, String), String> {
-        let store = &self.chat_store;
-        let Some(project) = store
-            .project_id_for_chat(self.chat_id)
-            .await
-            .map_err(|e| e.to_string())?
-        else {
+    async fn refresh_env(&self, ws_id: i64) -> Result<(Vec<String>, String), BoxError> {
+        let store = &self.runtime.chat_store;
+        let Some(project) = store.project_id_for_chat(self.chat_id).await? else {
             return Ok((Vec::new(), String::new()));
         };
-        let vars = self
-            .platform
-            .project_vars_for(project, true)
-            .await
-            .map_err(|e| e.to_string())?;
+        let platform = &self.runtime.platform;
+        let vars = platform.project_vars_for(project, true).await?;
         let mut replaced = Vec::new();
         for v in &vars {
             let value = v.value.as_deref().unwrap_or_default();
             let other = store
                 .set_station_env(ws_id, project, &v.name, value, v.is_secret, self.user_id)
-                .await
-                .map_err(|e| e.to_string())?;
+                .await?;
             replaced.extend(other.map(|p| (v.name.as_str(), p)));
         }
         let deleted = store
             .stations_env()
-            .await
-            .map_err(|e| e.to_string())?
+            .await?
             .into_iter()
             .filter(|s| s.workstation_id == ws_id && s.project_id == project)
             .filter(|s| !vars.iter().any(|v| v.name == s.name))
@@ -289,10 +257,7 @@ impl RuntimeStations {
     async fn replaced_note(&self, replaced: &[(&str, i64)]) -> String {
         let mut note = String::new();
         for (var, project) in replaced {
-            let project = match self.platform.get_project(*project).await {
-                Ok(Some(p)) => p.name,
-                _ => format!("#{project}"),
-            };
+            let project = self.runtime.project_name(*project).await;
             note.push_str(&format!(
                 "\nВнимание: {var} на станции была от проекта «{project}» с другим значением — \
                  теперь действует значение проекта этого чата."
@@ -302,30 +267,23 @@ impl RuntimeStations {
     }
 
     /// Проект текущего чата; `why` — почему без него нельзя (для отказа).
-    pub(super) async fn chat_project(&self, why: &str) -> Result<i64, String> {
-        match self.chat_store.project_id_for_chat(self.chat_id).await {
-            Ok(Some(project)) => Ok(project),
-            Ok(None) => Err(format!("у чата нет проекта — {why}")),
-            Err(e) => Err(e.to_string()),
-        }
+    pub(super) async fn chat_project(&self, why: &str) -> Result<Project, BoxError> {
+        let store = &self.runtime.chat_store;
+        let id = store.project_id_for_chat(self.chat_id).await?;
+        let id = id.ok_or_else(|| format!("у чата нет проекта — {why}"))?;
+        let project = self.runtime.platform.get_project(id).await?;
+        Ok(project.ok_or("проекта чата нет")?)
     }
 
     /// Правка проекта — в его историю, от имени пользователя агента. Сбой
     /// записи сделанного не отменяет.
     pub(super) async fn log_project(&self, project: i64, action: ProjectAction, detail: &str) {
-        let name = match self.chat_store.get_user(self.user_id).await {
-            Ok(Some(user)) => user.name,
-            _ => format!("#{}", self.user_id),
-        };
         let actor = Actor {
             id: self.user_id,
-            name: &name,
+            name: &self.runtime.user_name(self.user_id).await,
         };
-        if let Err(e) = self
-            .platform
-            .log_project(project, action, detail, actor)
-            .await
-        {
+        let store = &self.runtime.platform;
+        if let Err(e) = store.log_project(project, action, detail, actor).await {
             tracing::warn!("история проекта {project}: {e}");
         }
     }
@@ -333,24 +291,20 @@ impl RuntimeStations {
     async fn placement_for(
         &self,
         ws: &Workstation,
-        access: crate::chat::StationAccess,
-    ) -> Result<Placement, String> {
+        access: StationAccess,
+    ) -> Result<Placement, BoxError> {
         let (core, revoke) = self.core_access().await?;
-        let secrets = self
-            .chat_store
-            .station_secret_values(ws.id)
-            .await
-            .unwrap_or_default();
+        let secrets = self.runtime.chat_store.station_secret_values(ws.id).await;
         Ok(Placement {
-            executor: executor_for_workstation(ws.id, &self.cluster),
+            executor: executor_for_workstation(ws.id, &self.runtime.cluster),
             access,
             core,
             revoke,
-            secrets,
+            secrets: secrets.unwrap_or_default(),
         })
     }
 
-    pub(super) async fn run_tool(&self, tool: &str, args: &Value) -> Result<String, String> {
+    pub(super) async fn run_tool(&self, tool: &str, args: &Value) -> Result<String, BoxError> {
         if tool == "stations" {
             return self.list_stations().await;
         }
@@ -364,7 +318,7 @@ impl RuntimeStations {
             .station(required(args, "station", "ws-<номер>")?)
             .await?;
         if !STATION_TOOLS.contains(&tool) {
-            return Err(format!("неизвестный инструмент станций `{tool}`"));
+            return Err(format!("неизвестный инструмент станций `{tool}`").into());
         }
         // Всё, кроме списка станций, — только агент-админ.
         self.admin_only()?;
@@ -383,7 +337,7 @@ impl RuntimeStations {
                 self.apply_var(&ws, name, true).await
             }
             "restart_station" => self.restart_tool(&ws).await,
-            other => Err(format!("неизвестный инструмент станций `{other}`")),
+            other => Err(format!("неизвестный инструмент станций `{other}`").into()),
         }
     }
 
@@ -391,20 +345,14 @@ impl RuntimeStations {
     /// остальных просить без толку — они промолчат.
     async fn answering_admins(&self) -> Vec<String> {
         let mut names = Vec::new();
-        for agent in self.platform.list_admin_agents().await.unwrap_or_default() {
+        let (store, platform) = (&self.runtime.chat_store, &self.runtime.platform);
+        for agent in platform.list_admin_agents().await.unwrap_or_default() {
             if agent.user_id == self.user_id
-                || !agent_answers(
-                    &self.chat_store,
-                    &self.platform,
-                    self.chat_id,
-                    &agent,
-                    self.user_id,
-                )
-                .await
+                || !agent_answers(store, platform, self.chat_id, &agent, self.user_id).await
             {
                 continue;
             }
-            if let Ok(Some(user)) = self.chat_store.get_user(agent.user_id).await {
+            if let Ok(Some(user)) = store.get_user(agent.user_id).await {
                 names.push(format!("@{}", user.name));
             }
         }
@@ -426,12 +374,9 @@ impl RuntimeStations {
 
     /// Все станции с описаниями: обычный агент по ним выбирает, где работать и
     /// куда просить доступ. Они же — в системном промпте прогона.
-    pub(super) async fn list_stations(&self) -> Result<String, String> {
-        let list = self
-            .chat_store
-            .list_workstations()
-            .await
-            .map_err(|e| e.to_string())?;
+    pub(super) async fn list_stations(&self) -> Result<String, BoxError> {
+        let store = &self.runtime.chat_store;
+        let list = store.list_workstations().await?;
         if list.is_empty() {
             return Ok("Станций нет.".to_string());
         }
@@ -441,11 +386,7 @@ impl RuntimeStations {
                 lines.push(station_line(ws, None));
                 continue;
             }
-            let folders = self
-                .chat_store
-                .station_folders(ws.id, self.user_id)
-                .await
-                .map_err(|e| e.to_string())?;
+            let folders = store.station_folders(ws.id, self.user_id).await?;
             lines.push(station_line(ws, Some(&folders)));
         }
         if !self.is_admin {
@@ -459,24 +400,25 @@ impl RuntimeStations {
 
     /// Выдать папку: сначала права на самой станции, потом запись — иначе в
     /// списке была бы папка, в которой агент не работает.
-    async fn grant_folder(&self, ws: &Workstation, args: &Value) -> Result<String, String> {
+    async fn grant_folder(&self, ws: &Workstation, args: &Value) -> Result<String, BoxError> {
         let agent = required(args, "agent", "@имя")?.trim_start_matches('@');
         let folder = required(args, "folder", "")?;
         let name = station_handle(ws.id);
         let refuse = |e: StationError| format!("{name}: {e}");
         if ws.state != "ready" {
-            return Err(refuse(StationError::NotReady(ws.state.clone())));
+            return Err(refuse(StationError::NotReady(ws.state.clone())).into());
         }
         let user_id = self.user(agent).await?;
         let folder =
-            crate::scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
+            scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
         self.root(
             ws.id,
-            &crate::scope::grant_folder_command(user_id, &folder),
+            &scope::grant_folder_command(user_id, &folder),
             &format!("{name}: доступ не выдан"),
         )
         .await?;
-        self.chat_store
+        self.runtime
+            .chat_store
             .grant_folder(ws.id, user_id, &folder)
             .await
             .map_err(refuse)?;
@@ -488,27 +430,24 @@ impl RuntimeStations {
 
     /// Отозвать папку: сначала запись — новых команд уже не будет, — потом
     /// права на самой станции.
-    async fn revoke_folder(&self, ws: &Workstation, args: &Value) -> Result<String, String> {
+    async fn revoke_folder(&self, ws: &Workstation, args: &Value) -> Result<String, BoxError> {
         let agent = required(args, "agent", "@имя")?.trim_start_matches('@');
         let folder = required(args, "folder", "")?;
         let name = station_handle(ws.id);
         let refuse = |e: StationError| format!("{name}: {e}");
         let user_id = self.user(agent).await?;
         let folder =
-            crate::scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
-        let store = &self.chat_store;
+            scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
+        let store = &self.runtime.chat_store;
         if !store
             .revoke_folder(ws.id, user_id, &folder)
             .await
             .map_err(refuse)?
         {
-            return Err(format!("доступ к этой папке у @{agent} не выдан"));
+            return Err(format!("доступ к этой папке у @{agent} не выдан").into());
         }
-        let left = store
-            .station_folders(ws.id, user_id)
-            .await
-            .map_err(|e| e.to_string())?;
-        if let Some(outer) = left.iter().find(|f| crate::scope::inside(&folder, f)) {
+        let left = store.station_folders(ws.id, user_id).await?;
+        if let Some(outer) = left.iter().find(|f| scope::inside(&folder, f)) {
             return Ok(format!(
                 "Доступ @{agent} к папке {folder} станции {name} отозван, но она лежит в {outer} — \
                  к ней доступ остался."
@@ -516,7 +455,7 @@ impl RuntimeStations {
         }
         self.root(
             ws.id,
-            &crate::scope::revoke_folder_command(user_id, &folder),
+            &scope::revoke_folder_command(user_id, &folder),
             &format!("{name}: доступ отозван, но права на самой станции не сняты"),
         )
         .await?;
@@ -526,10 +465,11 @@ impl RuntimeStations {
         ))
     }
 
-    async fn describe(&self, ws: &Workstation, args: &Value) -> Result<String, String> {
+    async fn describe(&self, ws: &Workstation, args: &Value) -> Result<String, BoxError> {
         let text = required(args, "description", "")?;
         let name = station_handle(ws.id);
-        self.chat_store
+        self.runtime
+            .chat_store
             .describe_workstation(ws.id, text)
             .await
             .map_err(|e| format!("{name}: {e}"))?;
@@ -538,33 +478,33 @@ impl RuntimeStations {
 
     /// Передать на станцию переменную или секрет проекта чата. Значение
     /// секрета не возвращается модели и не пишется в трассу — только имя.
-    async fn apply_var(&self, ws: &Workstation, var: &str, secret: bool) -> Result<String, String> {
+    async fn apply_var(
+        &self,
+        ws: &Workstation,
+        var: &str,
+        secret: bool,
+    ) -> Result<String, BoxError> {
         let project = self
             .chat_project("переменных и секретов проекта нет")
-            .await?;
-        let found = self
-            .platform
-            .project_var_value(project, var)
-            .await
-            .map_err(|e| e.to_string())?;
-        let value = match (found, secret) {
-            (Some((value, is_secret)), _) if is_secret == secret => value,
-            (Some(_), false) => {
-                return Err(format!(
-                    "{var} — секрет; передавай его apply_station_secret"
-                ))
-            }
-            (Some(_), true) => return Err(format!("{var} — переменная, а не секрет")),
-            (None, false) => return Err(format!("у проекта нет переменной {var}")),
-            (None, true) => return Err(format!("у проекта нет секрета {var}")),
-        };
+            .await?
+            .id;
+        let platform = &self.runtime.platform;
+        let value = match (platform.project_var_value(project, var).await?, secret) {
+            (Some((value, is_secret)), _) if is_secret == secret => Ok(value),
+            (Some(_), false) => Err(format!(
+                "{var} — секрет; передавай его apply_station_secret"
+            )),
+            (Some(_), true) => Err(format!("{var} — переменная, а не секрет")),
+            (None, false) => Err(format!("у проекта нет переменной {var}")),
+            (None, true) => Err(format!("у проекта нет секрета {var}")),
+        }?;
         let name = station_handle(ws.id);
-        let store = &self.chat_store;
+        let store = &self.runtime.chat_store;
         let replaced = store
             .set_station_env(ws.id, project, var, &value, secret, self.user_id)
             .await
             .map_err(|e| format!("{name}: {e}"))?;
-        let env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
+        let env = store.station_env(ws.id).await?;
         self.write_env(ws.id, &env).await?;
         let note = self
             .replaced_note(replaced.map(|p| (var, p)).as_slice())
@@ -576,11 +516,11 @@ impl RuntimeStations {
         })
     }
 
-    async fn restart_tool(&self, ws: &Workstation) -> Result<String, String> {
+    async fn restart_tool(&self, ws: &Workstation) -> Result<String, BoxError> {
         let name = station_handle(ws.id);
-        let store = &self.chat_store;
+        let store = &self.runtime.chat_store;
         let (deleted, note) = self.refresh_env(ws.id).await?;
-        let mut env = store.station_env(ws.id).await.map_err(|e| e.to_string())?;
+        let mut env = store.station_env(ws.id).await?;
         env.retain(|(var, _)| !deleted.contains(var));
         self.restart(ws.id, &env).await?;
         // Только после перезапуска: до него удалённый секрет ещё на станции и
@@ -595,69 +535,63 @@ impl RuntimeStations {
             "Станция {name} перезапущена: процессы остановлены, файлы и папки на месте.{note}"
         ))
     }
+
+    async fn station_place(&self, handle: &str) -> Result<Placement, BoxError> {
+        let ws = self.station(handle).await?;
+        let name = station_handle(ws.id);
+        let store = &self.runtime.chat_store;
+        let access = if !self.is_admin {
+            store.station_access(ws.id, self.user_id).await
+        } else if ws.state == "ready" {
+            Ok(StationAccess::Admin)
+        } else {
+            Err(StationError::NotReady(ws.state.clone()))
+        };
+        match access {
+            Ok(access) => self.placement_for(&ws, access).await,
+            Err(e @ StationError::NotYours) => {
+                Err(format!("{name}: {e} — {}", self.whom_to_ask().await).into())
+            }
+            Err(e) => Err(format!("{name}: {e}").into()),
+        }
+    }
+
+    async fn stdio_place(&self) -> Result<Placement, BoxError> {
+        let store = &self.runtime.chat_store;
+        let stations = store.list_workstations().await?;
+        for ws in stations.iter().filter(|ws| ws.state == "ready") {
+            if self.is_admin {
+                return self.placement_for(ws, StationAccess::Admin).await;
+            }
+            let user_id = self.user_id;
+            let folders = store.station_folders(ws.id, user_id).await;
+            let folders = folders.unwrap_or_default();
+            if !folders.is_empty() {
+                let access = StationAccess::Folders { user_id, folders };
+                return self.placement_for(ws, access).await;
+            }
+        }
+        if self.is_admin {
+            return Err("stdio MCP-серверу нужна готовая станция, а их нет".into());
+        }
+        let ask = self.whom_to_ask().await;
+        Err(format!("stdio MCP-серверу нужна станция с доступной папкой — {ask}").into())
+    }
 }
 
+/// Отказ уходит модели текстом — здесь ошибки и становятся им.
 impl Stations for RuntimeStations {
     fn place(&self, station: String) -> BoxFuture<Result<Placement, String>> {
         let this = self.clone();
         Box::pin(async move {
-            let ws = this.station(&station).await?;
-            let name = station_handle(ws.id);
-            let access = if this.is_admin {
-                if ws.state != "ready" {
-                    return Err(format!(
-                        "{name}: {}",
-                        StationError::NotReady(ws.state.clone())
-                    ));
-                }
-                crate::chat::StationAccess::Admin
-            } else {
-                match this.chat_store.station_access(ws.id, this.user_id).await {
-                    Ok(access) => access,
-                    Err(e @ StationError::NotYours) => {
-                        return Err(format!("{name}: {e} — {}", this.whom_to_ask().await))
-                    }
-                    Err(e) => return Err(format!("{name}: {e}")),
-                }
-            };
-            this.placement_for(&ws, access).await
+            let place = this.station_place(&station).await;
+            place.map_err(|e| e.to_string())
         })
     }
 
     fn mcp_place(&self) -> BoxFuture<Result<Placement, String>> {
         let this = self.clone();
-        Box::pin(async move {
-            let list = this
-                .chat_store
-                .list_workstations()
-                .await
-                .map_err(|e| e.to_string())?;
-            for ws in list.into_iter().filter(|ws| ws.state == "ready") {
-                let access = if this.is_admin {
-                    Some(crate::chat::StationAccess::Admin)
-                } else {
-                    let folders = this
-                        .chat_store
-                        .station_folders(ws.id, this.user_id)
-                        .await
-                        .unwrap_or_default();
-                    (!folders.is_empty()).then_some(crate::chat::StationAccess::Folders {
-                        user_id: this.user_id,
-                        folders,
-                    })
-                };
-                if let Some(access) = access {
-                    return this.placement_for(&ws, access).await;
-                }
-            }
-            if this.is_admin {
-                return Err("stdio MCP-серверу нужна готовая станция, а их нет".to_string());
-            }
-            Err(format!(
-                "stdio MCP-серверу нужна станция с доступной папкой — {}",
-                this.whom_to_ask().await
-            ))
-        })
+        Box::pin(async move { this.stdio_place().await.map_err(|e| e.to_string()) })
     }
 
     fn is_admin(&self) -> bool {
@@ -667,10 +601,8 @@ impl Stations for RuntimeStations {
     fn call(&self, tool: String, args: Value) -> BoxFuture<String> {
         let this = self.clone();
         Box::pin(async move {
-            match this.run_tool(&tool, &args).await {
-                Ok(text) => text,
-                Err(e) => format!("Отказ: {e}"),
-            }
+            let done = this.run_tool(&tool, &args).await;
+            done.unwrap_or_else(|e| format!("Отказ: {e}"))
         })
     }
 }

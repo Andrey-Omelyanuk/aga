@@ -17,13 +17,7 @@ impl AgentRuntime {
                 return false;
             }
         };
-        let user_name = match self.chat_store.user_name(job.author_id).await {
-            Ok(name) => name,
-            Err(e) => {
-                tracing::error!("runtime: имя пользователя {}: {e}", job.author_id);
-                return false;
-            }
-        };
+        let user_name = self.user_name(job.author_id).await;
 
         let native = role_config.llm.native_tools;
         let context = match crate::context::build_context(

@@ -119,8 +119,8 @@ const RECONNECT_SECS: u64 = 2;
 const IDLE_WAIT_SECS: u64 = 10;
 /// Максимум одновременно работающих агентов (LLM+exec) в процессе.
 const MAX_CONCURRENT_AGENT_RUNS: usize = 4;
-/// Как часто живая подписка прерывается на переподключение, чтобы перечитать
-/// каналы (новая сессия/привязка подхватывается без рестарта), сек.
+/// Как часто живая подписка прерывается на переподключение: после него рантайм
+/// догружает пропущенное (`catch_up`), сек.
 const CHANNELS_REFRESH_SECS: u64 = 30;
 /// Сколько пропущенных сообщений догружать за одно переподключение.
 const CATCH_UP_LIMIT: i64 = 500;
@@ -274,8 +274,8 @@ impl AgentRuntime {
     }
 
     /// Главный цикл процесса: подписка на Centrifugo, разбор событий,
-    /// переподключение при обрыве. Привязки перечитываются при каждом
-    /// переподключении — новая привязка подхватывается без рестарта.
+    /// переподключение при обрыве. Есть ли агенты, проверяется перед каждым
+    /// подключением — первый подхватывается без рестарта.
     pub async fn run(&self) {
         self.mark_start().await;
         // Прогоны прошлого процесса оборвались вместе с ним.
@@ -299,9 +299,8 @@ impl AgentRuntime {
     /// Одна подписка: SSE-стрим Centrifugo с серверными подписками из токена.
     /// События только диспатчатся — запуски агентов идут в отдельных задачах,
     /// медленный агент не блокирует чтение стрима и другие каналы.
-    /// Раз в `CHANNELS_REFRESH_SECS` стрим прерывается на переподключение, чтобы
-    /// перечитать каналы: новые/закрытые сессии и привязки подхватываются без
-    /// рестарта процесса (на живом соединении серверные подписки не меняются).
+    /// Раз в `CHANNELS_REFRESH_SECS` стрим прерывается на переподключение: оно
+    /// догружает то, что до стрима не дошло.
     async fn session(
         &self,
         channels: &[String],
@@ -355,7 +354,7 @@ impl AgentRuntime {
         }
         let runtime = self.clone();
         tokio::spawn(async move {
-            runtime.dispatch(message_id).await;
+            runtime.handle_message(message_id).await;
         });
     }
 
@@ -390,11 +389,6 @@ impl AgentRuntime {
             }
             Err(e) => tracing::warn!("agent runtime: догрузка пропущенных не удалась: {e}"),
         }
-    }
-
-    /// Путь события из Centrifugo.
-    async fn dispatch(&self, message_id: i64) {
-        self.handle_message(message_id).await;
     }
 
     /// Обработка события сообщения: найти агентов, которых оно вызывает, и
@@ -561,6 +555,20 @@ impl AgentRuntime {
         }
         self.publish_activity("agent_finished", job.chat_id).await;
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Имя пользователя; не прочиталось — `#id`.
+    async fn user_name(&self, id: i64) -> String {
+        let name = self.chat_store.user_name(id).await;
+        name.unwrap_or_else(|_| format!("#{id}"))
+    }
+
+    /// Имя проекта; не прочиталось — `#id`.
+    async fn project_name(&self, id: i64) -> String {
+        match self.platform.get_project(id).await {
+            Ok(Some(project)) => project.name,
+            _ => format!("#{id}"),
+        }
     }
 
     /// Событие о начале или конце прогона: веб перечитывает чат и список.

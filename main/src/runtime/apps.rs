@@ -10,7 +10,9 @@
 use serde_json::Value;
 
 use super::stations::{required, station_handle, RuntimeStations};
+use crate::agent::{run_as, BoxError, RunAs};
 use crate::platform::{Project, ProjectAction, Publication, PublishError, Published};
+use crate::scope;
 use crate::workstation::executor_for_workstation;
 
 /// Порт из вызова: число или строка с числом.
@@ -36,12 +38,12 @@ impl RuntimeStations {
         &self,
         tool: &str,
         args: &Value,
-    ) -> Option<Result<String, String>> {
+    ) -> Option<Result<String, BoxError>> {
         if !matches!(tool, "publish_app" | "unpublish_app" | "published_apps") {
             return None;
         }
         if let Err(e) = self.admin_only() {
-            return Some(Err(format!("{e} — попроси его сообщением в чате")));
+            return Some(Err(format!("{e} — попроси его сообщением в чате").into()));
         }
         Some(match tool {
             "publish_app" => self.publish_app(args).await,
@@ -51,23 +53,17 @@ impl RuntimeStations {
     }
 
     /// Проект чата, чьи публикации можно менять: есть и не заморожен.
-    async fn apps_project(&self) -> Result<Project, String> {
-        let id = self
+    async fn apps_project(&self) -> Result<Project, BoxError> {
+        let project = self
             .chat_project("публикуют и снимают приложения в чате их проекта")
             .await?;
-        let project = self
-            .platform
-            .get_project(id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or("проекта чата нет")?;
         if project.frozen {
             return Err("проект заморожен — его публикации не меняются".into());
         }
         Ok(project)
     }
 
-    async fn publish_app(&self, args: &Value) -> Result<String, String> {
+    async fn publish_app(&self, args: &Value) -> Result<String, BoxError> {
         let project = self.apps_project().await?;
         let name = required(args, "name", "имя субдомена")?;
         crate::apps::check_name(name)?;
@@ -83,16 +79,16 @@ impl RuntimeStations {
             port,
         };
         self.answers(&app).await?;
-        let published = match self.platform.publish(&app, replace).await {
+        let published = match self.runtime.platform.publish(&app, replace).await {
             Ok(published) => published,
             Err(PublishError::Taken(by)) => return Err(self.taken(&by, project.id).await),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.into()),
         };
         if published != Published::Same {
             self.log_app(project.id, ProjectAction::AppPublished, &app)
                 .await;
         }
-        let link = self.apps_zone.link(name);
+        let link = self.runtime.apps_zone.link(name);
         let what = match published {
             Published::New => "Опубликовано",
             Published::Moved => "Имя переведено, ссылка прежняя",
@@ -102,7 +98,7 @@ impl RuntimeStations {
             "{what}: {link} — приложение {}. Пришли эту ссылку в чат.",
             place(&app)
         );
-        if self.apps_zone.local_only() {
+        if self.runtime.apps_zone.local_only() {
             text.push_str(
                 " Предупреди: ссылка открывается только на машине, где стоит стенд, — внешний \
                  домен публикаций не задан (AGA_APPS_URL).",
@@ -112,11 +108,8 @@ impl RuntimeStations {
     }
 
     /// Отказ «имя занято»: чем занято и что с этим можно сделать.
-    async fn taken(&self, by: &Publication, project: i64) -> String {
-        let owner = match self.platform.get_project(by.project_id).await {
-            Ok(Some(p)) => p.name,
-            _ => format!("#{}", by.project_id),
-        };
+    async fn taken(&self, by: &Publication, project: i64) -> BoxError {
+        let owner = self.runtime.project_name(by.project_id).await;
         let advice = if by.project_id == project {
             "Предложи другое имя; перевести это на новую версию (replace: true) — только если об \
              этом прямо попросили"
@@ -128,53 +121,37 @@ impl RuntimeStations {
             by.name,
             place(by)
         )
+        .into()
     }
 
-    async fn unpublish_app(&self, args: &Value) -> Result<String, String> {
+    async fn unpublish_app(&self, args: &Value) -> Result<String, BoxError> {
         let project = self.apps_project().await?;
         let name = required(args, "name", "имя субдомена")?;
-        let app = match self.platform.publication(name).await {
-            Ok(Some(app)) => app,
-            Ok(None) => {
-                return Err(format!(
-                    "публикации `{name}` нет (список — инструмент published_apps)"
-                ))
-            }
-            Err(e) => return Err(e.to_string()),
-        };
+        let platform = &self.runtime.platform;
+        let app = platform.publication(name).await?.ok_or_else(|| {
+            format!("публикации `{name}` нет (список — инструмент published_apps)")
+        })?;
         if app.project_id != project.id {
             return Err(self.taken(&app, project.id).await);
         }
-        if self
-            .platform
-            .unpublish(name)
-            .await
-            .map_err(|e| e.to_string())?
-        {
+        if platform.unpublish(name).await? {
             self.log_app(project.id, ProjectAction::AppUnpublished, &app)
                 .await;
         }
         Ok(format!(
             "Публикация снята: {} больше не открывается. Приложение {} продолжает работать.",
-            self.apps_zone.link(name),
+            self.runtime.apps_zone.link(name),
             place(&app)
         ))
     }
 
-    async fn published_apps(&self) -> Result<String, String> {
-        let apps = self
-            .platform
-            .publications()
-            .await
-            .map_err(|e| e.to_string())?;
+    async fn published_apps(&self) -> Result<String, BoxError> {
+        let platform = &self.runtime.platform;
+        let apps = platform.publications().await?;
         if apps.is_empty() {
             return Ok("Опубликованных приложений нет.".into());
         }
-        let projects = self
-            .platform
-            .get_all_projects()
-            .await
-            .map_err(|e| e.to_string())?;
+        let projects = platform.get_all_projects().await?;
         let lines: Vec<String> = apps
             .iter()
             .map(|app| {
@@ -184,7 +161,7 @@ impl RuntimeStations {
                     .map_or("—", |p| p.name.as_str());
                 format!(
                     "{} — {} проекта «{project}»",
-                    self.apps_zone.link(&app.name),
+                    self.runtime.apps_zone.link(&app.name),
                     place(app)
                 )
             })
@@ -193,30 +170,27 @@ impl RuntimeStations {
     }
 
     /// Приложение отвечает на своём порту — так, как его увидит ядро.
-    async fn answers(&self, app: &Publication) -> Result<(), String> {
-        let executor = executor_for_workstation(app.workstation_id, &self.cluster);
-        let out = crate::agent::run_as(
-            &executor,
-            &crate::scope::port_check_command(app.port),
-            crate::agent::RunAs::Station,
-        )
-        .await
-        .map_err(|e| format!("порт не проверен: {e}"))?;
+    async fn answers(&self, app: &Publication) -> Result<(), BoxError> {
+        let executor = executor_for_workstation(app.workstation_id, &self.runtime.cluster);
+        let check = scope::port_check_command(app.port);
+        let out = run_as(&executor, &check, RunAs::Station)
+            .await
+            .map_err(|e| format!("порт не проверен: {e}"))?;
         let at = place(app);
-        match out.status.code() {
-            Some(0) => Ok(()),
-            Some(crate::scope::PORT_SILENT) => Err(format!(
-                "{at} не отвечает — сначала запусти приложение на этом порту"
-            )),
-            Some(crate::scope::PORT_LOOPBACK_ONLY) => Err(format!(
-                "{at} отвечает только на 127.0.0.1 — запусти приложение так, чтобы оно слушало \
-                 0.0.0.0"
-            )),
-            _ => Err(format!(
-                "{at} не проверен: {}",
+        let reason = match out.status.code() {
+            Some(0) => return Ok(()),
+            Some(scope::PORT_SILENT) => {
+                "не отвечает — сначала запусти приложение на этом порту".to_string()
+            }
+            Some(scope::PORT_LOOPBACK_ONLY) => "отвечает только на 127.0.0.1 — запусти приложение \
+                 так, чтобы оно слушало 0.0.0.0"
+                .to_string(),
+            _ => format!(
+                "не проверен: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
-            )),
-        }
+            ),
+        };
+        Err(format!("{at} {reason}").into())
     }
 
     /// Публикация — в историю проекта.
