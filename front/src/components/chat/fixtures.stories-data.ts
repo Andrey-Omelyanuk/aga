@@ -86,6 +86,5 @@ export const storyChats: Chat[] = [
     title: 'Очень длинное название чата, которое не помещается в строку списка',
     last_message: { id: 3, author: 'alice', body: 'ок', created_at: ago(60 * 24 * 9) },
   }),
-  storyChat(5, { title: 'Общий чат', project_id: 0 }),
   storyChat(6, { title: 'Старый чат', state: 'CLOSED' }),
 ];

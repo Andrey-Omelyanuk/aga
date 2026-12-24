@@ -13,10 +13,11 @@ import useMobX_ORM from '@/utils/useMobX_ORM';
 import me from '@/services/me';
 import pub_sub from '@/services/pub-sub';
 import LoginPage from './login';
+import StartPage from './start';
 
 /** Приложение вошедшего человека. Отдельно от AppLayout: данные запрашиваем
  *  только после входа — до него ядро отвечает 401, список проектов считался
- *  бы пустым, и сразу после входа человека уводило бы из чатов в проекты. */
+ *  бы пустым, и сразу после входа человек видел бы стартовый экран. */
 const AuthorizedLayout = observer(() => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -44,42 +45,49 @@ const AuthorizedLayout = observer(() => {
     true,
   );
 
-  // Без проектов режим чатов недоступен: с /chat уводим в проекты, чтобы
-  // человек сначала завёл проект (переключатель в сайдбаре остаётся выключен).
+  // Чат бывает только в проекте: пока проектов нет, на месте чатов —
+  // стартовый экран с тем, что сделать до первого чата.
   // Список не загрузился (ядро перезапускается) — это не «проектов нет»:
   // адрес чата остаётся, перезагрузка страницы вернёт человека туда же.
   const [projectsReady, setProjectsReady] = useState(false);
   useEffect(() => {
     void projects.ready().then(() => setProjectsReady(true));
   }, [projects]);
-  useEffect(() => {
-    if (!projectsReady || projects.error) return;
-    if (projects.items.length === 0 && /^\/chat(\/|$)/.test(location.pathname)) {
-      navigate('/config/projects', { replace: true });
-    }
-  }, [projectsReady, projects.error, projects.items.length, location.pathname, navigate]);
+  const noProjects = projectsReady && !projects.error && projects.items.length === 0;
+  const start = noProjects && /^\/chat(\/|$)/.test(location.pathname);
 
   return (
     <AppContext.Provider value={{ activeProject }}>
       <div className="flex h-dvh overflow-hidden">
-        <AppSidebar />
+        <AppSidebar noProjects={noProjects} />
         {/* Телефон: на /chat весь экран занимает список чатов в сайдбаре. */}
         <div
           className={cn(
             'min-w-0 flex-1 flex-col overflow-hidden md:flex',
-            /^\/chat\/?$/.test(location.pathname) ? 'hidden' : 'flex',
+            /^\/chat\/?$/.test(location.pathname) && !start ? 'hidden' : 'flex',
           )}
         >
           <BotLoginWarning />
           <main
             className={cn(
               'min-h-0 flex-1',
-              fullBleed ? 'overflow-hidden' : 'overflow-auto p-3 sm:p-5',
+              fullBleed && !start ? 'overflow-hidden' : 'overflow-auto p-3 sm:p-5',
             )}
           >
-            <Suspense fallback={<div>Загрузка…</div>}>
-              <Outlet />
-            </Suspense>
+            {start ? (
+              <StartPage
+                onCreated={() => {
+                  // Сначала адрес: в нём мог остаться чат, которого больше нет,
+                  // а выбранный проект допишется в адрес после загрузки списка.
+                  navigate('/chat', { replace: true });
+                  void projects.shadowLoad();
+                }}
+              />
+            ) : (
+              <Suspense fallback={<div>Загрузка…</div>}>
+                <Outlet />
+              </Suspense>
+            )}
           </main>
         </div>
         <Toaster />

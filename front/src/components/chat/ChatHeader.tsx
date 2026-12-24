@@ -53,7 +53,7 @@ export const ChatHeader = observer(({ chat, projectName, onBack, onChanged }: Ch
           {chat.title || t('chat.untitled')}
         </h1>
         <p className="truncate text-xs text-muted-foreground">
-          {[projectName ?? t('chat.noProject'), closed && t('chat.closed')].filter(Boolean).join(', ')}
+          {[projectName, closed && t('chat.closed')].filter(Boolean).join(', ')}
         </p>
       </div>
       {people.length > 0 && (

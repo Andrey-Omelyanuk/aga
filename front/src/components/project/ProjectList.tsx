@@ -24,7 +24,7 @@ export interface ProjectListProps {
 
 /** Новый проект: имя и команда — её члены в нём работают. Автор без команды
  *  проект не создаёт, вместо формы — объяснение. */
-const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: (id: number) => void }) => {
+export const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: (id: number) => void }) => {
   const { t } = useTranslation();
   const [name, setName] = useState('');
   const [chosenTeam, setTeam] = useState('');

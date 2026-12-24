@@ -94,7 +94,7 @@ export class Chat extends Model {
   @id(NUMBER()) id!: number;
   @field(STRING()) title!: string;
   @field(STRING()) state!: string;
-  /** Проект сессии; у общих чатов — 0. Станции у сессии нет — станции под
+  /** Проект чата: чатов без проекта нет. Станции у сессии нет — станции под
    *  работу занимают агенты. */
   @field(NUMBER()) project_id: number = 0;
   @field(NUMBER()) created_by_id!: number;

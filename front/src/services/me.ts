@@ -22,6 +22,8 @@ export interface MeUser {
 export interface AuthConfig {
   local_enabled: boolean;
   sso_enabled: boolean;
+  /** Войти ещё не под кем: первого админа создают на странице входа. */
+  needs_admin?: boolean;
 }
 
 class Me {
@@ -33,6 +35,8 @@ class Me {
   // Режимы входа, включённые в ядре (GET /auth/config).
   @observable local_enabled = true;
   @observable sso_enabled = false;
+  // В aga нет ни одной учётки для входа — вместо входа создают админа.
+  @observable needs_admin = false;
   // Текущий пользователь из GET /users/me (null до входа/в анонимном режиме).
   @observable user: MeUser | null = null;
   private refreshTimer: number | null = null;
@@ -94,6 +98,7 @@ class Me {
       if (config) {
         this.local_enabled = Boolean(config.local_enabled);
         this.sso_enabled = Boolean(config.sso_enabled);
+        this.needs_admin = Boolean(config.needs_admin);
       }
       this.user = user;
       this.anonymous = anonymous;
@@ -114,7 +119,26 @@ class Me {
   // Локальный вход по логину/паролю (своя страница входа). Токены сохраняются
   // в localStorage, затем подтягивается текущий пользователь (/users/me).
   async loginLocal(username: string, password: string): Promise<void> {
-    const { data } = await authHttp.post('/auth/login', { username, password });
+    await this.startSession('/auth/login', username, password);
+  }
+
+  // Создать первого админа пустой aga и сразу войти под ним. Отказ 409 — либо
+  // имя занято, либо админа уже создал кто-то другой: режим входа перечитываем,
+  // во втором случае `needs_admin` сбросится и страница покажет обычный вход.
+  async createFirstAdmin(username: string, password: string): Promise<void> {
+    try {
+      await this.startSession('/auth/first-admin', username, password);
+    } catch (e) {
+      if (isAxiosError(e) && e.response?.status === 409) {
+        const { data } = await authHttp.get('/auth/config');
+        runInAction(() => (this.needs_admin = Boolean(data.needs_admin)));
+      }
+      throw e;
+    }
+  }
+
+  private async startSession(path: string, username: string, password: string): Promise<void> {
+    const { data } = await authHttp.post(path, { username, password });
     const token = data?.access_token;
     if (typeof token !== 'string') throw new Error('no token');
     localStorage.setItem(TOKEN_KEY, token);
@@ -128,6 +152,7 @@ class Me {
       this.user = user;
       this.anonymous = false;
       this.show_login = false;
+      this.needs_admin = false;
     });
     this.scheduleRefresh();
   }

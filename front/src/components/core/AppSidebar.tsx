@@ -182,7 +182,12 @@ function ExpandIcon() {
   );
 }
 
-export const AppSidebar = observer(() => {
+export interface AppSidebarProps {
+  /** Проекты загружены, и их нет: на месте чатов — стартовый экран. */
+  noProjects?: boolean;
+}
+
+export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => {
   const { t } = useTranslation();
   const { activeProject } = useApp();
   const location = useLocation();
@@ -215,8 +220,10 @@ export const AppSidebar = observer(() => {
 
   const chatMode = /^\/chat(\/|$)/.test(location.pathname);
   // Телефон: список чатов — на весь экран (открытый чат его закрывает), а меню
-  // настроек — узкой полосой значков рядом со страницей.
-  const collapsed = isMobile ? !chatMode : collapsedChoice;
+  // настроек — узкой полосой значков рядом со страницей. Без проектов списка
+  // чатов нет — место отдано стартовому экрану.
+  const chatListMode = chatMode && !noProjects;
+  const collapsed = isMobile ? !chatListMode : collapsedChoice;
   const projects = activeProject.options.items;
   const hasProjects = projects.length > 0;
 
@@ -235,11 +242,7 @@ export const AppSidebar = observer(() => {
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
   const chatMatch = location.pathname.match(/^\/chat\/(\d+)/);
   const currentChatId = chatMatch ? Number(chatMatch[1]) : null;
-  const visibleChats =
-    selectedProjectId === null
-      ? chats.items
-      : // Общие чаты (без проекта) видны при любом выбранном проекте.
-        chats.items.filter((c) => c.project_id === selectedProjectId || !c.project_id);
+  const visibleChats = chats.items.filter((c) => c.project_id === selectedProjectId);
 
   // Ушли из чата — его отметка «прочитано» уже в ядре: перечитать список.
   useEffect(() => {
@@ -271,15 +274,7 @@ export const AppSidebar = observer(() => {
     }
   };
 
-  const chatUnavailable = !chatMode && !hasProjects;
-
-  const toggleMode = () => {
-    if (chatMode) {
-      go('/spaces');
-    } else if (hasProjects) {
-      go('/chat');
-    }
-  };
+  const toggleMode = () => go(chatMode ? '/spaces' : '/chat');
 
   const SETTINGS_ITEMS: Array<{ key: IconName; label: string; to: string }> = [
     { key: 'spaces', label: t('navigation.spaces'), to: '/spaces' },
@@ -310,13 +305,13 @@ export const AppSidebar = observer(() => {
       className={cn(
         'flex shrink-0 flex-col border-r border-border bg-background transition-[width] duration-150',
         collapsed ? 'w-14' : 'w-full md:w-64',
-        chatMode && currentChatId !== null && 'hidden md:flex',
+        chatListMode && currentChatId !== null && 'hidden md:flex',
       )}
     >
       {/* Сверху: в чатах — выбор проекта слева и кнопка сворачивания справа,
           в настройках — кнопка сворачивания справа. */}
       <div className={cn('flex items-center gap-1.5 border-b border-border p-2', collapsed && 'justify-center')}>
-        {chatMode && !collapsed && (
+        {chatListMode && !collapsed && (
           <div className="min-w-0 flex-1">
             <SelectInput
               input={activeProject}
@@ -328,7 +323,7 @@ export const AppSidebar = observer(() => {
             />
           </div>
         )}
-        {!chatMode && !collapsed && (
+        {!chatListMode && !collapsed && (
           <>
             <span className="px-2 text-base font-semibold tracking-tight text-foreground">aga</span>
             <span className="flex-1" />
@@ -347,7 +342,7 @@ export const AppSidebar = observer(() => {
         </Button>
       </div>
 
-      {chatMode && (
+      {chatListMode && (
         <div className={cn('p-2 pb-0', collapsed && 'flex justify-center')}>
           <Button
             variant="outline"
@@ -385,8 +380,7 @@ export const AppSidebar = observer(() => {
         </nav>
       )}
 
-      {/* Низ сайдбара: аватар и имя — переход в профиль; шестерёнка — режим настроек / обратно к чатам
-          (если проекта ещё нет, режим чатов недоступен). */}
+      {/* Низ сайдбара: аватар и имя — переход в профиль; шестерёнка — режим настроек / обратно к чатам. */}
       <div className="mt-auto border-t border-border p-2.5">
         <div
           className={cn(
@@ -422,27 +416,16 @@ export const AppSidebar = observer(() => {
         ) : (
           <span className={collapsed ? undefined : 'flex-1'} />
         )}
-        <div className="group relative shrink-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={chatMode ? t('navigation.settings') : t('navigation.chats')}
-            title={chatMode ? t('navigation.settings') : t('navigation.chats')}
-            disabled={chatUnavailable}
-            onClick={toggleMode}
-            className={cn(!chatMode && 'bg-muted text-foreground')}
-          >
-            {chatMode ? <GearIcon /> : <ChatIcon />}
-          </Button>
-          {chatUnavailable && (
-            <div
-              role="tooltip"
-              className="pointer-events-none absolute bottom-full right-0 z-50 mb-2 hidden w-52 rounded-md border border-border bg-popover p-2 text-xs text-popover-foreground shadow-md group-hover:block group-focus-within:block"
-            >
-              {t('navigation.noProjectsHint')}
-            </div>
-          )}
-        </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={chatMode ? t('navigation.settings') : t('navigation.chats')}
+          title={chatMode ? t('navigation.settings') : t('navigation.chats')}
+          onClick={toggleMode}
+          className={cn('shrink-0', !chatMode && 'bg-muted text-foreground')}
+        >
+          {chatMode ? <GearIcon /> : <ChatIcon />}
+        </Button>
         </div>
       </div>
     </aside>
