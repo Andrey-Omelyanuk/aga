@@ -3,16 +3,13 @@
 
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     Json,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use super::{
-    can_read, can_write, current_user, publish_lifecycle, require_active, require_admin, AppError,
-    AppState,
-};
+use super::{can_read, can_write, publish_lifecycle, ActiveUser, Admin, AppError, AppState, User};
 use crate::chat::{
     parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, SessionError, UserError,
 };
@@ -23,10 +20,9 @@ use crate::chat::{
 /// сначала подтягиваются пользователи realm Keycloak (`sso_users`): виден и
 /// тот, кто ни разу не входил. Сбой Keycloak список не ломает.
 pub(super) async fn list_users(
+    _: User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat::ChatUser>>, AppError> {
-    current_user(&state, &headers).await?;
     sync_sso_users(&state).await;
     Ok(Json(state.chat_store.list_users().await?))
 }
@@ -49,11 +45,10 @@ pub struct CreateBotRequest {
 /// Имя — непустое, без пробелов (иначе `@имя` не набрать) — 400; занятое
 /// любым пользователем, в том числе ещё не входившим пользователем realm, — 409.
 pub(super) async fn create_bot(
+    _: Admin,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<CreateBotRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    require_admin(&state, &headers).await?;
     let name = payload.name.trim();
     if name.is_empty() || name.chars().any(char::is_whitespace) {
         return Err(StatusCode::BAD_REQUEST.into());
@@ -84,11 +79,10 @@ pub struct CreateLocalUserRequest {
 /// Завести человека для локального входа (логин + пароль): только глобальный
 /// админ. Имя — непустое, без пробелов; пароль — непустой; занятое имя — 409.
 pub(super) async fn create_local_user(
+    _: Admin,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<CreateLocalUserRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    require_admin(&state, &headers).await?;
     let name = payload.name.trim();
     if name.is_empty() || name.chars().any(char::is_whitespace) || payload.password.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
@@ -120,12 +114,11 @@ pub struct SetPasswordRequest {
 /// Сменить пароль локальной учётки: только глобальный админ. Пароль у ботов
 /// не задаётся — 400; нет пользователя — 404.
 pub(super) async fn set_user_password(
+    _: Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<SetPasswordRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    require_admin(&state, &headers).await?;
     let user = state
         .chat_store
         .get_user(id)
@@ -149,12 +142,11 @@ pub struct SetActiveRequest {
 /// не пишет, и его агент молчит. Нет пользователя — 404. Себя админ не
 /// деактивирует (409): вернуть обратно он бы уже не смог.
 pub(super) async fn set_user_active(
+    Admin(me): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<SetActiveRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    let me = require_admin(&state, &headers).await?;
     if me == id && !payload.active {
         return Err(AppError::Text(
             StatusCode::CONFLICT,
@@ -173,11 +165,10 @@ pub(super) async fn set_user_active(
 }
 
 pub(super) async fn get_user(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<crate::chat::ChatUser>, AppError> {
-    current_user(&state, &headers).await?;
     let user = state
         .chat_store
         .get_user(id)
@@ -189,10 +180,9 @@ pub(super) async fn get_user(
 /// Текущий пользователь (по токену/куке). Веб-клиент берёт его из `/users/me`
 /// для отображения в шапке; он же — проба доступа (401 = нужен вход).
 pub(super) async fn me(
+    User(user_id): User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<crate::chat::ChatUser>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     let user = state
         .chat_store
         .get_user(user_id)
@@ -210,10 +200,9 @@ pub(super) struct ConnectionJwtResponse {
 /// (current_user → 401 без токена); Centrifugo не настроен — 404, клиент
 /// деградирует молча.
 pub(super) async fn connection_jwt(
+    User(user_id): User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<ConnectionJwtResponse>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     if !state.centrifuge.is_configured() {
         return Err(StatusCode::NOT_FOUND.into());
     }
@@ -236,10 +225,9 @@ pub struct ChatListItem {
 }
 
 pub(super) async fn list_chats(
+    User(user_id): User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<ChatListItem>>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     let chats = state.chat_store.list_chats_for_user(user_id).await?;
     let mut last = state.chat_store.last_messages().await?;
     let unread = state.chat_store.unread_counts(user_id).await?;
@@ -304,12 +292,11 @@ pub struct MarkReadRequest {
 /// корневой чат вместе с нитями и назад не двигается. Ставить её может и тот,
 /// кто в чат не пишет: это чтение.
 pub(super) async fn mark_chat_read(
+    User(user_id): User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<MarkReadRequest>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     let chat = state
         .chat_store
         .get_chat(id)
@@ -323,11 +310,10 @@ pub(super) async fn mark_chat_read(
 }
 
 pub(super) async fn get_chat(
+    User(user_id): User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     if !can_read(&state, id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -443,12 +429,10 @@ pub struct OpenSessionRequest {
 /// иначе 403. Станцию не выбирает: станцию под работу займёт агент и сам
 /// поставит на неё проект.
 pub(super) async fn open_session(
+    ActiveUser(user_id): ActiveUser,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<OpenSessionRequest>,
 ) -> Result<Json<Chat>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    require_active(&state, user_id).await?;
     let project = state
         .platform
         .get_project(payload.project_id)
@@ -470,12 +454,10 @@ pub(super) async fn open_session(
 }
 
 pub(super) async fn close_chat(
+    ActiveUser(user_id): ActiveUser,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    require_active(&state, user_id).await?;
     match state.chat_store.close_session(id, user_id).await {
         Ok(()) => {
             publish_lifecycle(&state, "session_closed", id).await;
@@ -500,12 +482,11 @@ pub struct SendMessageResponse {
 }
 
 pub(super) async fn send_message(
+    User(user_id): User,
     Path(chat_id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<SendMessageRequest>,
 ) -> Result<Json<SendMessageResponse>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     if !can_write(&state, chat_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -568,12 +549,11 @@ pub struct StartThreadResponse {
 /// Начать нить от сообщения: дочерний чат с привязкой к сообщению и первым
 /// сообщением, несущим заголовок нити.
 pub(super) async fn start_message_thread(
+    User(user_id): User,
     Path(message_id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<StartThreadRequest>,
 ) -> Result<Json<StartThreadResponse>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     let Some(origin) = state.chat_store.get_message(message_id).await? else {
         return Err(StatusCode::NOT_FOUND.into());
     };
@@ -613,11 +593,10 @@ pub(super) async fn start_message_thread(
 /// Отправить сообщение нити в родительский чат: копия остаётся в нити,
 /// в ленте родителя появляется её копия со ссылкой на сообщение-источник.
 pub(super) async fn post_message_to_parent(
+    User(user_id): User,
     Path(message_id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Message>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     let Some(original) = state.chat_store.get_message(message_id).await? else {
         return Err(StatusCode::NOT_FOUND.into());
     };
@@ -641,11 +620,10 @@ pub(super) async fn post_message_to_parent(
 }
 
 pub(super) async fn list_chat_messages(
+    User(user_id): User,
     Path(chat_id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<Message>>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     if !can_read(&state, chat_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -658,12 +636,11 @@ pub struct ShareRequest {
 }
 
 pub(super) async fn share_message(
+    User(user_id): User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<ShareRequest>,
 ) -> Result<Json<Message>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     // Нужна видимость исходного сообщения.
     let Some(original) = state.chat_store.get_message(id).await? else {
         return Err(StatusCode::NOT_FOUND.into());
@@ -692,11 +669,10 @@ pub(super) async fn share_message(
 }
 
 pub(super) async fn message_artifacts(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat::Artifact>>, AppError> {
-    current_user(&state, &headers).await?;
     Ok(Json(state.chat_store.list_artifacts(id).await?))
 }
 

@@ -10,12 +10,12 @@
 
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     Json,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{current_user, require_active, AppError, AppState};
+use super::{ActiveUser, Admin, AppError, AppState, User};
 use crate::platform::{AgentDef, AgentError, AgentSpec};
 
 /// Агент в API: настройки плюс имя пользователя, за которого он отвечает.
@@ -58,10 +58,9 @@ fn agent_error(e: AgentError) -> AppError {
 }
 
 pub(super) async fn list_agents(
+    _: User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<AgentView>>, AppError> {
-    current_user(&state, &headers).await?;
     let mut result = Vec::new();
     for agent in state.platform.list_agents().await? {
         result.push(view(&state, agent).await);
@@ -70,11 +69,10 @@ pub(super) async fn list_agents(
 }
 
 pub(super) async fn get_agent(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<AgentView>, AppError> {
-    current_user(&state, &headers).await?;
     let agent = state
         .platform
         .get_agent(id)
@@ -86,12 +84,10 @@ pub(super) async fn get_agent(
 /// Привязать агента: пользователь — к себе, глобальный админ — к боту; иначе
 /// 403. У пользователя уже есть агент — 409.
 pub(super) async fn create_agent(
+    ActiveUser(me): ActiveUser,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(spec): Json<AgentSpec>,
 ) -> Result<Json<AgentView>, AppError> {
-    let me = current_user(&state, &headers).await?;
-    require_active(&state, me).await?;
     if !can_configure(&state, me, spec.user_id).await? {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -112,13 +108,11 @@ pub(super) async fn create_agent(
 /// глобальный админ, иначе 403. Перепривязать агента к другому пользователю
 /// нельзя — 400.
 pub(super) async fn update_agent(
+    ActiveUser(me): ActiveUser,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(spec): Json<AgentSpec>,
 ) -> Result<Json<AgentView>, AppError> {
-    let me = current_user(&state, &headers).await?;
-    require_active(&state, me).await?;
     let agent = state
         .platform
         .get_agent(id)
@@ -155,13 +149,11 @@ pub struct SetEnabledRequest {
 /// выключает любого агента, а включает только агента бота (агент человека
 /// пишет от его имени — включает его сам человек). Иначе 403.
 pub(super) async fn set_agent_enabled(
+    ActiveUser(me): ActiveUser,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<SetEnabledRequest>,
 ) -> Result<Json<AgentView>, AppError> {
-    let me = current_user(&state, &headers).await?;
-    require_active(&state, me).await?;
     let agent = state
         .platform
         .get_agent(id)
@@ -193,12 +185,11 @@ pub struct SetAgentAdminRequest {
 /// Назначить или снять с агента флаг админа: только глобальный админ
 /// (человек-админ). Агент-админ может быть привязан к любому пользователю.
 pub(super) async fn set_agent_admin(
+    _: Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<SetAgentAdminRequest>,
 ) -> Result<Json<AgentView>, AppError> {
-    super::require_admin(&state, &headers).await?;
     if !state.platform.set_agent_admin(id, payload.admin).await? {
         return Err(StatusCode::NOT_FOUND.into());
     }

@@ -2,12 +2,13 @@
 
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     Json,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{current_user, merge_secret, new_secret, require_admin, AppError, AppState};
+use super::{merge_secret, new_secret, Admin, AppError, AppState, User};
+use crate::platform::LlmConnectionSpec;
 
 /// Подключение к LLM наружу: ключ доступа не отдаётся (только признак
 /// `has_api_key`) — список подключений видят все участники.
@@ -58,17 +59,25 @@ pub struct LlmConnectionRequest {
 }
 
 impl LlmConnectionRequest {
-    /// Параметры генерации в допустимых пределах — иначе 400.
-    fn check(&self) -> Result<(), StatusCode> {
+    /// Параметры генерации в допустимых пределах — иначе 400. Ключ — как в
+    /// запросе: пустой и незаданный значат разное при создании и правке.
+    fn into_spec(self) -> Result<LlmConnectionSpec, StatusCode> {
         let tokens_ok = self.max_tokens.is_none_or(|t| (1..=1_000_000).contains(&t));
         let temp_ok = self
             .temperature
             .is_none_or(|t| t.is_finite() && (0.0..=2.0).contains(&t));
-        if tokens_ok && temp_ok {
-            Ok(())
-        } else {
-            Err(StatusCode::BAD_REQUEST)
+        if !tokens_ok || !temp_ok {
+            return Err(StatusCode::BAD_REQUEST);
         }
+        Ok(LlmConnectionSpec {
+            name: self.name,
+            api_url: self.api_url,
+            api_key: self.api_key,
+            model_name: self.model_name,
+            native_tools: self.native_tools,
+            max_tokens: self.max_tokens,
+            temperature: self.temperature,
+        })
     }
 }
 
@@ -78,13 +87,17 @@ pub struct SetLlmDefaultRequest {
     pub llm_id: Option<i64>,
 }
 
+async fn view(state: &AppState, id: i64) -> Result<LlmConnectionView, AppError> {
+    let connection = state.platform.get_llm_connection(id).await?;
+    Ok(connection.ok_or(StatusCode::NOT_FOUND)?.into())
+}
+
 // === API для управления подключениями к LLM ===
 
 pub(super) async fn list_llm_connections(
+    _: User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<LlmConnectionView>>, AppError> {
-    current_user(&state, &headers).await?;
     let list = state.platform.list_llm_connections().await?;
     Ok(Json(
         list.into_iter().map(LlmConnectionView::from).collect(),
@@ -92,50 +105,29 @@ pub(super) async fn list_llm_connections(
 }
 
 pub(super) async fn create_llm_connection(
+    _: Admin,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<LlmConnectionRequest>,
 ) -> Result<Json<LlmConnectionView>, AppError> {
-    require_admin(&state, &headers).await?;
-    payload.check()?;
-    let spec = crate::platform::LlmConnectionSpec {
-        name: payload.name,
-        api_url: payload.api_url,
-        api_key: new_secret(payload.api_key),
-        model_name: payload.model_name,
-        native_tools: payload.native_tools,
-        max_tokens: payload.max_tokens,
-        temperature: payload.temperature,
-    };
+    let mut spec = payload.into_spec()?;
+    spec.api_key = new_secret(spec.api_key);
     let id = state.platform.create_llm_connection(&spec).await?;
-    let connection = state
-        .platform
-        .get_llm_connection(id)
-        .await?
-        .ok_or_else(|| AppError::internal(format!("created llm connection {id} not found")))?;
-    Ok(Json(connection.into()))
+    Ok(Json(view(&state, id).await?))
 }
 
 pub(super) async fn get_llm_connection(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<LlmConnectionView>, AppError> {
-    current_user(&state, &headers).await?;
-    let connection = state
-        .platform
-        .get_llm_connection(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(connection.into()))
+    Ok(Json(view(&state, id).await?))
 }
 
 pub(super) async fn delete_llm_connection(
+    _: Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
-    require_admin(&state, &headers).await?;
     if state.platform.delete_llm_connection(id).await? {
         Ok(StatusCode::OK)
     } else {
@@ -146,58 +138,38 @@ pub(super) async fn delete_llm_connection(
 /// Изменить подключение (название, url API, ключ, модель). Возвращает
 /// обновлённое подключение; используется агентами набора сразу после правки.
 pub(super) async fn update_llm_connection(
+    _: Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<LlmConnectionRequest>,
 ) -> Result<Json<LlmConnectionView>, AppError> {
-    require_admin(&state, &headers).await?;
-    payload.check()?;
+    let mut spec = payload.into_spec()?;
     let old = state
         .platform
         .get_llm_connection(id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let spec = crate::platform::LlmConnectionSpec {
-        name: payload.name,
-        api_url: payload.api_url,
-        api_key: merge_secret(payload.api_key, old.api_key),
-        model_name: payload.model_name,
-        native_tools: payload.native_tools,
-        max_tokens: payload.max_tokens,
-        temperature: payload.temperature,
-    };
+    spec.api_key = merge_secret(spec.api_key, old.api_key);
     if !state.platform.update_llm_connection(id, &spec).await? {
         return Err(StatusCode::NOT_FOUND.into());
     }
-    let connection = state
-        .platform
-        .get_llm_connection(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(connection.into()))
+    Ok(Json(view(&state, id).await?))
 }
 
 /// Выбрать дефолтную LLM: `llm_id` — одно из подключений (дефолт снимается с
 /// остальных — одна дефолтная LLM), `null` — снять выбор. Возвращает дефолтное
 /// подключение или null.
 pub(super) async fn set_llm_default(
+    _: Admin,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<SetLlmDefaultRequest>,
 ) -> Result<Json<Option<LlmConnectionView>>, AppError> {
-    require_admin(&state, &headers).await?;
     match payload.llm_id {
         Some(id) => {
             if !state.platform.set_default_llm(id).await? {
                 return Err(StatusCode::NOT_FOUND.into());
             }
-            let connection = state
-                .platform
-                .get_llm_connection(id)
-                .await?
-                .ok_or(StatusCode::NOT_FOUND)?;
-            Ok(Json(Some(connection.into())))
+            Ok(Json(Some(view(&state, id).await?)))
         }
         None => {
             state.platform.clear_default_llm().await?;

@@ -45,7 +45,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::{can_write_project, current_user, AppError, AppState};
+use super::{can_write_project, AppError, AppState, User};
 use crate::chat::files::{split_path, FileError};
 use crate::chat::{FileArea, FileEntry, Resolved};
 
@@ -159,12 +159,11 @@ async fn readable_area(
 
 /// Папка (с адресами детей) или запись файла.
 pub(super) async fn list_files(
+    User(user_id): User,
     State(state): State<AppState>,
     Path((area, owner)): Path<(String, i64)>,
     Query(q): Query<PathQuery>,
-    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     let area = readable_area(&state, user_id, &area, owner).await?;
     if let FileArea::Chat(root) = area {
         // Файлы чата — все прикреплённые к сообщениям корня и нитей.
@@ -191,13 +190,12 @@ pub(super) async fn list_files(
 /// Загрузить файл по пути (тело — байты файла): в проект — член команды, в
 /// свои личные — сам пользователь. Тот же путь — перезапись.
 pub(super) async fn put_file(
+    User(user_id): User,
     State(state): State<AppState>,
     Path((area, owner)): Path<(String, i64)>,
     Query(q): Query<PathQuery>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<FileEntry>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     let area = readable_area(&state, user_id, &area, owner).await?;
     if let FileArea::Project(id) = area {
         refuse_frozen_project(&state, id).await?;
@@ -219,13 +217,12 @@ pub(super) async fn put_file(
 /// Прикрепить файл к своему сообщению: автор сообщения, который может
 /// писать в чат. Файл ложится в файлы корневого чата, в папку сообщения.
 pub(super) async fn attach_file(
+    User(user_id): User,
     State(state): State<AppState>,
     Path(message_id): Path<i64>,
     Query(q): Query<NameQuery>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<FileEntry>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     let message = state
         .chat_store
         .get_message(message_id)

@@ -51,7 +51,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::projects::{log, refuse_frozen};
-use super::{can_write_project, current_user, AppError, AppState};
+use super::{can_write_project, Admin, AppError, AppState, User};
 use crate::platform::{EnvError, Project, ProjectAction};
 
 #[derive(Deserialize)]
@@ -182,11 +182,10 @@ async fn find_project(state: &AppState, id: i64) -> Result<Project, AppError> {
 /// Переменные и секреты проекта: любому участнику; значения секретов видит
 /// только админ.
 pub(super) async fn list_env(
+    User(user_id): User,
     State(state): State<AppState>,
     Path(project_id): Path<i64>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<VarView>>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
     find_project(&state, project_id).await?;
     let is_admin = state.chat_store.is_super_user(user_id).await?;
     let vars = state
@@ -245,11 +244,10 @@ pub struct StationEnvView {
 /// Какие значения переменных проекта сейчас на станциях: любому участнику,
 /// самих значений в ответе нет. Станции без переменных проекта не показываются.
 pub(super) async fn env_on_stations(
+    _: User,
     State(state): State<AppState>,
     Path(project_id): Path<i64>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<StationEnvView>>, AppError> {
-    current_user(&state, &headers).await?;
     find_project(&state, project_id).await?;
     let vars = state.platform.project_env(project_id).await?;
     let mut stations: std::collections::BTreeMap<i64, Vec<crate::chat::StationVar>> =
@@ -354,21 +352,16 @@ async fn change(
     Ok(notify_admin_agents(state, project_id, actor, what, origin).await)
 }
 
-/// Правка из интерфейса: переменную меняет член команды проекта, секрет —
-/// только админ (иначе 403); замороженный проект не меняется (409).
+/// Правка из интерфейса: переменную меняет член команды проекта (иначе 403),
+/// секрет — только админ (его проверяет хендлер); замороженный проект не меняется (409).
 async fn change_from_web(
     state: &AppState,
-    headers: &HeaderMap,
+    user_id: i64,
     project_id: i64,
     name: &str,
     value: Option<&str>,
     is_secret: bool,
 ) -> Result<Json<EnvChanged>, AppError> {
-    let user_id = if is_secret {
-        super::require_admin(state, headers).await?
-    } else {
-        current_user(state, headers).await?
-    };
     refuse_frozen(&find_project(state, project_id).await?)?;
     if !is_secret && !can_write_project(state, project_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
@@ -379,48 +372,40 @@ async fn change_from_web(
 
 /// Задать переменную проекта: член команды проекта.
 pub(super) async fn set_variable(
+    User(user): User,
     State(state): State<AppState>,
     Path((project, name)): Path<(i64, String)>,
-    headers: HeaderMap,
     Json(payload): Json<ValueRequest>,
 ) -> Result<Json<EnvChanged>, AppError> {
-    change_from_web(
-        &state,
-        &headers,
-        project,
-        &name,
-        Some(&payload.value),
-        false,
-    )
-    .await
+    change_from_web(&state, user, project, &name, Some(&payload.value), false).await
 }
 
 /// Удалить переменную проекта: член команды проекта.
 pub(super) async fn delete_variable(
+    User(user): User,
     State(state): State<AppState>,
     Path((project, name)): Path<(i64, String)>,
-    headers: HeaderMap,
 ) -> Result<Json<EnvChanged>, AppError> {
-    change_from_web(&state, &headers, project, &name, None, false).await
+    change_from_web(&state, user, project, &name, None, false).await
 }
 
 /// Задать секрет проекта: только админ, даже член команды — нет.
 pub(super) async fn set_secret(
+    Admin(admin): Admin,
     State(state): State<AppState>,
     Path((project, name)): Path<(i64, String)>,
-    headers: HeaderMap,
     Json(payload): Json<ValueRequest>,
 ) -> Result<Json<EnvChanged>, AppError> {
-    change_from_web(&state, &headers, project, &name, Some(&payload.value), true).await
+    change_from_web(&state, admin, project, &name, Some(&payload.value), true).await
 }
 
 /// Удалить секрет проекта: только админ.
 pub(super) async fn delete_secret(
+    Admin(admin): Admin,
     State(state): State<AppState>,
     Path((project, name)): Path<(i64, String)>,
-    headers: HeaderMap,
 ) -> Result<Json<EnvChanged>, AppError> {
-    change_from_web(&state, &headers, project, &name, None, true).await
+    change_from_web(&state, admin, project, &name, None, true).await
 }
 
 // === Станция: CLI `aga env` ===

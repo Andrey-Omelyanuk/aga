@@ -31,7 +31,7 @@ use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use tokio::net::TcpStream;
 
-use super::{current_user, AppError, AppState};
+use super::{AppError, AppState, User};
 use crate::platform::Publication;
 
 /// Сколько ждать соединения с приложением: под рядом, а несуществующий порт
@@ -202,11 +202,10 @@ pub struct AppView {
 }
 
 pub(super) async fn project_apps(
+    _: User,
     State(state): State<AppState>,
     Path(project_id): Path<i64>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<AppView>>, AppError> {
-    current_user(&state, &headers).await?;
     if state.platform.get_project(project_id).await?.is_none() {
         return Err(StatusCode::NOT_FOUND.into());
     }

@@ -525,7 +525,7 @@ async fn capability_renamed_and_deleted_with_history() {
         .unwrap()
         .is_empty());
     let deleted = store
-        .list_deleted_capabilities(CapabilityKind::Skill)
+        .list_capabilities(CapabilityKind::Skill, true)
         .await
         .unwrap();
     assert_eq!(deleted.len(), 1);

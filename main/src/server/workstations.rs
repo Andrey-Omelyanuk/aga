@@ -13,20 +13,19 @@
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, StatusCode},
+    http::{header::CONTENT_TYPE, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use serde::Deserialize;
 
-use super::{current_user, AppError, AppState};
+use super::{AppError, AppState, User};
 
 pub(super) async fn get_trace(
+    _: User,
     Path(task_id): Path<String>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    current_user(&state, &headers).await?;
     match state.trace_store.get_trace(&task_id).await? {
         Some(trace) => Ok(Json(serde_json::to_value(trace).unwrap())),
         None => Err(StatusCode::NOT_FOUND.into()),
@@ -34,10 +33,9 @@ pub(super) async fn get_trace(
 }
 
 pub(super) async fn list_workstations(
+    _: User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<crate::chat::Workstation>>, AppError> {
-    current_user(&state, &headers).await?;
     Ok(Json(state.chat_store.list_workstations().await?))
 }
 
@@ -56,12 +54,11 @@ pub struct ProjectFilePathQuery {
 /// Ошибки чтения — по `From<FileError> for AppError`: путь 400, нет пути 404,
 /// сбой exec 500.
 pub(super) async fn workstation_tree(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Query(params): Query<ProjectFilePathQuery>,
 ) -> Result<Json<crate::project_files::Tree>, AppError> {
-    current_user(&state, &headers).await?;
     if state.chat_store.get_workstation(id).await?.is_none() {
         return Err(StatusCode::NOT_FOUND.into());
     }
@@ -75,12 +72,11 @@ pub(super) async fn workstation_tree(
 /// Содержимое файла станции (от корня `/`): текст (text/plain, подсветка на
 /// фронте) или байты с MIME (картинки/видео/аудио). Только чтение.
 pub(super) async fn workstation_file(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Query(params): Query<ProjectFilePathQuery>,
 ) -> Result<Response, AppError> {
-    current_user(&state, &headers).await?;
     if state.chat_store.get_workstation(id).await?.is_none() {
         return Err(StatusCode::NOT_FOUND.into());
     }
@@ -95,11 +91,10 @@ pub(super) async fn workstation_file(
 /// берётся из git внутри воркстейшна; доступен любому вошедшему участнику,
 /// как и просмотр содержимого. Только чтение: коммиты и push не выполняются.
 pub(super) async fn workstation_changes(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<crate::git_changes::ChangesSummary>, AppError> {
-    current_user(&state, &headers).await?;
     if state.chat_store.get_workstation(id).await?.is_none() {
         return Err(StatusCode::NOT_FOUND.into());
     }

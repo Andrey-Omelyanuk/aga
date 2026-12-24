@@ -7,7 +7,6 @@ use crate::server::sso::{cookie_secure_attr, pkce_challenge};
 async fn login_redirects_to_keycloak_when_configured() {
     let state = test_state(true).await;
     // Проверяем /auth/login: без SSO-конфигурации эндпоинтов — 404.
-    let _headers = HeaderMap::new();
     let router = create_router(state.clone());
     let resp = router
         .oneshot(

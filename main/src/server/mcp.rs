@@ -3,12 +3,12 @@
 
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     Json,
 };
 use serde::Serialize;
 
-use super::{current_user, merge_secret, new_secret, require_admin, AppError, AppState};
+use super::{merge_secret, new_secret, Admin, AppError, AppState, User};
 
 /// MCP-сервер наружу: ключ Bearer не отдаётся (только `has_api_key`).
 #[derive(Serialize)]
@@ -34,29 +34,27 @@ impl From<crate::platform::McpServer> for McpServerView {
     }
 }
 
+async fn view(state: &AppState, id: i64) -> Result<Json<McpServerView>, AppError> {
+    let server = state.platform.get_mcp_server(id).await?;
+    Ok(Json(server.ok_or(StatusCode::NOT_FOUND)?.into()))
+}
+
 // === API каталога MCP-серверов ===
 
 pub(super) async fn list_mcp_servers(
+    _: User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<McpServerView>>, AppError> {
-    current_user(&state, &headers).await?;
     let list = state.platform.list_mcp_servers().await?;
     Ok(Json(list.into_iter().map(McpServerView::from).collect()))
 }
 
 pub(super) async fn get_mcp_server(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<McpServerView>, AppError> {
-    current_user(&state, &headers).await?;
-    let server = state
-        .platform
-        .get_mcp_server(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(server.into()))
+    view(&state, id).await
 }
 
 /// Проверка спека: заполнение (400) и уникальность имени (409).
@@ -77,29 +75,22 @@ async fn check_mcp_spec(
 }
 
 pub(super) async fn create_mcp_server(
+    _: Admin,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(mut spec): Json<crate::platform::McpServerSpec>,
 ) -> Result<Json<McpServerView>, AppError> {
-    require_admin(&state, &headers).await?;
     check_mcp_spec(&state, &spec, 0).await?;
     spec.api_key = new_secret(spec.api_key.take());
     let id = state.platform.create_mcp_server(&spec).await?;
-    let server = state
-        .platform
-        .get_mcp_server(id)
-        .await?
-        .ok_or_else(|| AppError::internal(format!("created mcp server {id} not found")))?;
-    Ok(Json(server.into()))
+    view(&state, id).await
 }
 
 pub(super) async fn update_mcp_server(
+    _: Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(mut spec): Json<crate::platform::McpServerSpec>,
 ) -> Result<Json<McpServerView>, AppError> {
-    require_admin(&state, &headers).await?;
     check_mcp_spec(&state, &spec, id).await?;
     let old = state
         .platform
@@ -110,20 +101,14 @@ pub(super) async fn update_mcp_server(
     if !state.platform.update_mcp_server(id, &spec).await? {
         return Err(StatusCode::NOT_FOUND.into());
     }
-    let server = state
-        .platform
-        .get_mcp_server(id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(server.into()))
+    view(&state, id).await
 }
 
 pub(super) async fn delete_mcp_server(
+    _: Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
-    require_admin(&state, &headers).await?;
     if state.platform.delete_mcp_server(id).await? {
         Ok(StatusCode::OK)
     } else {
@@ -137,13 +122,10 @@ pub(super) async fn delete_mcp_server(
 /// текстом (`(StatusCode, String)`), сбой БД — пустым текстом с 500 и
 /// причиной в логе (`AppError::into_text`).
 pub(super) async fn mcp_server_tools(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<crate::mcp::McpTool>>, (StatusCode, String)> {
-    current_user(&state, &headers)
-        .await
-        .map_err(|code| (code, String::new()))?;
     let server = state
         .platform
         .get_mcp_server(id)

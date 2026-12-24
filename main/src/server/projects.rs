@@ -22,12 +22,12 @@
 
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     Json,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{current_user, merge_secret, require_active, require_admin, AppError, AppState};
+use super::{merge_secret, ActiveUser, Admin, AppError, AppState, User};
 use crate::git_host::{key_target, public_url, Branch, External, GitError, GitHost};
 use crate::platform::{Actor, ProjectAction, ProjectHistoryEntry};
 
@@ -97,11 +97,10 @@ pub struct BranchRequest {
 // === API для управления проектами ===
 
 pub(super) async fn list_projects(
+    _: User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<ProjectInfo>>, AppError> {
     // Любой вошедший участник видит все проекты.
-    current_user(&state, &headers).await?;
     let projects = state.platform.get_all_projects().await?;
     Ok(Json(projects.into_iter().map(ProjectInfo::from).collect()))
 }
@@ -111,12 +110,10 @@ pub(super) async fn list_projects(
 /// иначе любой участник навешивал бы проекты на чужие команды. Пустое имя —
 /// 400, занятое — 409. Деактивированный проектов не создаёт (403).
 pub(super) async fn create_project(
+    ActiveUser(user_id): ActiveUser,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<CreateProjectRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    require_active(&state, user_id).await?;
     let name = project_name(&payload.name)?;
     let team_id = payload.team_id.ok_or(StatusCode::BAD_REQUEST)?;
     if state.platform.get_team(team_id).await?.is_none() {
@@ -187,12 +184,11 @@ pub struct RenameProjectRequest {
 /// Переименовать проект: только админ (403). Пустое имя — 400, занятое
 /// другим проектом или проект заморожен — 409.
 pub(super) async fn rename_project(
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<RenameProjectRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let admin = require_admin(&state, &headers).await?;
     let current = project(&state, id).await?;
     refuse_frozen(&current)?;
     let name = project_name(&payload.name)?;
@@ -207,11 +203,10 @@ pub(super) async fn rename_project(
 
 /// История проекта, последние правки — первыми. Видна любому участнику.
 pub(super) async fn project_history(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<ProjectHistoryEntry>>, AppError> {
-    current_user(&state, &headers).await?;
     project(&state, id).await?;
     Ok(Json(state.platform.project_history(id).await?))
 }
@@ -225,11 +220,10 @@ async fn project(state: &AppState, id: i64) -> Result<crate::platform::Project, 
 }
 
 pub(super) async fn get_project(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    current_user(&state, &headers).await?;
     Ok(Json(project(&state, id).await?.into()))
 }
 
@@ -255,12 +249,11 @@ pub(super) fn refuse_frozen(project: &crate::platform::Project) -> Result<(), Ap
 /// Заморозить или разморозить проект: только админ (403). Удаления проектов
 /// нет — замороженный проект только читают.
 pub(super) async fn set_project_frozen(
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<FrozenRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let admin = require_admin(&state, &headers).await?;
     if project(&state, id).await?.frozen != payload.frozen {
         state
             .platform
@@ -281,12 +274,11 @@ pub(super) async fn set_project_frozen(
 /// Сменить команду проекта: только глобальный админ (403) — ролей внутри
 /// команды нет. Неизвестная команда — 400.
 pub(super) async fn set_project_team(
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<SetTeamRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let admin = require_admin(&state, &headers).await?;
     let current = project(&state, id).await?;
     refuse_frozen(&current)?;
     let Some(team) = state.platform.get_team(payload.team_id).await? else {
@@ -304,11 +296,10 @@ pub(super) async fn set_project_team(
 /// Завести проекту git-репозиторий в ядре: только админ (403), даже член
 /// команды проекта — нет. Уже есть — 409.
 pub(super) async fn create_project_git(
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let admin = require_admin(&state, &headers).await?;
     let p = project(&state, id).await?;
     refuse_frozen(&p)?;
     if p.has_git {
@@ -334,11 +325,10 @@ pub struct BranchesInfo {
 /// Ветки репозитория проекта и их последние коммиты: любому участнику (он и
 /// клонировать может). У проекта нет git — 404.
 pub(super) async fn project_branches(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<BranchesInfo>, AppError> {
-    current_user(&state, &headers).await?;
     if !project(&state, id).await?.has_git {
         return Err(StatusCode::NOT_FOUND.into());
     }
@@ -358,12 +348,11 @@ pub(super) async fn project_branches(
 /// видят все, для них есть ключ. Ключ наружу не отдаётся; сменился протокол
 /// или хост — прежний ключ сбрасывается, чтобы не уйти на чужой сервер.
 pub(super) async fn set_project_external(
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<SetExternalRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    let admin = require_admin(&state, &headers).await?;
     let current = project(&state, id).await?;
     refuse_frozen(&current)?;
     let url = match payload.url.map(|u| u.trim().to_string()) {
@@ -404,15 +393,13 @@ pub(super) async fn set_project_external(
     Ok(Json(project(&state, id).await?.into()))
 }
 
-/// Админ и проект, готовый к обмену веткой с внешним репозиторием.
+/// Проект, готовый к обмену веткой с внешним репозиторием.
 /// Нет git в ядре или внешнего адреса — 409 с причиной; плохая ветка — 400.
 async fn external_ready(
     state: &AppState,
-    headers: &HeaderMap,
     id: i64,
     branch: &str,
-) -> Result<(i64, crate::platform::Project), AppError> {
-    let admin = require_admin(state, headers).await?;
+) -> Result<crate::platform::Project, AppError> {
     let p = project(state, id).await?;
     if !crate::git_host::valid_branch(branch) {
         return Err(AppError::Text(
@@ -432,7 +419,7 @@ async fn external_ready(
             "у проекта не задан адрес внешнего репозитория".into(),
         ));
     }
-    Ok((admin, p))
+    Ok(p)
 }
 
 fn external(p: &crate::platform::Project) -> External<'_> {
@@ -445,13 +432,13 @@ fn external(p: &crate::platform::Project) -> External<'_> {
 /// Отправить ветку репозитория проекта во внешний: только админ. Сбой —
 /// 502 с причиной от git.
 pub(super) async fn push_project_external(
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<BranchRequest>,
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
-    let (admin, p) = external_ready(&state, &headers, id, branch).await?;
+    let p = external_ready(&state, id, branch).await?;
     state
         .git
         .push_external(id, external(&p), branch)
@@ -464,13 +451,13 @@ pub(super) async fn push_project_external(
 /// Подтянуть ветку из внешнего репозитория: только админ, только перемоткой
 /// вперёд (иначе 409 с причиной); сбой git — 502 с причиной.
 pub(super) async fn pull_project_external(
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<BranchRequest>,
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
-    let (admin, p) = external_ready(&state, &headers, id, branch).await?;
+    let p = external_ready(&state, id, branch).await?;
     // Подтягивание меняет репозиторий проекта; отправка — нет, её можно.
     refuse_frozen(&p)?;
     match state.git.pull_external(id, external(&p), branch).await {

@@ -39,34 +39,18 @@ use sqlx::Row;
 impl PlatformStore {
     // === Каталог способностей (скиллы и сокращения) ===
 
-    /// Список записей каталога одного вида: активные и (если `include_deleted`)
-    /// удалённые («Удалённые»), по порядку id.
+    /// Записи каталога одного вида, по порядку id: активные или удалённые.
     pub async fn list_capabilities(
         &self,
         kind: CapabilityKind,
-        include_deleted: bool,
-    ) -> Result<Vec<CapabilityItem>, sqlx::Error> {
-        let sql = if include_deleted {
-            "SELECT id, kind, name, content, deleted FROM capabilities WHERE kind = ? ORDER BY id"
-        } else {
-            "SELECT id, kind, name, content, deleted FROM capabilities WHERE kind = ? AND deleted = 0 ORDER BY id"
-        };
-        let rows = sqlx::query(sql)
-            .bind(kind.as_str())
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().map(capability_from_row).collect())
-    }
-
-    /// Записи каталога с мягко удалёнными (для страницы «Удалённые»).
-    pub async fn list_deleted_capabilities(
-        &self,
-        kind: CapabilityKind,
+        deleted: bool,
     ) -> Result<Vec<CapabilityItem>, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT id, kind, name, content, deleted FROM capabilities WHERE kind = ? AND deleted = 1 ORDER BY id",
+            "SELECT id, kind, name, content, deleted FROM capabilities \
+             WHERE kind = ? AND deleted = ? ORDER BY id",
         )
         .bind(kind.as_str())
+        .bind(deleted)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(capability_from_row).collect())

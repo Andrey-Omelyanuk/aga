@@ -6,12 +6,12 @@
 
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     Json,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{current_user, require_admin, AppError, AppState};
+use super::{Admin, AppError, AppState, User};
 use crate::platform::{Actor, Team, TeamError, TeamHistoryEntry};
 
 #[derive(Serialize)]
@@ -96,10 +96,9 @@ fn team_error(e: TeamError) -> AppError {
 }
 
 pub(super) async fn list_teams(
+    _: User,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<TeamView>>, AppError> {
-    current_user(&state, &headers).await?;
     let mut result = Vec::new();
     for team in state.platform.list_teams().await? {
         result.push(view(&state, team).await?);
@@ -108,11 +107,10 @@ pub(super) async fn list_teams(
 }
 
 pub(super) async fn get_team(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<TeamView>, AppError> {
-    current_user(&state, &headers).await?;
     Ok(Json(team_view(&state, id).await?))
 }
 
@@ -124,11 +122,10 @@ pub struct CreateTeamRequest {
 /// Создать команду: только глобальный админ (участник — 403), он становится
 /// её членом. Пустое имя — 400, занятое — 409.
 pub(super) async fn create_team(
+    Admin(admin): Admin,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<CreateTeamRequest>,
 ) -> Result<Json<TeamView>, AppError> {
-    let admin = require_admin(&state, &headers).await?;
     let name = payload.name.trim();
     if name.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
@@ -158,12 +155,11 @@ pub struct RenameTeamRequest {
 /// Переименовать команду: только глобальный админ (участник — 403). Команды
 /// нет — 404, пустое имя — 400, занятое другой командой — 409.
 pub(super) async fn rename_team(
+    _: Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<RenameTeamRequest>,
 ) -> Result<Json<TeamView>, AppError> {
-    require_admin(&state, &headers).await?;
     let Some(team) = state.platform.get_team(id).await? else {
         return Err(StatusCode::NOT_FOUND.into());
     };
@@ -188,12 +184,11 @@ pub struct AddMemberRequest {
 /// Добавить пользователя в команду: только глобальный админ (иначе 403).
 /// Неизвестный пользователь — 400, уже в команде — 409.
 pub(super) async fn add_team_member(
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<AddMemberRequest>,
 ) -> Result<Json<TeamView>, AppError> {
-    let admin = require_admin(&state, &headers).await?;
     let Some(user) = state.chat_store.get_user(payload.user_id).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
     };
@@ -217,11 +212,10 @@ pub(super) async fn add_team_member(
 /// Убрать пользователя из команды: только глобальный админ (иначе 403). Не
 /// член — 404.
 pub(super) async fn remove_team_member(
+    Admin(admin): Admin,
     Path((id, user_id)): Path<(i64, i64)>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<TeamView>, AppError> {
-    let admin = require_admin(&state, &headers).await?;
     let admin_name = user_name(&state, admin).await?;
     let removed_name = user_name(&state, user_id).await?;
     state
@@ -243,11 +237,10 @@ pub(super) async fn remove_team_member(
 /// История состава команды: кто, когда и кого добавил или убрал. Видна
 /// любому участнику (как и сама команда). Команды нет — 404.
 pub(super) async fn team_history(
+    _: User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> Result<Json<Vec<TeamHistoryEntry>>, AppError> {
-    current_user(&state, &headers).await?;
     if state.platform.get_team(id).await?.is_none() {
         return Err(StatusCode::NOT_FOUND.into());
     }

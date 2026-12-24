@@ -14,6 +14,7 @@
 //! - `apps` — опубликованные приложения: прокси по хосту запроса, список;
 //! - `env` — переменные окружения и секреты проекта, оповещение
 //!   агентов-админов;
+//! - `user` — кто пришёл с запросом и что ему можно: параметры хендлеров;
 //! - `error` — `AppError`: ошибка хендлеров (причина 500 — в лог, не клиенту).
 //!
 //! Здесь — состояние (`AppState`), вся таблица маршрутов (`create_router`),
@@ -24,8 +25,9 @@
 //! Хосты зоны публикаций роутер не обслуживает — они уходят в приложения
 //! станций (`apps`). Все роуты, кроме `/auth/*` и `/healthz`, закрыты middleware `require_token`
 //! (при включённом входе без действительного токена — 401 ещё до хендлера;
-//! неизвестный путь — 404); хендлеры сами берут пользователя (`current_user`).
-//! Настройки платформы — только админ (`require_admin`: суперпользователь из БД
+//! неизвестный путь — 404); пользователя и его права хендлер
+//! берёт параметром (`user`: `User`, `ActiveUser`, `Admin`).
+//! Настройки платформы — только админ (`Admin`: суперпользователь из БД
 //! / realm-роль `admin` при SSO / аноним-супер, если вход выключен, иначе 403):
 //! создание/правка/удаление `/llms` и `/mcp-servers`, `POST
 //! /settings/llm-default`, заморозка проекта. Участник читает эти списки, но
@@ -37,7 +39,7 @@ use axum::{
     extract::State,
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
-        HeaderMap, HeaderValue, Method, StatusCode,
+        HeaderValue, Method, StatusCode,
     },
     response::Response,
     routing::{get, post},
@@ -52,7 +54,7 @@ use crate::centrifuge::CentrifugeClient;
 use crate::chat::ChatStore;
 use crate::cluster::Cluster;
 use crate::config::Config;
-use crate::platform::PlatformStore;
+use crate::platform::{CapabilityKind, PlatformStore};
 use crate::trace::TraceStore;
 
 mod agents;
@@ -68,6 +70,7 @@ mod mcp;
 mod projects;
 mod sso;
 mod teams;
+mod user;
 mod workstations;
 
 #[cfg(test)]
@@ -75,10 +78,6 @@ mod tests;
 
 use agents::{
     create_agent, get_agent, list_agents, set_agent_admin, set_agent_enabled, update_agent,
-};
-use capabilities::{
-    capability_history, create_shortcut, create_skill, delete_shortcut, delete_skill, get_shortcut,
-    get_skill, list_shortcuts, list_skills, update_shortcut, update_skill,
 };
 use chat::{
     close_chat, connection_jwt, create_bot, create_local_user, get_chat, get_user,
@@ -108,6 +107,7 @@ use teams::{
     add_team_member, create_team, get_team, list_teams, remove_team_member, rename_team,
     team_history,
 };
+use user::{ActiveUser, Admin, Author, User};
 use workstations::{
     get_trace, list_workstations, workstation_changes, workstation_file, workstation_tree,
 };
@@ -137,57 +137,6 @@ pub struct AppState {
     pub apps_zone: crate::apps::Zone,
     /// Сетевой адрес станции (`Cluster::pod_host`); тесты подставляют свой.
     pub station_host: fn(&Cluster, i64) -> String,
-}
-
-/// Текущий пользователь: без SSO — аноним-суперпользователь; с SSO —
-/// участник из токена. Недействительный токен — 401.
-async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<i64, StatusCode> {
-    let verifier = state.sso_verifier.read().await;
-    auth::resolve_user(
-        headers,
-        &state.chat_store,
-        verifier.as_ref(),
-        state.local_auth.as_ref(),
-    )
-    .await
-}
-
-/// Текущий пользователь с именем для истории изменений каталога: имя
-/// фиксируется в момент правки, чтобы историю не исказили переименования.
-/// Деактивированный каталог не правит — 403.
-async fn current_actor(state: &AppState, headers: &HeaderMap) -> Result<(i64, String), AppError> {
-    let id = current_user(state, headers).await?;
-    require_active(state, id).await?;
-    let name = state
-        .chat_store
-        .get_user(id)
-        .await?
-        .map(|u| u.name)
-        .unwrap_or_else(|| format!("#{id}"));
-    Ok((id, name))
-}
-
-/// Текущий пользователь-админ: realm-роль `admin` (суперпользователь чата);
-/// без SSO — аноним-суперпользователь. Не админ или деактивирован — 403.
-/// Настройки платформы
-/// (подключения к LLM, каталог MCP, удаление проектов) меняет только админ:
-/// подменой url LLM участник мог бы уводить контекст всех агентов.
-async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<i64, AppError> {
-    let id = current_user(state, headers).await?;
-    if !state.chat_store.is_super_user(id).await? {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    require_active(state, id).await?;
-    Ok(id)
-}
-
-/// Деактивированный пользователь никуда не пишет — 403.
-async fn require_active(state: &AppState, user_id: i64) -> Result<(), AppError> {
-    if state.chat_store.is_active(user_id).await? {
-        Ok(())
-    } else {
-        Err(StatusCode::FORBIDDEN.into())
-    }
 }
 
 /// Ключ из запроса правки: не задан (`null`/нет поля) — оставить прежний,
@@ -352,29 +301,9 @@ pub fn create_router(state: AppState) -> Router {
                 .delete(delete_mcp_server),
         )
         .route("/mcp-servers/:id/tools", get(mcp_server_tools))
-        // === Каталог способностей (скиллы и сокращения) ===
-        // У записи одно текущее содержимое и история изменений (кто, когда и
-        // что сделал). ?deleted=1 — список «Удалённые» (история переживает
-        // удаление). Фиксации версий нет: агент всегда берёт последнее.
-        .route("/skills", get(list_skills).post(create_skill))
-        .route(
-            "/skills/:id",
-            get(get_skill).patch(update_skill).delete(delete_skill),
-        )
-        .route("/skills/:id/history", get(capability_history))
-        // === Сокращения (shortcuts) ===
-        // Глобальный перечень: при отправке сообщения слово `/имя` добавляет
-        // привязанный текст в скрытую часть сообщения. Живёт в том же каталоге,
-        // что скиллы и сокращения (kind='shortcut'), с той же историей изменений;
-        // агентам не даётся. Имя — без пробелов, уникально.
-        .route("/shortcuts", get(list_shortcuts).post(create_shortcut))
-        .route(
-            "/shortcuts/:id",
-            get(get_shortcut)
-                .patch(update_shortcut)
-                .delete(delete_shortcut),
-        )
-        .route("/shortcuts/:id/history", get(capability_history))
+        // === Каталог: скиллы агентов и сокращения для сообщений ===
+        .nest("/skills", capabilities::routes(CapabilityKind::Skill))
+        .nest("/shortcuts", capabilities::routes(CapabilityKind::Shortcut))
         // === Модель чата ===
         .route("/users", get(list_users).post(create_bot))
         .route("/users/local", post(create_local_user))
@@ -402,7 +331,6 @@ pub fn create_router(state: AppState) -> Router {
         .route("/workstations/:id/tree", get(workstation_tree))
         .route("/workstations/:id/file", get(workstation_file))
         .route("/workstations/:id/changes", get(workstation_changes))
-        // === Настройки: публичный SSH-ключ aga ===
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_token,
