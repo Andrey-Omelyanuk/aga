@@ -1,5 +1,6 @@
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
+import { useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
@@ -8,179 +9,12 @@ import { ChatList } from '@/components/chat/ChatList';
 import { SelectInput } from '@/components/core/inputs/SelectInput';
 import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
+import { SettingsMenu } from './SettingsMenu';
+import { useProjectChats } from './useProjectChats';
 import me from '@/services/me';
-import pub_sub from '@/services/pub-sub';
-import { useApp } from '@/store-hooks';
-import { Chat, openSession } from '@/models/chat';
-import { useQuery } from '@/utils/mobx';
-import { throttle } from '@/utils/throttle';
 import { useIsMobile } from '@/utils/useMediaQuery';
-import { useAction } from '@/utils/useAction';
 
 const COLLAPSE_KEY = 'aga_sidebar_collapsed';
-
-type IconName =
-  | 'spaces'
-  | 'projects'
-  | 'users'
-  | 'teams'
-  | 'skills'
-  | 'shortcuts'
-  | 'llms'
-  | 'profile';
-
-function MenuIcon({ name }: { name: IconName }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="h-4 w-4 shrink-0"
-    >
-      {name === 'spaces' && (
-        <>
-          <rect x="3" y="3" width="18" height="18" rx="2" />
-          <path d="M3 9h18" />
-          <path d="M9 21V9" />
-        </>
-      )}
-      {name === 'projects' && (
-        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-      )}
-      {name === 'users' && (
-        <>
-          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-          <circle cx="9" cy="7" r="4" />
-          <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-        </>
-      )}
-      {name === 'teams' && (
-        <>
-          <circle cx="12" cy="7" r="3.5" />
-          <path d="M5 21v-1a7 7 0 0 1 14 0v1" />
-          <path d="M19 3.13a4 4 0 0 1 0 7.75" />
-        </>
-      )}
-      {name === 'skills' && (
-        <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" />
-      )}
-      {name === 'shortcuts' && (
-        <>
-          <rect x="2" y="5" width="20" height="14" rx="2" />
-          <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M10 13h4" />
-        </>
-      )}
-      {name === 'llms' && (
-        <>
-          <rect x="6" y="6" width="12" height="12" rx="2" />
-          <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
-        </>
-      )}
-      {name === 'profile' && (
-        <>
-          <circle cx="12" cy="8" r="4" />
-          <path d="M4 21a8 8 0 0 1 16 0" />
-        </>
-      )}
-    </svg>
-  );
-}
-
-/** Шестерёнка — переход из чатов в настройки. */
-function GearIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="h-4 w-4"
-    >
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-    </svg>
-  );
-}
-
-/** Облачко чата — возврат из настроек в чаты. */
-function ChatIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="h-4 w-4"
-    >
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      aria-hidden="true"
-      className="h-4 w-4"
-    >
-      <path d="M12 5v14M5 12h14" />
-    </svg>
-  );
-}
-
-function CollapseIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="h-4 w-4"
-    >
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <path d="M9 3v18" />
-      <path d="m15 9-3 3 3 3" />
-    </svg>
-  );
-}
-
-function ExpandIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="h-4 w-4"
-    >
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <path d="M9 3v18" />
-      <path d="m12 9 3 3-3 3" />
-    </svg>
-  );
-}
 
 export interface AppSidebarProps {
   /** Проекты загружены, и их нет: на месте чатов — стартовый экран. */
@@ -189,11 +23,8 @@ export interface AppSidebarProps {
 
 export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => {
   const { t } = useTranslation();
-  const { activeProject } = useApp();
   const location = useLocation();
   const navigate = useNavigate();
-  const [chats] = useQuery(Chat, { autoupdate: true });
-  const { act, busy: creating } = useAction();
   const [collapsedChoice, setCollapsed] = useState(
     () => localStorage.getItem(COLLAPSE_KEY) === '1',
   );
@@ -207,93 +38,17 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
     });
   };
 
-  // Список чатов обновляется по websocket: новое сообщение (в том числе из
-  // другого процесса-агента) перезагружает список без опроса.
-  useEffect(() => {
-    const reload = throttle(() => void chats.load(), 1000);
-    const unsubscribe = pub_sub.on_message(() => reload());
-    return () => {
-      reload.cancel();
-      unsubscribe();
-    };
-  }, [chats]);
-
   const chatMode = /^\/chat(\/|$)/.test(location.pathname);
   // Телефон: список чатов — на весь экран (открытый чат его закрывает), а меню
   // настроек — узкой полосой значков рядом со страницей. Без проектов списка
   // чатов нет — место отдано стартовому экрану.
   const chatListMode = chatMode && !noProjects;
   const collapsed = isMobile ? !chatListMode : collapsedChoice;
-  const projects = activeProject.options.items;
-  const hasProjects = projects.length > 0;
-
-  // Проект в режиме чатов всегда выбран: если в URL его нет — берём первый.
-  useEffect(() => {
-    if (!chatMode || !hasProjects) return;
-    if (activeProject.value === undefined || activeProject.value === null) {
-      activeProject.set(projects[0].id);
-    }
-  }, [chatMode, hasProjects, activeProject.value, projects, activeProject]);
-
-  const selectedProjectId =
-    activeProject.value !== undefined && activeProject.value !== null
-      ? Number(activeProject.value)
-      : null;
-  const selectedProject = projects.find((p) => p.id === selectedProjectId);
-  const chatMatch = location.pathname.match(/^\/chat\/(\d+)/);
-  const currentChatId = chatMatch ? Number(chatMatch[1]) : null;
-  const visibleChats = chats.items.filter((c) => c.project_id === selectedProjectId);
-
-  // Ушли из чата — его отметка «прочитано» уже в ядре: перечитать список.
-  useEffect(() => {
-    if (currentChatId !== null) return () => void chats.load();
-  }, [chats, currentChatId]);
-
-  // Открыт чат другого проекта (ссылка, закладка) — показать список его
-  // проекта. Дальше выбор за человеком: сменил проект — чат остаётся открытым.
-  const openChatProject = chats.items.find((c) => c.id === currentChatId)?.project_id || null;
-  useEffect(() => {
-    if (openChatProject === null || !hasProjects) return;
-    if (Number(activeProject.value) !== openChatProject) activeProject.set(openChatProject);
-  }, [currentChatId, openChatProject, hasProjects, activeProject]);
-
-  // Проект живёт в адресе (`?project=`): переходы его сохраняют.
+  const { chats, currentChatId, activeProject, hasProjects, frozen, canCreate, createChat } =
+    useProjectChats(chatMode);
+  // Переходы сохраняют проект в адресе (`?project=`).
   const go = (pathname: string) => navigate({ pathname, search: location.search });
-
-  const createChat = async () => {
-    if (!selectedProject || selectedProject.frozen || creating) return;
-    await act(
-      async () => {
-        const chat = await openSession(selectedProject.id);
-        void chats.load();
-        go(`/chat/${chat.id}`);
-      },
-      null,
-      'sessions.failedToOpen',
-    );
-  };
-
   const toggleMode = () => go(chatMode ? '/spaces' : '/chat');
-
-  const SETTINGS_ITEMS: Array<{ key: IconName; label: string; to: string }> = [
-    { key: 'spaces', label: t('navigation.spaces'), to: '/spaces' },
-    { key: 'projects', label: t('navigation.projects'), to: '/config/projects' },
-    { key: 'users', label: t('navigation.users'), to: '/config/users' },
-    { key: 'teams', label: t('navigation.teams'), to: '/config/teams' },
-    { key: 'skills', label: t('navigation.skills'), to: '/config/skills' },
-    { key: 'shortcuts', label: t('navigation.shortcuts'), to: '/config/shortcuts' },
-    { key: 'llms', label: t('navigation.llms'), to: '/config/llms' },
-    { key: 'profile', label: t('navigation.profile'), to: '/profile' },
-  ];
-
-  const itemClass = (active: boolean) =>
-    cn(
-      'flex items-center rounded-md text-sm font-medium transition-colors',
-      collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2',
-      active
-        ? 'bg-muted text-foreground'
-        : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
-    );
 
   const user = me.user;
   const initial = user?.name?.slice(0, 1).toUpperCase() ?? '?';
@@ -337,7 +92,7 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
           title={collapsed ? t('navigation.expandSidebar') : t('navigation.collapseSidebar')}
           onClick={toggleCollapsed}
         >
-          {collapsed ? <ExpandIcon /> : <CollapseIcon />}
+          {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
         </Button>
       </div>
 
@@ -348,35 +103,23 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
             className={collapsed ? undefined : 'w-full'}
             size={collapsed ? 'icon' : 'default'}
             aria-label={t('chat.newChat')}
-            title={selectedProject?.frozen ? t('sessions.projectFrozen') : t('chat.newChat')}
+            title={frozen ? t('sessions.projectFrozen') : t('chat.newChat')}
             onClick={() => void createChat()}
-            disabled={!selectedProject || selectedProject.frozen || creating}
+            disabled={!canCreate}
           >
-            {collapsed ? <PlusIcon /> : t('chat.newChat')}
+            {collapsed ? <Plus className="h-4 w-4" /> : t('chat.newChat')}
           </Button>
         </div>
       )}
       {chatMode ? (
         <ChatList
-          chats={visibleChats}
+          chats={chats}
           currentId={currentChatId}
           onSelect={(cid) => go(`/chat/${cid}`)}
           compact={collapsed}
         />
       ) : (
-        <nav className="flex-1 overflow-y-auto p-2">
-          {SETTINGS_ITEMS.map(({ key, label, to }) => (
-            <NavLink
-              key={key}
-              to={{ pathname: to, search: location.search }}
-              title={collapsed ? label : undefined}
-              className={({ isActive }) => itemClass(isActive)}
-            >
-              <MenuIcon name={key} />
-              {!collapsed && <span>{label}</span>}
-            </NavLink>
-          ))}
-        </nav>
+        <SettingsMenu collapsed={collapsed} />
       )}
 
       {/* Низ сайдбара: аватар и имя — переход в профиль; шестерёнка — режим настроек / обратно к чатам. */}
@@ -423,7 +166,7 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
           onClick={toggleMode}
           className={cn('shrink-0', !chatMode && 'bg-muted text-foreground')}
         >
-          {chatMode ? <GearIcon /> : <ChatIcon />}
+          {chatMode ? <Settings className="h-4 w-4" /> : <MessageSquare className="h-4 w-4" />}
         </Button>
         </div>
       </div>
