@@ -2,9 +2,6 @@ import i18n from '@/i18n/config';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString();
-}
 /** Дата и время — для истории правок, где события разнесены по дням. */
 export function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString();

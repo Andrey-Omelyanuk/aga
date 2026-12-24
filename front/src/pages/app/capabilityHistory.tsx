@@ -6,7 +6,7 @@ import { Card, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/tabs';
 import { Diff } from '@/components/core/Diff';
-import { formatTime } from '@/utils/dates';
+import { formatDateTime } from '@/utils/dates';
 import { catalogApi, type CapabilityHistoryEntry } from '@/models/project';
 
 type RouteKind = 'skills' | 'shortcuts';
@@ -82,9 +82,7 @@ const CapabilityHistoryPage = observer(() => {
                 <div className="flex items-center gap-2">
                   <Badge variant="info">{t(`history.${ACTION_KEYS[entry.action]}`)}</Badge>
                   <span className="font-semibold text-foreground">{entry.actor_name}</span>
-                  <span className="text-muted-foreground">
-                    {formatTime(entry.created_at)}
-                  </span>
+                  <span>{formatDateTime(entry.created_at)}</span>
                   {entry.detail && <span>→ {entry.detail}</span>}
                 </div>
                 <EntryDiff history={history} index={index} />
