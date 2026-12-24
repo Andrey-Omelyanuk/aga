@@ -118,3 +118,117 @@ async fn admin_creates_local_user_with_password() {
     assert_eq!(status, StatusCode::OK, "{login}");
     cleanup(&file).await;
 }
+
+/// Создать первого админа: логин и пароль — без входа.
+async fn first_admin(state: &AppState, name: &str, password: &str) -> (StatusCode, String) {
+    post_json(
+        "/auth/first-admin",
+        &HeaderMap::new(),
+        state.clone(),
+        serde_json::json!({"username": name, "password": password}),
+    )
+    .await
+}
+
+/// Предлагает ли страница входа создать первого админа.
+async fn needs_admin(state: &AppState) -> serde_json::Value {
+    let (status, body) = get("/auth/config", &HeaderMap::new(), state.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    json_get(&body, &["needs_admin"]).unwrap()
+}
+
+#[tokio::test]
+async fn aga_without_accounts_offers_creating_first_admin_instead_of_sign_in() {
+    let (mut state, file) = test_state(false).await;
+    enable_local(&mut state);
+    assert_eq!(needs_admin(&state).await, true);
+    // Бот не входит — войти по-прежнему не под кем.
+    state
+        .chat_store
+        .insert_user("helper", "bot", false, None, None)
+        .await
+        .unwrap();
+    assert_eq!(needs_admin(&state).await, true);
+    // Логин — по правилам остальных учёток, занятое имя не отбирается.
+    for (name, password, expected) in [
+        ("", "pass", StatusCode::BAD_REQUEST),
+        ("two words", "pass", StatusCode::BAD_REQUEST),
+        ("root", "", StatusCode::BAD_REQUEST),
+        ("helper", "pass", StatusCode::CONFLICT),
+    ] {
+        let (status, _) = first_admin(&state, name, password).await;
+        assert_eq!(status, expected, "{name:?}/{password:?}");
+    }
+    assert_eq!(needs_admin(&state).await, true);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn created_first_admin_is_inside_right_away() {
+    let (mut state, file) = test_state(false).await;
+    enable_local(&mut state);
+    let (status, body) = first_admin(&state, " root ", "root-pass").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(json_get(&body, &["refresh_token"]).unwrap().is_string());
+    let access = json_get(&body, &["access_token"]).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {}", access.as_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    let (status, me) = get("/users/me", &headers, state.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(json_get(&me, &["name"]).unwrap(), "root");
+    // Права админа — сразу: заводит остальных.
+    let (status, body) = post_json(
+        "/users",
+        &headers,
+        state.clone(),
+        serde_json::json!({"name": "helper"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn first_admin_cannot_be_created_when_sign_in_account_exists() {
+    let (mut state, file) = test_state(false).await;
+    enable_local(&mut state);
+    // Двое открыли форму одновременно — админом стал один.
+    let (a, b) = tokio::join!(
+        first_admin(&state, "root", "root-pass"),
+        first_admin(&state, "mallory", "mallory-pass"),
+    );
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(needs_admin(&state).await, false);
+    let (status, _) = first_admin(&state, "late", "late-pass").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let users = state.chat_store.list_users().await.unwrap();
+    assert_eq!(users.iter().filter(|u| u.kind == "human").count(), 1);
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn with_keycloak_enabled_first_admin_is_not_offered() {
+    let (mut state, file) = test_state(true).await;
+    enable_local(&mut state);
+    state.config.sso = Some(crate::config::SsoConfig {
+        enabled: true,
+        jwks_url: None,
+        authorize_url: None,
+        token_url: None,
+        end_session_url: None,
+        client_id: None,
+        client_secret: None,
+        users_url: None,
+    });
+    assert_eq!(needs_admin(&state).await, false);
+    let (status, _) = first_admin(&state, "root", "root-pass").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    cleanup(&file).await;
+}

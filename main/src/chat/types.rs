@@ -184,8 +184,6 @@ pub enum StationAccess {
 /// на которые есть дополнительная реакция.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatCommand {
-    Invite(String),
-    Kick(String),
     End,
 }
 

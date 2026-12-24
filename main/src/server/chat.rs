@@ -221,27 +221,6 @@ pub(super) async fn connection_jwt(
     Ok(Json(ConnectionJwtResponse { token }))
 }
 
-#[derive(Deserialize)]
-pub struct CreateChatRequest {
-    #[serde(default)]
-    pub title: Option<String>,
-}
-
-pub(super) async fn create_chat(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(payload): Json<CreateChatRequest>,
-) -> Result<Json<Chat>, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    require_active(&state, user_id).await?;
-    let chat = state
-        .chat_store
-        .create_chat(None, payload.title.as_deref(), user_id)
-        .await?;
-    publish_lifecycle(&state, "chat_created", chat.id).await;
-    Ok(Json(chat))
-}
-
 /// Строка списка чатов: чат и то, по чему его узнают, не открывая. Нити
 /// учтены в корне — своих строк у них нет.
 #[derive(Serialize)]
@@ -518,8 +497,6 @@ pub struct SendMessageRequest {
 #[derive(Serialize)]
 pub struct SendMessageResponse {
     pub message: Message,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub invited: Vec<String>,
 }
 
 pub(super) async fn send_message(
@@ -533,52 +510,20 @@ pub(super) async fn send_message(
         return Err(StatusCode::FORBIDDEN.into());
     }
 
-    let mut invited: Vec<String> = Vec::new();
-
-    // Команды — обычные сообщения с дополнительной реакцией.
-    if let Some(cmd) = parse_command(&payload.body) {
-        match cmd {
-            ChatCommand::Invite(name) => {
-                if let Some(user) = state.chat_store.find_user_by_name(&name).await? {
-                    state.chat_store.add_participant(chat_id, user.id).await?;
-                    invited.push(name);
-                }
-            }
-            ChatCommand::Kick(name) => {
-                let is_super = state
-                    .chat_store
-                    .is_super_user(user_id)
-                    .await
-                    .unwrap_or(false);
-                let is_owner = state
-                    .chat_store
-                    .is_owner(chat_id, user_id)
-                    .await
-                    .unwrap_or(false);
-                if is_super || is_owner {
-                    if let Some(user) = state.chat_store.find_user_by_name(&name).await? {
-                        state
-                            .chat_store
-                            .remove_participant(chat_id, user.id)
-                            .await?;
-                    }
-                }
-            }
-            ChatCommand::End => {
-                let is_super = state
-                    .chat_store
-                    .is_super_user(user_id)
-                    .await
-                    .unwrap_or(false);
-                let is_owner = state
-                    .chat_store
-                    .is_owner(chat_id, user_id)
-                    .await
-                    .unwrap_or(false);
-                if is_super || is_owner {
-                    state.chat_store.close_chat(chat_id).await?;
-                }
-            }
+    // Команда — обычное сообщение с дополнительной реакцией.
+    if parse_command(&payload.body) == Some(ChatCommand::End) {
+        let is_super = state
+            .chat_store
+            .is_super_user(user_id)
+            .await
+            .unwrap_or(false);
+        let is_owner = state
+            .chat_store
+            .is_owner(chat_id, user_id)
+            .await
+            .unwrap_or(false);
+        if is_super || is_owner {
+            state.chat_store.close_chat(chat_id).await?;
         }
     }
 
@@ -602,7 +547,7 @@ pub(super) async fn send_message(
             .publish_message(chat_id, message.id, user_id)
             .await;
 
-        Ok(Json(SendMessageResponse { message, invited }))
+        Ok(Json(SendMessageResponse { message }))
     } else {
         Err(StatusCode::BAD_REQUEST.into())
     }
@@ -705,55 +650,6 @@ pub(super) async fn list_chat_messages(
         return Err(StatusCode::FORBIDDEN.into());
     }
     Ok(Json(state.chat_store.list_messages(chat_id).await?))
-}
-
-#[derive(Deserialize)]
-pub struct AddParticipantRequest {
-    pub user_id: i64,
-}
-
-pub(super) async fn add_participant(
-    Path(chat_id): Path<i64>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(payload): Json<AddParticipantRequest>,
-) -> Result<StatusCode, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    if !can_write(&state, chat_id, user_id).await {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    state
-        .chat_store
-        .add_participant(chat_id, payload.user_id)
-        .await?;
-    Ok(StatusCode::OK)
-}
-
-pub(super) async fn remove_participant(
-    Path((chat_id, uid)): Path<(i64, i64)>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<StatusCode, AppError> {
-    let user_id = current_user(&state, &headers).await?;
-    require_active(&state, user_id).await?;
-    let is_super = state
-        .chat_store
-        .is_super_user(user_id)
-        .await
-        .unwrap_or(false);
-    let is_owner = state
-        .chat_store
-        .is_owner(chat_id, user_id)
-        .await
-        .unwrap_or(false);
-    if !(is_super || is_owner) {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    if state.chat_store.remove_participant(chat_id, uid).await? {
-        Ok(StatusCode::OK)
-    } else {
-        Err(StatusCode::NOT_FOUND.into())
-    }
 }
 
 #[derive(Deserialize)]

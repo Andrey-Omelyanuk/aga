@@ -1,10 +1,11 @@
 //! # Команды чата
 //!
-//! (`#invite`/`#kick`/`#end`) — это обычные сообщения с дополнительной
-//! реакцией; разбираются в `chat::parse_command`, исполняются в
+//! Команда — обычное сообщение с дополнительной реакцией. Она одна: `#end`
+//! закрывает чат. Разбирается в `chat::parse_command`, исполняется в
 //! `server/chat.rs`; шаринг — отдельный `POST /messages/:id/share`. `#start`
 //! командой не является: нити начинаются только действием у сообщения (`POST
-//! /messages/:id/thread`).
+//! /messages/:id/thread`). `#invite`/`#kick` — тоже обычный текст: чат всегда в
+//! проекте, а кто в нём пишет, решает команда проекта.
 
 use super::*;
 
@@ -13,18 +14,10 @@ use super::*;
 /// у сообщения (см. историю message-threads).
 pub fn parse_command(body: &str) -> Option<ChatCommand> {
     let first = body.lines().next()?.trim();
-    let mut parts = first.split_whitespace();
-    let cmd = parts.next()?;
-    match cmd {
-        "#invite" => parts.next().map(|n| ChatCommand::Invite(clean_at(n))),
-        "#kick" => parts.next().map(|n| ChatCommand::Kick(clean_at(n))),
+    match first.split_whitespace().next()? {
         "#end" => Some(ChatCommand::End),
         _ => None,
     }
-}
-
-fn clean_at(name: &str) -> String {
-    name.trim_start_matches('@').to_string()
 }
 
 /// Упомянутые в тексте участники: слова вида `@имя` (открывающие скобки и

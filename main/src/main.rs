@@ -43,12 +43,15 @@ const JWKS_REFRESH_SECS: u64 = 300;
 
 /// Подготовить хранилище файлов (бакет). Стенд поднимает ядро и S3
 /// одновременно, поэтому пробуем, пока S3 не ответит.
-async fn prepare_files(files: blobs::Blobs) {
+async fn prepare_files(files: blobs::Blobs, chats: chat::ChatStore) {
     while let Err(e) = files.ensure_ready().await {
         tracing::warn!("хранилище файлов не готово: {e}");
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
     tracing::info!("Хранилище файлов готово");
+    if let Err(e) = chats.delete_files_of_deleted_chats(&files).await {
+        tracing::warn!("файлы удалённых чатов не убраны, повтор при следующем запуске: {e}");
+    }
 }
 
 /// Фоновая задача: периодически тянет JWKS заново и подменяет верификатор.
@@ -243,7 +246,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Хранилище файлов: S3 из env или папка рядом с БД. Недоступно —
     // ядро работает, файлы отвечают ошибкой, пока хранилище не поднимется.
     let files = blobs::Blobs::from_env(&db_path);
-    tokio::spawn(prepare_files(files.clone()));
+    tokio::spawn(prepare_files(files.clone(), chat_store.clone()));
     if local_auth.is_none() && !config.sso_enabled() {
         tracing::warn!(
             "Ни локальный вход, ни SSO не включены — API работает под аноним-суперпользователем"

@@ -614,3 +614,53 @@ async fn read_mark_of_missing_chat_is_not_found() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     cleanup(&file).await;
 }
+
+#[tokio::test]
+async fn chat_without_project_is_not_created() {
+    let (state, file) = test_state(true).await;
+    // Даже админ: чат открывают только сессией проекта.
+    let admin = auth_headers("root", &["admin"]);
+    for (uri, body) in [
+        ("/chats", serde_json::json!({"title": "общий"})),
+        ("/sessions", serde_json::json!({"title": "без проекта"})),
+        ("/sessions", serde_json::json!({"project_id": 999})),
+    ] {
+        let (status, text) = post_json(uri, &admin, state.clone(), body.clone()).await;
+        assert!(status.is_client_error(), "{uri} {body}: {status} {text}");
+    }
+    let (_, body) = get("/chats", &admin, state.clone()).await;
+    assert_eq!(body, "[]");
+    cleanup(&file).await;
+}
+
+#[tokio::test]
+async fn invite_and_kick_in_chat_are_plain_text_and_do_not_change_participants() {
+    let (state, file) = test_state(true).await;
+    let alice = auth_headers("alice", &["participant"]);
+    let chat_id = create_chat(&alice, &state).await;
+    let bot = create_bot(&state, "helper").await;
+    let in_chat = |state: AppState, alice: HeaderMap| async move {
+        let (_, body) = get(&format!("/chats/{chat_id}"), &alice, state).await;
+        let participants = json_get(&body, &["participants"]).unwrap();
+        let ids: Vec<i64> = participants
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_i64().unwrap())
+            .collect();
+        ids
+    };
+    let before = in_chat(state.clone(), alice.clone()).await;
+    assert!(!before.contains(&bot));
+    let (status, body) = send_chat_message(chat_id, "#invite @helper", &alice, &state).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json_get(&body, &["message", "body"]).unwrap(),
+        "#invite @helper"
+    );
+    assert_eq!(in_chat(state.clone(), alice.clone()).await, before);
+    let (status, _) = send_chat_message(chat_id, "#kick @alice", &alice, &state).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(in_chat(state.clone(), alice.clone()).await, before);
+    cleanup(&file).await;
+}

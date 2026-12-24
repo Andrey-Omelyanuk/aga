@@ -3,7 +3,8 @@
 //! Бот — пользователь `kind='bot'` без учётки для входа; заводит его только
 //! глобальный админ (`POST /users`, имя непустое, без пробелов — 400; занятое —
 //! 409). Человек с локальным паролем (`kind='human'`, `password_hash`)
-//! заводится админом (`POST /users/local`, `POST /users/:id/password`). Имена
+//! заводится админом (`POST /users/local`, `POST /users/:id/password`), самый
+//! первый админ — формой пустой aga (`POST /auth/first-admin`). Имена
 //! пользователей уникальны (`idx_chat_users_name`; старые БД: тёзкам
 //! дописывается `#id`); перед заведением ядро подтягивает пользователей realm
 //! (если включён SSO) — логин ещё не входившего человека тоже занимает имя.
@@ -204,6 +205,41 @@ impl ChatStore {
             }
         })?;
         Ok(result.last_insert_rowid())
+    }
+
+    /// Есть ли хоть одна учётка с паролем — под кем войти локально.
+    pub async fn has_password_users(&self) -> Result<bool, sqlx::Error> {
+        let row = sqlx::query("SELECT 1 FROM chat_users WHERE password_hash IS NOT NULL LIMIT 1")
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    /// Завести первого админа; учётка с паролем уже есть — None. Проверка и
+    /// вставка — одним запросом: два запроса подряд дали бы двух админов.
+    pub async fn insert_first_admin(
+        &self,
+        name: &str,
+        password_hash: &str,
+    ) -> Result<Option<i64>, UserError> {
+        let result = sqlx::query(
+            "INSERT INTO chat_users (name, kind, is_super_user, password_hash) \
+             SELECT ?, ?, 1, ? WHERE NOT EXISTS \
+             (SELECT 1 FROM chat_users WHERE password_hash IS NOT NULL)",
+        )
+        .bind(name)
+        .bind(USER_HUMAN)
+        .bind(password_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            if unique_violation(&e) {
+                UserError::NameTaken
+            } else {
+                e.into()
+            }
+        })?;
+        Ok((result.rows_affected() > 0).then(|| result.last_insert_rowid()))
     }
 
     /// Хеш пароля пользователя по имени (только у людей с локальной учёткой).

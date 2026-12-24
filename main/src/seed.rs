@@ -15,7 +15,7 @@
 //! `git-workflow`/`ui-review`) и `reviewer` (`code-review`) и агент-замена
 //! alice — выключен; станции ws-1 (описание, alice выдана папка
 //! `/work/project`) и ws-2 (ботов команды `opencode`), сессия проекта с тредом
-//! и артефактом, общий чат с share, выполненная задача с trace-записями +
+//! и артефактом, чат проекта mobile с share, выполненная задача с trace-записями +
 //! pending human-запрос). Семантика — полный сброс: все таблицы очищаются
 //! (`clear_all` в PlatformStore/ChatStore) и `sqlite_sequence` сбрасывается —
 //! ID стабильны между запусками. Seed создаёт и подключения к LLM: дефолтное
@@ -443,11 +443,10 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     chat.send_message(session.id, bob, "Отправил фикс в ветку.", "", None, None)
         .await?;
 
-    // --- Общий чат (без воркстейшна) с зашаренным сообщением.
-    let general = chat.create_chat(None, Some("Общий чат"), bob).await?;
-    chat.add_participant(general.id, alice).await?;
+    // --- Чат второго проекта команды с зашаренным сообщением.
+    let mobile = chat.open_session(p2, Some("Мобильный клиент"), bob).await?;
     chat.send_message(
-        general.id,
+        mobile.id,
         bob,
         "Привет! Кто возьмёт мобильный клиент?",
         "",
@@ -455,7 +454,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         None,
     )
     .await?;
-    chat.share_message(general.id, review_msg.id, bob).await?;
+    chat.share_message(mobile.id, review_msg.id, bob).await?;
 
     // --- Трассировка: выполненная задача + pending human-запрос.
     trace.create_task("seed-task-001", "dev").await?;

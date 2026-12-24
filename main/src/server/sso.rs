@@ -9,8 +9,16 @@
 //! HMAC-JWT (HS256, секрет в `auth_settings` БД). `POST /auth/login` проверяет
 //! пару и возвращает токены + cookie `aga_token`; `POST /auth/refresh`
 //! обновляет локальную пару; `GET /auth/config` отдаёт `{local_enabled,
-//! sso_enabled}` для страницы входа. Админ заводит людей (`POST /users/local`,
+//! sso_enabled, needs_admin}` для страницы входа. Админ заводит людей (`POST /users/local`,
 //! `POST /users/:id/password`) и ботов (`POST /users`).
+//!
+//! # Первый админ
+//!
+//! В пустой aga войти не под кем, а завести учётку может только админ. Пока
+//! учёток с паролем нет (`needs_admin`), первого админа создаёт тот, кто открыл
+//! веб-клиент первым: `POST /auth/first-admin` — без входа, один раз, сразу с
+//! токенами. При включённом SSO — 404: админа назначает роль в Keycloak, а
+//! открытая форма отдала бы админство любому, кто успел раньше.
 //!
 //! # SSO (Keycloak, опционален)
 //!
@@ -45,12 +53,67 @@ use crate::auth;
 
 // === Вход веб-клиента: локальный и SSO ===
 
-/// Публичные режимы входа для страницы входа SPA.
-pub(super) async fn auth_config(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
+/// Публичные режимы входа для страницы входа SPA. `needs_admin` — войти ещё
+/// не под кем: страница предлагает создать первого админа.
+pub(super) async fn auth_config(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let needs_admin =
+        first_admin_auth(&state).is_some() && !state.chat_store.has_password_users().await?;
+    Ok(Json(serde_json::json!({
         "local_enabled": state.config.local_auth_enabled() && state.local_auth.is_some(),
         "sso_enabled": state.config.sso_enabled(),
+        "needs_admin": needs_admin,
+    })))
+}
+
+/// Локальный вход, если первого админа создают в самой aga (без SSO).
+fn first_admin_auth(state: &AppState) -> Option<&auth::LocalAuth> {
+    state
+        .local_auth
+        .as_ref()
+        .filter(|_| state.config.local_auth_enabled() && !state.config.sso_enabled())
+}
+
+/// Создать первого админа и сразу войти под ним (ответ — как у входа). Пустые
+/// логин или пароль, пробел в логине — 400; учётка с паролем уже есть или имя
+/// занято — 409; первого админа заводят не здесь (см. `//!`) — 404.
+pub(super) async fn create_first_admin(
+    State(state): State<AppState>,
+    Json(payload): Json<LocalLoginRequest>,
+) -> Result<Response, AppError> {
+    let local = first_admin_auth(&state).ok_or(StatusCode::NOT_FOUND)?;
+    let name = payload.username.trim();
+    if name.is_empty() || name.chars().any(char::is_whitespace) || payload.password.is_empty() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    // До хеширования: оно дорогое, а роут открыт всем.
+    if state.chat_store.has_password_users().await? {
+        return Err(StatusCode::CONFLICT.into());
+    }
+    let hash = auth::hash_password(&payload.password);
+    match state.chat_store.insert_first_admin(name, &hash).await {
+        Ok(Some(id)) => local_session(local, id),
+        Ok(None) | Err(crate::chat::UserError::NameTaken) => Err(StatusCode::CONFLICT.into()),
+        Err(crate::chat::UserError::Db(e)) => Err(AppError::internal(e)),
+    }
+}
+
+/// Ответ успешного локального входа: пара токенов и cookie `aga_token` для
+/// прямых клиентов API.
+fn local_session(local: &auth::LocalAuth, user_id: i64) -> Result<Response, AppError> {
+    let token = local.access_token(user_id);
+    let mut resp = Json(serde_json::json!({
+        "access_token": token,
+        "refresh_token": local.refresh_token(user_id),
+        "expires_in": auth::LOCAL_ACCESS_TTL_SECS,
     }))
+    .into_response();
+    resp.headers_mut().insert(
+        axum::http::header::SET_COOKIE,
+        format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax").parse()?,
+    );
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
@@ -75,19 +138,7 @@ pub(super) async fn auth_local_login(
         .await
         .map_err(AppError::internal)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let token = local.access_token(user_id);
-    let refresh_token = local.refresh_token(user_id);
-    let mut resp = Json(serde_json::json!({
-        "access_token": token,
-        "refresh_token": refresh_token,
-        "expires_in": auth::LOCAL_ACCESS_TTL_SECS,
-    }))
-    .into_response();
-    resp.headers_mut().insert(
-        axum::http::header::SET_COOKIE,
-        format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax").parse()?,
-    );
-    Ok(resp)
+    local_session(local, user_id)
 }
 
 /// Абсолютный `redirect_uri` для SSO-флоу: `{scheme}://{host}/auth/callback`.
@@ -316,19 +367,7 @@ pub(super) async fn auth_refresh(
             if !exists {
                 return Err(StatusCode::UNAUTHORIZED.into());
             }
-            let token = local.access_token(user_id);
-            let refresh_token = local.refresh_token(user_id);
-            let mut resp = Json(serde_json::json!({
-                "access_token": token,
-                "refresh_token": refresh_token,
-                "expires_in": auth::LOCAL_ACCESS_TTL_SECS,
-            }))
-            .into_response();
-            resp.headers_mut().insert(
-                axum::http::header::SET_COOKIE,
-                format!("aga_token={token}; Path=/; HttpOnly; SameSite=Lax").parse()?,
-            );
-            return Ok(resp);
+            return local_session(local, user_id);
         }
     }
     let sso = state

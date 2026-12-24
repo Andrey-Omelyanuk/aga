@@ -78,10 +78,10 @@ use capabilities::{
     get_skill, list_shortcuts, list_skills, update_shortcut, update_skill,
 };
 use chat::{
-    add_participant, close_chat, connection_jwt, create_bot, create_chat, create_local_user,
-    get_chat, get_user, list_chat_messages, list_chats, list_users, mark_chat_read, me,
-    message_artifacts, open_session, post_message_to_parent, remove_participant, send_message,
-    set_user_active, set_user_password, share_message, start_message_thread,
+    close_chat, connection_jwt, create_bot, create_local_user, get_chat, get_user,
+    list_chat_messages, list_chats, list_users, mark_chat_read, me, message_artifacts,
+    open_session, post_message_to_parent, send_message, set_user_active, set_user_password,
+    share_message, start_message_thread,
 };
 use error::AppError;
 use llm::{
@@ -97,7 +97,10 @@ use projects::{
     project_history, pull_project_external, push_project_external, rename_project,
     set_project_external, set_project_frozen, set_project_team,
 };
-use sso::{auth_callback, auth_config, auth_local_login, auth_login, auth_logout, auth_refresh};
+use sso::{
+    auth_callback, auth_config, auth_local_login, auth_login, auth_logout, auth_refresh,
+    create_first_admin,
+};
 use teams::{
     add_team_member, create_team, get_team, list_teams, remove_team_member, rename_team,
     team_history,
@@ -248,6 +251,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         // === Вход веб-клиента: локальный (логин/пароль) и опциональный SSO ===
         .route("/auth/config", get(auth_config))
+        .route("/auth/first-admin", post(create_first_admin))
         .route("/auth/login", get(auth_login).post(auth_local_login))
         .route("/auth/callback", get(auth_callback))
         .route("/auth/refresh", post(auth_refresh))
@@ -370,7 +374,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/users/:id/active", post(set_user_active))
         .route("/users/:id/password", post(set_user_password))
         .route("/connection-jwt/", get(connection_jwt))
-        .route("/chats", get(list_chats).post(create_chat))
+        .route("/chats", get(list_chats))
         .route("/chats/:id", get(get_chat))
         .route("/chats/:id/close", post(close_chat))
         .route("/chats/:id/read", post(mark_chat_read))
@@ -379,11 +383,6 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/chats/:id/messages",
             get(list_chat_messages).post(send_message),
-        )
-        .route("/chats/:id/participants", post(add_participant))
-        .route(
-            "/chats/:id/participants/:uid",
-            axum::routing::delete(remove_participant),
         )
         .route("/messages/:id/share", post(share_message))
         .route("/messages/:id/thread", post(start_message_thread))

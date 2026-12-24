@@ -8,7 +8,7 @@
 //! - `sessions` — сессии (чат проекта);
 //! - `stations` — станции: папки доступа, описание;
 //! - `rows` — мапперы строк SQL → типы;
-//! - `commands` — команды чата (`#invite` и т.п.) и `@упоминания`;
+//! - `commands` — команда чата (`#end`) и `@упоминания`;
 //! - `files` — файлы ядра: области (проект, чат, пользователь), папки, адреса.
 //!
 //! `impl ChatStore` разнесён по файлам: Rust позволяет несколько impl-блоков
@@ -362,6 +362,15 @@ impl ChatStore {
             .drop_column("workstations", "current_session_id")
             .await?;
 
+        // Доступ команды знает чат агента (проект и файлы чата).
+        store
+            .ensure_column("station_tokens", "chat_id", "chat_id INTEGER")
+            .await?;
+
+        // Чат всегда в проекте. После двух миграций выше: до них чаты старых
+        // сессий тоже выглядят чатами без проекта.
+        store.delete_chats_without_project().await?;
+
         // Держателя, гостей и привязки станции к проекту/чату больше нет:
         // старые таблица и колонки уходят.
         sqlx::query("DROP TABLE IF EXISTS workstation_guests")
@@ -372,11 +381,6 @@ impl ChatStore {
             .drop_column("workstations", "taken_project_id")
             .await?;
         store.drop_column("workstations", "taken_chat_id").await?;
-
-        // Доступ команды знает чат агента (проект и файлы чата).
-        store
-            .ensure_column("station_tokens", "chat_id", "chat_id INTEGER")
-            .await?;
 
         // Переменная станции помнит проект, от которого передана.
         store.migrate_station_env_project().await?;
@@ -529,6 +533,32 @@ impl ChatStore {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Удалить чаты без проекта (общие чаты старых БД) вместе с нитями,
+    /// сообщениями и артефактами. Сообщение, пересланное из такого чата в чат
+    /// проекта, — самостоятельная копия: остаётся, теряя только ссылки на
+    /// удалённые. Файлы дочищает `delete_files_of_deleted_chats`: байты лежат
+    /// не в БД. Идемпотентно; первой идёт запись — БД открывают сразу два
+    /// процесса, и транзакция, начатая чтением, второму не дала бы дописать.
+    async fn delete_chats_without_project(&self) -> Result<(), sqlx::Error> {
+        const CHATS: &str = "SELECT id FROM chats WHERE root_id NOT IN \
+                             (SELECT chat_id FROM sessions)";
+        let messages = format!("SELECT id FROM messages WHERE chat_id IN ({CHATS})");
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            format!("UPDATE messages SET share_of_id = NULL WHERE share_of_id IN ({messages})"),
+            format!("UPDATE messages SET parent_id = NULL WHERE parent_id IN ({messages})"),
+            format!("DELETE FROM artifacts WHERE message_id IN ({messages})"),
+            format!("DELETE FROM chat_reads WHERE chat_id IN ({CHATS})"),
+            format!("DELETE FROM station_tokens WHERE chat_id IN ({CHATS})"),
+            format!("DELETE FROM chat_participants WHERE chat_id IN ({CHATS})"),
+            format!("DELETE FROM messages WHERE chat_id IN ({CHATS})"),
+            format!("DELETE FROM chats WHERE id IN ({CHATS})"),
+        ] {
+            sqlx::query(&sql).execute(&mut *tx).await?;
+        }
+        tx.commit().await
     }
 
     /// Полностью очистить таблицы модели чата и сбросить автоинкрементные

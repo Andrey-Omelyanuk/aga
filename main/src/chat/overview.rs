@@ -52,7 +52,7 @@ pub struct LastMessage {
 
 /// Название чата по тексту сообщения: первая непустая строка без обращений и
 /// сокращений в начале (`@reviewer /review почини тесты` → «почини тесты»).
-/// Команды чата (`#invite` и т.п.) названия не дают.
+/// Команда чата (`#end`) названия не даёт.
 pub fn title_from_body(body: &str) -> Option<String> {
     if parse_command(body).is_some() {
         return None;

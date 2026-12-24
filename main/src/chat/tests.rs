@@ -872,3 +872,121 @@ async fn history_before_read_marks_counts_as_read_after_upgrade() {
     assert_eq!(store.unread_counts(alice).await.unwrap()[&chat.id], 1);
     drop_db(&path);
 }
+
+/// Общий чат старой БД: корневой чат без строки в `sessions`, с нитью.
+/// (чат, нить, сообщение чата)
+async fn old_general_chat(store: &ChatStore, user: i64) -> (i64, i64, i64) {
+    let chat = store.open_session(1, Some("общий"), user).await.unwrap();
+    let msg = store
+        .send_message(chat.id, user, "привет всем", "", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let (thread, _) = store
+        .start_thread(chat.id, msg.id, "нить", "в нити", "", user)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .add_artifact(msg.id, "result", None, "итог")
+        .await
+        .unwrap();
+    store.mark_read(chat.id, user, msg.id).await.unwrap();
+    sqlx::query("DELETE FROM sessions WHERE chat_id = ?")
+        .bind(chat.id)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    (chat.id, thread.id, msg.id)
+}
+
+#[tokio::test]
+async fn chats_without_project_from_old_db_are_deleted_with_threads_messages_and_files() {
+    let (store, path, user) = chat_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = crate::blobs::Blobs::Fs(dir.path().to_path_buf());
+    let project = store.open_session(1, Some("проект"), user).await.unwrap();
+    let kept = store
+        .send_message(project.id, user, "остаётся", "", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let (general, thread, msg) = old_general_chat(&store, user).await;
+    let mut keys = Vec::new();
+    for (chat, message) in [(project.id, kept.id), (general, msg)] {
+        let file = store
+            .write_file(
+                FileArea::Chat(chat),
+                &format!("{message}/a.txt"),
+                5,
+                "text/plain",
+                user,
+                Some(message),
+            )
+            .await
+            .unwrap();
+        blobs
+            .put(&file.blob_key, b"bytes".to_vec(), "text/plain")
+            .await
+            .unwrap();
+        keys.push(file.blob_key);
+    }
+
+    // Запуск новой версии на этой БД — дважды: повтор ничего не портит.
+    for _ in 0..2 {
+        let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+        store.delete_files_of_deleted_chats(&blobs).await.unwrap();
+    }
+
+    let chats = store.list_chats_for_user(user).await.unwrap();
+    assert_eq!(chats.iter().map(|c| c.id).collect::<Vec<_>>(), [project.id]);
+    assert!(store.get_chat(thread).await.unwrap().is_none());
+    assert!(store.get_message(msg).await.unwrap().is_none());
+    for (table, left) in [
+        ("messages", 1),
+        ("artifacts", 0),
+        ("chat_participants", 1),
+        ("file_areas", 1),
+        ("file_nodes", 2),
+    ] {
+        let row = sqlx::query(&format!("SELECT COUNT(*) AS n FROM {table}"))
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<i64, _>("n"), left, "{table}");
+    }
+    // Файл чата проекта цел, байты удалённого чата стёрты.
+    assert!(blobs.get(&keys[0]).await.unwrap().is_some());
+    assert!(blobs.get(&keys[1]).await.unwrap().is_none());
+    drop_db(&path);
+}
+
+#[tokio::test]
+async fn message_forwarded_from_deleted_chat_to_project_chat_stays_there() {
+    let (store, path, user) = chat_fixture().await;
+    let project = store.open_session(1, Some("проект"), user).await.unwrap();
+    let (general, _, msg) = old_general_chat(&store, user).await;
+    // Пересланное — ответ: копия несёт ссылки и на оригинал, и на то, на что
+    // он отвечал.
+    let reply = store
+        .send_message(general, user, "беру", "", Some(msg), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let copy = store
+        .share_message(project.id, reply.id, user)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(copy.share_of_id, Some(reply.id));
+
+    let store = ChatStore::new(path.to_str().unwrap()).await.unwrap();
+    assert!(store.get_message(reply.id).await.unwrap().is_none());
+    let left = store.list_messages(project.id).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].id, left[0].body.as_str()), (copy.id, "беру"));
+    assert_eq!(left[0].shared_by_id, Some(user));
+    // Ссылок на удалённое не осталось.
+    assert_eq!((left[0].share_of_id, left[0].parent_id), (None, None));
+    drop_db(&path);
+}
