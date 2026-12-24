@@ -10,7 +10,7 @@ import { SecretTextarea } from '@/components/ui/secret-textarea';
 import { projectApi, type Project, type ProjectBranches } from '@/models/project';
 import { formatDateTime } from '@/utils/dates';
 import { toaster } from '@/utils/toaster';
-import { useAction } from './useAction';
+import { useAction } from '@/utils/useAction';
 
 export interface ProjectGitProps {
   project: Project;
@@ -23,7 +23,7 @@ export interface ProjectGitProps {
  *  ключа (сам ключ ядро не отдаёт), отправка и подтягивание ветки. */
 export const ProjectGit = observer(({ project, canManage, onChanged }: ProjectGitProps) => {
   const { t } = useTranslation();
-  const act = useAction();
+  const { act } = useAction();
   const [url, setUrl] = useState(project.external_url ?? '');
   const [key, setKey] = useState('');
   const [chosenBranch, setBranch] = useState<string | null>(null);

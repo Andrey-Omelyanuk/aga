@@ -15,7 +15,7 @@ import {
   type StationVarState,
 } from '@/models/project';
 import { formatDateTime } from '@/utils/dates';
-import { useAction } from './useAction';
+import { useAction } from '@/utils/useAction';
 
 export interface ProjectEnvProps {
   projectId: number;
@@ -191,7 +191,7 @@ const VarRow = ({
  *  об изменении до него не дойдёт. */
 export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: ProjectEnvProps) => {
   const { t } = useTranslation();
-  const act = useAction();
+  const { act } = useAction();
   const [vars, setVars] = useState<ProjectVar[] | null>(null);
   const [stations, setStations] = useState<StationEnv[]>([]);
   const [failed, setFailed] = useState(false);

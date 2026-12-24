@@ -5,7 +5,8 @@ import ru from './locales/ru.json';
 
 // В unit-тестах `t` замокан как `key => key`, поэтому отсутствующий ключ в
 // интерфейсе показывался бы самим ключом незаметно. Проверяем статически:
-// каждый литеральный `t('…')` в исходниках есть в обоих языках.
+// каждая строка вида 'раздел.ключ' в исходниках — в `t('…')`, в `useAction` или
+// в таблице подписей — есть в обоих языках.
 const sources = import.meta.glob(['../**/*.{ts,tsx}', '!../**/*.test.{ts,tsx}'], {
   query: '?raw',
   import: 'default',
@@ -23,10 +24,10 @@ function has(dict: unknown, key: string): boolean {
 
 function usedKeys(): Map<string, string> {
   const keys = new Map<string, string>();
-  const re = /\bt\(\s*(['"])([A-Za-z0-9_.-]+)\1/g;
+  const re = new RegExp(`(['"])((?:${Object.keys(en).join('|')})\\.[A-Za-z0-9_.-]+)\\1`, 'g');
   for (const [file, code] of Object.entries(sources)) {
     for (const m of code.matchAll(re)) {
-      if (m[2].includes('.')) keys.set(m[2], file);
+      keys.set(m[2], file);
     }
   }
   return keys;
@@ -37,7 +38,7 @@ describe('i18n keys', () => {
     expect(usedKeys().size).toBeGreaterThan(100);
   });
 
-  it('every t() key exists in en and ru', () => {
+  it('every key exists in en and ru', () => {
     const missing = [...usedKeys()]
       .flatMap(([key, file]) => [
         // Ключ с числом (`t(key, { count })`) живёт формами: key_one, key_other….

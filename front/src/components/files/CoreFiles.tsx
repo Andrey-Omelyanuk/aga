@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { addressUrl, coreFilesApi, type CoreFile, type CoreFolder, type FileAreaKind } from '@/models/files';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 
 export interface CoreFilesProps {
   area: FileAreaKind;
@@ -20,6 +20,7 @@ const formatSize = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1
  *  загрузка в текущую папку для тех, кто может писать. Удаления нет. */
 export const CoreFiles = observer(({ area, owner, canWrite }: CoreFilesProps) => {
   const { t } = useTranslation();
+  const { act } = useAction();
   const [path, setPath] = useState('');
   const [folder, setFolder] = useState<CoreFolder | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -41,15 +42,10 @@ export const CoreFiles = observer(({ area, owner, canWrite }: CoreFilesProps) =>
     const file = fileInput.current?.files?.[0];
     if (!file) return;
     const target = [path, name.trim() || file.name].filter(Boolean).join('/');
-    try {
-      await coreFilesApi.put(area, owner, target, file);
-      toaster.show({ message: t('files.uploaded'), intent: 'success' });
-      setName('');
-      if (fileInput.current) fileInput.current.value = '';
-      await load();
-    } catch {
-      toaster.show({ message: t('files.uploadError'), intent: 'danger' });
-    }
+    if (!(await act(() => coreFilesApi.put(area, owner, target, file), 'files.uploaded', 'files.uploadError'))) return;
+    setName('');
+    if (fileInput.current) fileInput.current.value = '';
+    await load();
   };
 
   const up = path.split('/').slice(0, -1).join('/');

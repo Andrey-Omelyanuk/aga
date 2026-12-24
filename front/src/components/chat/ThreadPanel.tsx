@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { messageApi, plainPreview, type ChatMessage, type ChatThread } from '@/models/chat';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 import { Composer, type ComposerProps } from './Composer';
 import { MessageFeed, type FeedUser } from './MessageFeed';
 import { threadTitle } from './MessageItem';
@@ -39,8 +39,8 @@ export interface ThreadPanelProps {
 export const ThreadPanel = observer((props: ThreadPanelProps) => {
   const { thread, origin, users, shortcuts, canWrite, onClose, onBack, onChanged } = props;
   const { t } = useTranslation();
+  const { act, busy } = useAction();
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
-  const [busy, setBusy] = useState(false);
 
   const nameOf = (id: number) =>
     thread?.participants.find((p) => p.id === id)?.name ??
@@ -49,16 +49,7 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
 
   const toParent = async (message: ChatMessage) => {
     if (busy) return;
-    setBusy(true);
-    try {
-      await messageApi.toParent(message.id);
-      toaster.show({ message: t('chat.sentToParent'), intent: 'success' });
-      onChanged();
-    } catch {
-      toaster.show({ message: t('chat.sendFailed'), intent: 'danger' });
-    } finally {
-      setBusy(false);
-    }
+    if (await act(() => messageApi.toParent(message.id), 'chat.sentToParent', 'chat.sendFailed')) onChanged();
   };
 
   const quote = origin && (
@@ -145,21 +136,21 @@ function StartThreadForm({
   onStarted: (threadId: number | undefined) => void;
 }) {
   const { t } = useTranslation();
+  const { act, busy } = useAction();
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [busy, setBusy] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || busy) return;
-    setBusy(true);
-    try {
-      const started = await messageApi.startThread(messageId, title.trim(), body);
-      onStarted(started.data?.chat?.id);
-    } catch {
-      toaster.show({ message: t('chat.sendFailed'), intent: 'danger' });
-      setBusy(false);
-    }
+    await act(
+      async () => {
+        const started = await messageApi.startThread(messageId, title.trim(), body);
+        onStarted(started.data?.chat?.id);
+      },
+      null,
+      'chat.sendFailed',
+    );
   };
 
   return (

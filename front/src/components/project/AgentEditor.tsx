@@ -6,7 +6,7 @@ import { Card, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { UserName } from '@/components/core/UserName';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 import {
   agentApi,
   type Agent,
@@ -48,7 +48,7 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
   const { t } = useTranslation();
   const { agent, users, skills, connections, mcpServers, canEdit, onSaved } = props;
   const [draft, setDraft] = useState<AgentPayload>(() => payloadOf(agent));
-  const [saving, setSaving] = useState(false);
+  const { act, busy } = useAction();
 
   const patch = (p: Partial<AgentPayload>) => setDraft((d) => ({ ...d, ...p }));
   const toggleIn = (list: string[], name: string, on: boolean) =>
@@ -57,16 +57,7 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
   const owner = users.find((u) => u.id === agent.user_id);
 
   const save = async () => {
-    setSaving(true);
-    try {
-      await agentApi.update(agent.id, draft);
-      toaster.show({ message: t('agents.saved'), intent: 'success' });
-      onSaved();
-    } catch {
-      toaster.show({ message: t('agents.saveFailed'), intent: 'danger' });
-    } finally {
-      setSaving(false);
-    }
+    if (await act(() => agentApi.update(agent.id, draft), 'agents.saved', 'agents.saveFailed')) onSaved();
   };
 
   return (
@@ -147,7 +138,7 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
       </fieldset>
       {canEdit && (
         <div className="mt-3 flex gap-2">
-          <Button onClick={save} disabled={saving}>
+          <Button onClick={save} disabled={busy}>
             {t('agents.save')}
           </Button>
         </div>

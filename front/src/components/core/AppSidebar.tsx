@@ -15,7 +15,7 @@ import { Chat, openSession } from '@/models/chat';
 import { useQuery } from '@/utils/mobx';
 import { throttle } from '@/utils/throttle';
 import { useIsMobile } from '@/utils/useMediaQuery';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 
 const COLLAPSE_KEY = 'aga_sidebar_collapsed';
 
@@ -193,7 +193,7 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
   const location = useLocation();
   const navigate = useNavigate();
   const [chats] = useQuery(Chat, { autoupdate: true });
-  const [creating, setCreating] = useState(false);
+  const { act, busy: creating } = useAction();
   const [collapsedChoice, setCollapsed] = useState(
     () => localStorage.getItem(COLLAPSE_KEY) === '1',
   );
@@ -262,16 +262,15 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
 
   const createChat = async () => {
     if (!selectedProject || selectedProject.frozen || creating) return;
-    setCreating(true);
-    try {
-      const chat = await openSession(selectedProject.id);
-      void chats.load();
-      go(`/chat/${chat.id}`);
-    } catch {
-      toaster.show({ message: t('sessions.failedToOpen'), intent: 'danger' });
-    } finally {
-      setCreating(false);
-    }
+    await act(
+      async () => {
+        const chat = await openSession(selectedProject.id);
+        void chats.load();
+        go(`/chat/${chat.id}`);
+      },
+      null,
+      'sessions.failedToOpen',
+    );
   };
 
   const toggleMode = () => go(chatMode ? '/spaces' : '/chat');

@@ -7,8 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
-import { errorText, projectApi, type Project, type Team } from '@/models/project';
-import { toaster } from '@/utils/toaster';
+import { projectApi, type Project, type Team } from '@/models/project';
+import { useAction } from '@/utils/useAction';
 
 export interface ProjectListProps {
   projects: Project[];
@@ -28,27 +28,21 @@ export const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: 
   const { t } = useTranslation();
   const [name, setName] = useState('');
   const [chosenTeam, setTeam] = useState('');
-  const [saving, setSaving] = useState(false);
+  const { act, busy } = useAction();
   const team = teams.length === 1 ? String(teams[0].id) : chosenTeam;
-  const ready = !!name.trim() && !!team && !saving;
+  const ready = !!name.trim() && !!team && !busy;
 
   const create = async () => {
     if (!ready) return;
-    setSaving(true);
-    try {
-      const project = await projectApi.create(name.trim(), Number(team));
-      toaster.show({ message: t('projects.added'), intent: 'success' });
-      setName('');
-      onCreated(project.id);
-    } catch (e) {
-      const reason = errorText(e);
-      toaster.show({
-        message: reason ? `${t('projects.addError')}: ${reason}` : t('projects.addError'),
-        intent: 'danger',
-      });
-    } finally {
-      setSaving(false);
-    }
+    await act(
+      async () => {
+        const project = await projectApi.create(name.trim(), Number(team));
+        setName('');
+        onCreated(project.id);
+      },
+      'projects.added',
+      'projects.addError',
+    );
   };
 
   if (teams.length === 0) {

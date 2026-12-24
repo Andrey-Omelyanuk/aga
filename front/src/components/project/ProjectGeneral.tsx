@@ -8,7 +8,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { projectApi, type Project, type Team } from '@/models/project';
-import { useAction } from './useAction';
+import { useAction } from '@/utils/useAction';
 
 export interface ProjectGeneralProps {
   project: Project;
@@ -22,7 +22,7 @@ export interface ProjectGeneralProps {
  *  заморозка останавливает его целиком — оба действия с подтверждением. */
 export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: ProjectGeneralProps) => {
   const { t } = useTranslation();
-  const act = useAction();
+  const { act } = useAction();
   const [name, setName] = useState(project.name);
   const [newTeam, setNewTeam] = useState<Team | null>(null);
   const [freezing, setFreezing] = useState(false);

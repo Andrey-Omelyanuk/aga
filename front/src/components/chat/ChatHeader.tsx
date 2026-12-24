@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { chatApi, type Chat } from '@/models/chat';
 import me from '@/services/me';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 import { Avatar } from './Avatar';
 
 const MAX_AVATARS = 5;
@@ -21,6 +21,7 @@ export interface ChatHeaderProps {
 /** Шапка чата: название, проект, участники; владельцу и админу — «Закрыть». */
 export const ChatHeader = observer(({ chat, projectName, onBack, onChanged }: ChatHeaderProps) => {
   const { t } = useTranslation();
+  const { act } = useAction();
   const [confirming, setConfirming] = useState(false);
   const closed = chat.state !== 'OPEN';
   const canClose =
@@ -29,12 +30,7 @@ export const ChatHeader = observer(({ chat, projectName, onBack, onChanged }: Ch
 
   const close = async () => {
     setConfirming(false);
-    try {
-      await chatApi.close(chat.id);
-      onChanged();
-    } catch {
-      toaster.show({ message: t('chat.closeFailed'), intent: 'danger' });
-    }
+    if (await act(() => chatApi.close(chat.id), null, 'chat.closeFailed')) onChanged();
   };
 
   return (

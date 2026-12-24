@@ -19,7 +19,7 @@ import {
   type McpServer,
 } from '@/models/project';
 import { cn } from '@/lib/utils';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 
 export interface UserListProps {
   users: User[];
@@ -36,6 +36,7 @@ export interface UserListProps {
 export const UserList = observer(
   ({ users, selectedId, onSelect, isAdmin, onChanged }: UserListProps) => {
     const { t } = useTranslation();
+    const { act } = useAction();
     const [botName, setBotName] = useState('');
     const [userName, setUserName] = useState('');
     const [userPassword, setUserPassword] = useState('');
@@ -43,28 +44,19 @@ export const UserList = observer(
     const createBot = async () => {
       const name = botName.trim();
       if (!name) return;
-      try {
-        await userApi.createBot(name);
-        toaster.show({ message: t('users.botCreated'), intent: 'success' });
-        setBotName('');
-        onChanged();
-      } catch {
-        toaster.show({ message: t('users.botCreateError'), intent: 'danger' });
-      }
+      if (!(await act(() => userApi.createBot(name), 'users.botCreated', 'users.botCreateError'))) return;
+      setBotName('');
+      onChanged();
     };
 
     const createUser = async () => {
       const name = userName.trim();
       if (!name || !userPassword) return;
-      try {
-        await userApi.createUser(name, userPassword);
-        toaster.show({ message: t('users.userCreated'), intent: 'success' });
-        setUserName('');
-        setUserPassword('');
-        onChanged();
-      } catch {
-        toaster.show({ message: t('users.userCreateError'), intent: 'danger' });
-      }
+      const create = () => userApi.createUser(name, userPassword);
+      if (!(await act(create, 'users.userCreated', 'users.userCreateError'))) return;
+      setUserName('');
+      setUserPassword('');
+      onChanged();
     };
 
     return (
@@ -183,7 +175,7 @@ const newBotAgent = (userId: number): AgentPayload => ({
 export const UserDetails = observer(
   ({ user, agent, skills, connections, mcpServers, isAdmin, meId, onChanged }: UserDetailsProps) => {
     const { t } = useTranslation();
-    const [busy, setBusy] = useState(false);
+    const { act, busy } = useAction();
 
     // Настраивать агента может его пользователь (себе) и админ — агенту бота;
     // выключает любой агент его пользователь, а админ — любого, включает
@@ -192,47 +184,13 @@ export const UserDetails = observer(
     const canToggle = agent !== null && (canConfigure || (isAdmin && agent.enabled));
     const showAgent = user.isBot || agent !== null || canConfigure;
 
-    const setActive = async () => {
-      try {
-        await userApi.setActive(user.id, !user.active);
-        onChanged();
-      } catch {
-        toaster.show({ message: t('users.activeError'), intent: 'danger' });
-      }
+    const run = async (action: () => Promise<unknown>, ok: string | null, fail: string) => {
+      if (await act(action, ok, fail)) onChanged();
     };
-
-    const toggleAgent = async () => {
-      if (!agent) return;
-      try {
-        await agentApi.setEnabled(agent.id, !agent.enabled);
-        onChanged();
-      } catch {
-        toaster.show({ message: t('agents.toggleError'), intent: 'danger' });
-      }
-    };
-
-    const toggleAdmin = async () => {
-      if (!agent) return;
-      try {
-        await agentApi.setAdmin(agent.id, !agent.is_admin);
-        onChanged();
-      } catch {
-        toaster.show({ message: t('agents.adminError'), intent: 'danger' });
-      }
-    };
-
-    const bindAgent = async () => {
-      setBusy(true);
-      try {
-        await agentApi.create(newBotAgent(user.id));
-        toaster.show({ message: t('agents.bound'), intent: 'success' });
-        onChanged();
-      } catch {
-        toaster.show({ message: t('agents.bindError'), intent: 'danger' });
-      } finally {
-        setBusy(false);
-      }
-    };
+    const setActive = () => run(() => userApi.setActive(user.id, !user.active), null, 'users.activeError');
+    const toggleAgent = (a: Agent) => run(() => agentApi.setEnabled(a.id, !a.enabled), null, 'agents.toggleError');
+    const toggleAdmin = (a: Agent) => run(() => agentApi.setAdmin(a.id, !a.is_admin), null, 'agents.adminError');
+    const bindAgent = () => run(() => agentApi.create(newBotAgent(user.id)), 'agents.bound', 'agents.bindError');
 
     return (
       <div className="max-w-2xl" data-testid={`user-details-${user.id}`}>
@@ -279,12 +237,12 @@ export const UserDetails = observer(
                 {(canToggle || isAdmin) && (
                   <div className="mb-2 flex flex-wrap gap-2">
                     {canToggle && (
-                      <Button variant="outline" size="sm" onClick={() => void toggleAgent()}>
+                      <Button variant="outline" size="sm" onClick={() => void toggleAgent(agent)}>
                         {t(agent.enabled ? 'agents.turnOff' : 'agents.turnOn')}
                       </Button>
                     )}
                     {isAdmin && (
-                      <Button variant="outline" size="sm" onClick={() => void toggleAdmin()}>
+                      <Button variant="outline" size="sm" onClick={() => void toggleAdmin(agent)}>
                         {t(agent.is_admin ? 'agents.removeAdmin' : 'agents.makeAdmin')}
                       </Button>
                     )}

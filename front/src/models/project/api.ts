@@ -190,12 +190,6 @@ export interface ProjectHistoryEntry {
   created_at: string;
 }
 
-/** Причина отказа ядра текстом. */
-export function errorText(e: unknown): string {
-  const data = (e as { response?: { data?: unknown } })?.response?.data;
-  return typeof data === 'string' ? data.trim() : '';
-}
-
 export const userApi = {
   /** Завести человека для локального входа (только админ): логин и пароль. */
   createUser: async (name: string, password: string, isSuperUser = false) =>

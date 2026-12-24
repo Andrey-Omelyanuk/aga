@@ -7,32 +7,36 @@ import { Input } from '@/components/ui/input';
 import { EmptyState, Tabs } from '@/components/ui/tabs';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Link } from 'react-router-dom';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 import { Markdown } from '@/components/core/Markdown';
 import { cn } from '@/lib/utils';
 import { catalogApi, type CatalogItem } from '@/models/project';
 
 export type CapabilityKind = 'skills' | 'shortcuts';
 
-/** Подписи зависят от вида: сокращения — не «способности». */
-function kindText(kind: CapabilityKind, t: (key: string, options?: any) => string) {
-  const shortcut = kind === 'shortcuts';
-  return {
-    created: shortcut ? t('config.shortcutCreated') : t('config.skillCreated'),
-    createFailed: shortcut ? t('config.shortcutCreateFailed') : t('config.skillCreateFailed'),
-    deleted: shortcut ? t('config.shortcutDeleted') : t('config.skillDeleted'),
-    deleteFailed: shortcut ? t('config.shortcutDeleteFailed') : t('config.skillDeleteFailed'),
-    confirmTitle: shortcut ? t('config.confirmDeleteShortcutTitle') : t('config.confirmDeleteSkillTitle'),
-    confirmMessage: (name: string) =>
-      shortcut
-        ? t('config.confirmDeleteShortcutMessage', { name })
-        : t('config.confirmDeleteSkillMessage', { name }),
-    newLabel: shortcut ? t('config.newShortcut') : t('config.newSkill'),
-    contentPlaceholder: shortcut
-      ? t('config.shortcutContentPlaceholder')
-      : t('config.skillContentPlaceholder'),
-  };
-}
+/** Ключи подписей: у сокращений свои — они не «способности». */
+const TEXTS = {
+  skills: {
+    created: 'config.skillCreated',
+    createFailed: 'config.skillCreateFailed',
+    deleted: 'config.skillDeleted',
+    deleteFailed: 'config.skillDeleteFailed',
+    confirmTitle: 'config.confirmDeleteSkillTitle',
+    confirmMessage: 'config.confirmDeleteSkillMessage',
+    newLabel: 'config.newSkill',
+    contentPlaceholder: 'config.skillContentPlaceholder',
+  },
+  shortcuts: {
+    created: 'config.shortcutCreated',
+    createFailed: 'config.shortcutCreateFailed',
+    deleted: 'config.shortcutDeleted',
+    deleteFailed: 'config.shortcutDeleteFailed',
+    confirmTitle: 'config.confirmDeleteShortcutTitle',
+    confirmMessage: 'config.confirmDeleteShortcutMessage',
+    newLabel: 'config.newShortcut',
+    contentPlaceholder: 'config.shortcutContentPlaceholder',
+  },
+};
 
 export interface CapabilityEditorProps {
   kind: CapabilityKind;
@@ -61,45 +65,28 @@ interface CapabilityListProps {
 const CapabilityList = observer(
   ({ kind, items, selectedId, onSelect, onChanged }: CapabilityListProps) => {
     const { t } = useTranslation();
-    const texts = kindText(kind, t);
+    const texts = TEXTS[kind];
+    const { act, busy } = useAction();
     const [name, setName] = useState('');
-    const [busy, setBusy] = useState(false);
     const [confirming, setConfirming] = useState<CatalogItem | null>(null);
 
     const create = async () => {
       const trimmed = name.trim();
       if (!trimmed) return;
-      setBusy(true);
-      try {
-        await catalogApi.create(kind, trimmed);
-        toaster.show({ message: texts.created, intent: 'success' });
-        setName('');
-        onChanged();
-      } catch {
-        toaster.show({ message: texts.createFailed, intent: 'danger' });
-      } finally {
-        setBusy(false);
-      }
+      if (!(await act(() => catalogApi.create(kind, trimmed), texts.created, texts.createFailed))) return;
+      setName('');
+      onChanged();
     };
 
     const remove = async (item: CatalogItem) => {
       setConfirming(null);
-      setBusy(true);
-      try {
-        await catalogApi.remove(kind, item.id);
-        toaster.show({ message: texts.deleted, intent: 'success' });
-        onChanged();
-      } catch {
-        toaster.show({ message: texts.deleteFailed, intent: 'danger' });
-      } finally {
-        setBusy(false);
-      }
+      if (await act(() => catalogApi.remove(kind, item.id), texts.deleted, texts.deleteFailed)) onChanged();
     };
 
     return (
       <>
         <div className="border-b border-border p-2">
-          <div className="mb-1 text-xs font-medium text-muted-foreground">{texts.newLabel}</div>
+          <div className="mb-1 text-xs font-medium text-muted-foreground">{t(texts.newLabel)}</div>
           <div className="flex flex-col gap-1.5">
             <Input
               placeholder={t('config.namePlaceholder')}
@@ -161,8 +148,8 @@ const CapabilityList = observer(
 
         {confirming && (
           <ConfirmDialog
-            title={texts.confirmTitle}
-            message={texts.confirmMessage(confirming.name)}
+            title={t(texts.confirmTitle)}
+            message={t(texts.confirmMessage, { name: confirming.name })}
             onConfirm={() => void remove(confirming)}
             onCancel={() => setConfirming(null)}
           />
@@ -182,25 +169,16 @@ interface CapabilityDetailProps {
 const CapabilityDetail = observer(
   ({ kind, item, onChanged }: CapabilityDetailProps) => {
     const { t } = useTranslation();
-    const texts = kindText(kind, t);
     const [name, setName] = useState(item.name);
     const [content, setContent] = useState(item.content);
     const [mode, setMode] = useState<'edit' | 'view'>('edit');
-    const [busy, setBusy] = useState(false);
+    const { act, busy } = useAction();
 
     const save = async () => {
       const trimmedName = name.trim();
       if (!trimmedName) return;
-      setBusy(true);
-      try {
-        await catalogApi.update(kind, item.id, trimmedName, content);
-        toaster.show({ message: t('config.changesSaved'), intent: 'success' });
-        onChanged();
-      } catch {
-        toaster.show({ message: t('config.saveFailed'), intent: 'danger' });
-      } finally {
-        setBusy(false);
-      }
+      const update = () => catalogApi.update(kind, item.id, trimmedName, content);
+      if (await act(update, 'config.changesSaved', 'config.saveFailed')) onChanged();
     };
 
     return (
@@ -238,7 +216,7 @@ const CapabilityDetail = observer(
           ) : (
             <textarea
               className={cn(textareaClass, 'h-full min-h-[300px]')}
-              placeholder={texts.contentPlaceholder}
+              placeholder={t(TEXTS[kind].contentPlaceholder)}
               value={content}
               onChange={(e) => setContent(e.target.value)}
             />

@@ -7,7 +7,7 @@ import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { UserName } from '@/components/core/UserName';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 import { formatDateTime } from '@/utils/dates';
 import { teamApi, type Team, type TeamHistoryEntry } from '@/models/project';
 import type { User } from '@/models/core';
@@ -29,11 +29,10 @@ export interface TeamEditorProps {
 export const TeamEditor = observer((props: TeamEditorProps) => {
   const { t } = useTranslation();
   const { team, users, canManage, onChanged, loadHistory = teamApi.history } = props;
-/** Поле названия команды в деталях: правит только глобальный админ. */
   const [name, setName] = useState(team.name);
   const [newUser, setNewUser] = useState('');
   const [history, setHistory] = useState<TeamHistoryEntry[] | null>(null);
-  const [savingName, setSavingName] = useState(false);
+  const { act, busy } = useAction();
   // Состав в истории меняется вместе с составом команды — перечитываем.
   const membersKey = team.members.map((m) => m.user_id).join(',');
 
@@ -49,14 +48,8 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
 
   const candidates = users.filter((u) => !team.hasMember(u.id));
 
-  const run = async (action: () => Promise<unknown>, ok: string) => {
-    try {
-      await action();
-      toaster.show({ message: t(ok), intent: 'success' });
-      onChanged();
-    } catch {
-      toaster.show({ message: t('teams.changeError'), intent: 'danger' });
-    }
+  const run = async (action: () => Promise<unknown>, ok: string, fail = 'teams.changeError') => {
+    if (await act(action, ok, fail)) onChanged();
   };
 
   const add = () => {
@@ -69,17 +62,7 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
   const saveName = async () => {
     const trimmed = name.trim();
     if (!trimmed || trimmed === team.name) return;
-    setSavingName(true);
-    try {
-      await teamApi.rename(team.id, trimmed);
-      setName(trimmed);
-      toaster.show({ message: t('teams.renamed'), intent: 'success' });
-      onChanged();
-    } catch {
-      toaster.show({ message: t('teams.renameError'), intent: 'danger' });
-    } finally {
-      setSavingName(false);
-    }
+    await run(() => teamApi.rename(team.id, trimmed), 'teams.renamed', 'teams.renameError');
   };
 
   return (
@@ -100,7 +83,7 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
             variant="outline"
             size="sm"
             onClick={() => void saveName()}
-            disabled={savingName || !name.trim() || name.trim() === team.name}
+            disabled={busy || !name.trim() || name.trim() === team.name}
           >
             {t('teams.saveName')}
           </Button>

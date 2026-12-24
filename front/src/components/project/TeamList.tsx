@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 import { teamApi, type Team } from '@/models/project';
 
 export interface TeamListProps {
@@ -23,20 +23,16 @@ export interface TeamListProps {
 export const TeamList = observer((props: TeamListProps) => {
   const { t } = useTranslation();
   const { teams, selectedId, onSelect, onChanged, canCreate } = props;
+  const { act } = useAction();
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
 
   const create = async () => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    try {
-      await teamApi.create(trimmed);
-      toaster.show({ message: t('teams.created'), intent: 'success' });
-      setName('');
-      onChanged();
-    } catch {
-      toaster.show({ message: t('teams.createError'), intent: 'danger' });
-    }
+    if (!(await act(() => teamApi.create(trimmed), 'teams.created', 'teams.createError'))) return;
+    setName('');
+    onChanged();
   };
 
   const q = query.trim().toLowerCase();
