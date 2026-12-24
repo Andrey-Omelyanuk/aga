@@ -231,7 +231,6 @@ erDiagram
         integer set_id FK
         text name "UNIQUE(set_id, name)"
         text description
-        text tools "JSON-список инструментов"
         integer max_iterations
         integer llm_id FK "подключение к LLM, ON DELETE SET NULL"
         integer parent_id FK "дерево набора"
