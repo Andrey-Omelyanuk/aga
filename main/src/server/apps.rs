@@ -225,5 +225,5 @@ pub(super) async fn project_apps(
                 }
             }
         });
-    Ok(Json(futures::future::join_all(views).await))
+    Ok(Json(futures_util::future::join_all(views).await))
 }

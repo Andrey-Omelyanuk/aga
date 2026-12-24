@@ -16,7 +16,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use futures::StreamExt;
+use futures_util::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::{can_write_project, AppState};
@@ -210,7 +210,7 @@ async fn http_backend(
             builder = builder.header(name, v);
         }
     }
-    let stream = futures::stream::unfold(reader, |mut reader| async move {
+    let stream = futures_util::stream::unfold(reader, |mut reader| async move {
         let mut buf = vec![0u8; 64 * 1024];
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => None,

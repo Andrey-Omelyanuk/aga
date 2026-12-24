@@ -66,8 +66,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // infra/k8s/core/keycloak-realm.json) — если включён опциональный SSO, вход
     // через Keycloak находит этих же юзеров. coder/reviewer — боты: их заводит
     // админ прямо в aga, входа у них нет; агента на боте настраивает админ.
-    let anonymous = chat
-        .insert_user("anonymous", "anonymous", true, None, None)
+    chat.insert_user("anonymous", "anonymous", true, None, None)
         .await?;
     let alice = chat
         .insert_user(
@@ -96,59 +95,43 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // Боты команды opencode.
     let developer = chat.create_bot("developer").await?;
     let critic = chat.create_bot("critic").await?;
-    let _ = anonymous;
 
     // --- Каталог способностей: скиллы и сокращения с одним текущим содержимым.
     // Создание пишет запись истории (актор — alice, участник из фикстуры).
-    let review = platform
-        .create_capability(
-            CapabilityKind::Skill,
+    // Сокращения (Shortcut): слово `/имя` в сообщении добавляет этот текст в
+    // скрытую часть. Агентам не даются — это заметка к сообщению.
+    use CapabilityKind::{Shortcut, Skill};
+    for (kind, name, content) in [
+        (
+            Skill,
             "code-review",
             "Ревью по чеклисту: архитектура, безопасность, тесты, перфора",
-            alice,
-            "alice",
-        )
-        .await?;
-    let _ = review;
-    platform
-        .create_capability(
-            CapabilityKind::Skill,
+        ),
+        (
+            Skill,
             "git-workflow",
             "Ветки feature/*, коммиты по conventional-commits.",
-            alice,
-            "alice",
-        )
-        .await?;
-    // Скилл UI-ревью (UI-библиотека mobx-model-ui).
-    platform
-        .create_capability(
-            CapabilityKind::Skill,
+        ),
+        (
+            Skill,
             "ui-review",
             "Ревью UI-компонентов: доступность, состояния, реакции на observable.",
-            alice,
-            "alice",
-        )
-        .await?;
-    // Сокращения (kind='shortcut'): слово `/имя` в сообщении добавляет этот
-    // текст в скрытую часть. Агентам не даются — это заметка к сообщению.
-    platform
-        .create_capability(
-            CapabilityKind::Shortcut,
+        ),
+        (
+            Shortcut,
             "review",
             "Проверь дифф и прогони тесты, замечания — списком.",
-            alice,
-            "alice",
-        )
-        .await?;
-    platform
-        .create_capability(
-            CapabilityKind::Shortcut,
+        ),
+        (
+            Shortcut,
             "deploy-check",
             "Перед деплоем: миграции, health-check, план отката.",
-            alice,
-            "alice",
-        )
-        .await?;
+        ),
+    ] {
+        platform
+            .create_capability(kind, name, content, alice, "alice")
+            .await?;
+    }
 
     // --- LLM: дефолтное — OpenCode Go (ключ вводит админ, см. выше), запасное
     // — локальная модель. Подключение к ollama кластера
@@ -185,40 +168,30 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     platform.set_default_llm(opencode).await?;
 
     // --- Команды: ролей внутри нет, состав ведёт глобальный админ (bob),
-    // создатель — член команды. core ведёт backend и mobile (bob, alice,
-    // coder, reviewer), ui — UI-библиотеку (bob, alice, coder). Каждое
-    // добавление пишется в историю команды.
+    // создатель — член команды. core ведёт backend и mobile, ui —
+    // UI-библиотеку; все боты opencode — на подключении opencode-go, какой бы
+    // ни была дефолтная LLM. Каждое добавление пишется в историю команды.
     let by_bob = || Actor {
         id: bob,
         name: "bob",
     };
     let core = platform.create_team("core", by_bob()).await?;
-    for (user, name) in [(alice, "alice"), (coder, "coder"), (reviewer, "reviewer")] {
-        platform
-            .add_team_member(core, user, name, by_bob())
-            .await
-            .map_err(|e| format!("team core: {e:?}"))?;
-    }
     let ui = platform.create_team("ui", by_bob()).await?;
-    for (user, name) in [(alice, "alice"), (coder, "coder")] {
-        platform
-            .add_team_member(ui, user, name, by_bob())
-            .await
-            .map_err(|e| format!("team ui: {e:?}"))?;
-    }
-
-    // Команда opencode: все её боты — на подключении opencode-go, какой бы ни
-    // была дефолтная LLM.
     let oc = platform.create_team("opencode", by_bob()).await?;
-    for (user, name) in [
-        (alice, "alice"),
-        (developer, "developer"),
-        (critic, "critic"),
+    for (team, user, name) in [
+        (core, alice, "alice"),
+        (core, coder, "coder"),
+        (core, reviewer, "reviewer"),
+        (ui, alice, "alice"),
+        (ui, coder, "coder"),
+        (oc, alice, "alice"),
+        (oc, developer, "developer"),
+        (oc, critic, "critic"),
     ] {
         platform
-            .add_team_member(oc, user, name, by_bob())
+            .add_team_member(team, user, name, by_bob())
             .await
-            .map_err(|e| format!("team opencode: {e:?}"))?;
+            .map_err(|e| format!("команда {team}, {name}: {e:?}"))?;
     }
 
     // --- Агенты: на ботах (coder, reviewer) — настраивает админ; агент alice
@@ -232,35 +205,26 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         mcp: vec![],
         enabled: true,
     };
-    platform
-        .create_agent(&agent(
+    for spec in [
+        agent(
             coder,
             "Разработчик: API, БД, интеграции, UI-компоненты.",
             &["git-workflow", "ui-review"],
-        ))
-        .await
-        .map_err(|e| format!("agent coder: {e:?}"))?;
-    platform
-        .create_agent(&agent(
+        ),
+        agent(
             reviewer,
             "Ревьюер: читает дифф и код, замечания — списком.",
             &["code-review"],
-        ))
-        .await
-        .map_err(|e| format!("agent reviewer: {e:?}"))?;
-    platform
-        .create_agent(&AgentSpec {
+        ),
+        AgentSpec {
             enabled: false,
             ..agent(
                 alice,
                 "Замена alice, пока её нет: отвечает на вопросы о проекте по коду.",
                 &[],
             )
-        })
-        .await
-        .map_err(|e| format!("agent alice: {e:?}"))?;
-    platform
-        .create_agent(&AgentSpec {
+        },
+        AgentSpec {
             llm_id: Some(opencode),
             max_iterations: 40,
             ..agent(
@@ -275,11 +239,8 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
                  имена без @.",
                 &["git-workflow"],
             )
-        })
-        .await
-        .map_err(|e| format!("agent developer: {e:?}"))?;
-    platform
-        .create_agent(&AgentSpec {
+        },
+        AgentSpec {
             llm_id: Some(opencode),
             max_iterations: 20,
             ..agent(
@@ -292,9 +253,13 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
                  имена без @.",
                 &["code-review"],
             )
-        })
-        .await
-        .map_err(|e| format!("agent critic: {e:?}"))?;
+        },
+    ] {
+        platform
+            .create_agent(&spec)
+            .await
+            .map_err(|e| format!("агент пользователя {}: {e:?}", spec.user_id))?;
+    }
 
     // --- Проекты с командой. git-репозиторий в ядре — у backend (пустой) и
     // mobx-model-ui (README в первом коммите: с него станция ставит проект в
@@ -313,29 +278,24 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let git = crate::git_host::GitHost::from_env(db_path);
     // Сид — полный сброс: репозитории прежнего сида уходят вместе с БД.
     let _ = std::fs::remove_dir_all(git.root());
-    git.create(p1).await?;
-    platform.set_project_git(p1).await?;
-    git.create(p3).await?;
-    git.seed_files(
-        p3,
-        &[(
-            "README.md",
-            "# mobx-model-ui\n\nUI-библиотека на mobx (тестовый набор aga).\n",
-        )],
-    )
-    .await?;
-    platform.set_project_git(p3).await?;
     let p4 = platform.create_project("playground", oc).await?;
-    git.create(p4).await?;
-    git.seed_files(
-        p4,
-        &[(
-            "README.md",
-            "# playground\n\nПесочница команды opencode (тестовый набор aga).\n",
-        )],
-    )
-    .await?;
-    platform.set_project_git(p4).await?;
+    for (project, readme) in [
+        (p1, None),
+        (
+            p3,
+            Some("# mobx-model-ui\n\nUI-библиотека на mobx (тестовый набор aga).\n"),
+        ),
+        (
+            p4,
+            Some("# playground\n\nПесочница команды opencode (тестовый набор aga).\n"),
+        ),
+    ] {
+        git.create(project).await?;
+        if let Some(readme) = readme {
+            git.seed_files(project, &[("README.md", readme)]).await?;
+        }
+        platform.set_project_git(project).await?;
+    }
 
     // --- Станции: готовые (поды ws-1/ws-2 стенда). Держателя
     // и гостей нет: alice выдана папка проекта на ws-1, ботам команды
@@ -446,36 +406,19 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     // --- Трассировка: выполненная задача + pending human-запрос.
     trace.create_task("seed-task-001", "dev").await?;
-    trace
-        .add_entry(
-            "seed-task-001",
-            0,
-            "prompt",
-            "Проверь пул-реквест #42",
-            None,
-        )
-        .await?;
-    trace
-        .add_entry(
-            "seed-task-001",
-            1,
-            "llm",
-            "План: ревью auth.rs, прогнать тесты.",
-            None,
-        )
-        .await?;
-    trace
-        .add_entry("seed-task-001", 2, "command", "git diff --stat", None)
-        .await?;
-    trace
-        .add_entry(
-            "seed-task-001",
-            3,
-            "result",
-            "Конфликт в auth.rs, тесты падают.",
-            None,
-        )
-        .await?;
+    for (step, (kind, content)) in [
+        ("prompt", "Проверь пул-реквест #42"),
+        ("llm", "План: ревью auth.rs, прогнать тесты."),
+        ("command", "git diff --stat"),
+        ("result", "Конфликт в auth.rs, тесты падают."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        trace
+            .add_entry("seed-task-001", step as i32, kind, content, None)
+            .await?;
+    }
     trace.complete_task("seed-task-001", "success").await?;
     let hr = trace
         .create_human_request("seed-task-001", "Какой порт открыть для API?")
@@ -487,19 +430,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .create_human_request("seed-task-002", "Разрешить деплой на прод?")
         .await?;
 
-    tracing::info!(
-        "Тестовый набор восстановлен: users={}, teams={} (core)/{} (ui)/{} (opencode), \
-         projects={}/{}/{}/{}, chats={}; вход в aga: alice/alice-pass, bob/bob-pass",
-        7,
-        core,
-        ui,
-        oc,
-        p1,
-        p2,
-        p3,
-        p4,
-        session.id
-    );
+    tracing::info!("Тестовый набор восстановлен; вход: alice/alice-pass, bob/bob-pass");
     Ok(())
 }
 
