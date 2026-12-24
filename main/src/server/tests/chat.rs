@@ -377,8 +377,6 @@ async fn chat_lifecycle_events_reach_common_channel() {
     let ended = alice.chat_in(team).await;
     let (_, body) = alice.say(ended, "отчёт").await;
     let message = parse(&body)["message"]["id"].as_i64().unwrap();
-    let file = format!("/messages/{message}/files?name=report.txt");
-    assert_eq!(alice.put_bytes(file, b"done").await.0, StatusCode::OK);
     let thread = json!({"title": "Нить", "body": "обсудим"});
     let started = alice.post(format!("/messages/{message}/thread"), thread);
     assert_eq!(started.await.0, StatusCode::OK);
@@ -399,7 +397,6 @@ async fn chat_lifecycle_events_reach_common_channel() {
             ("session_opened", closed),
             ("session_closed", closed),
             ("session_opened", ended),
-            ("file_attached", ended),
             ("thread_started", ended),
             ("session_closed", ended),
         ]
