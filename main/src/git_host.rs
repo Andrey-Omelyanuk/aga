@@ -306,13 +306,14 @@ impl GitHost {
         branch: &str,
     ) -> Result<(), GitError> {
         let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-        self.with_external(external, |env| {
-            let repo = self.repo_path(project_id);
-            let url = external.url.to_string();
-            async move { git_in(&repo, &["push", "-q", "--", &url, &refspec], &env).await }
-        })
-        .await
-        .map(|_| ())
+        let access = self.access(external)?;
+        git_in(
+            &self.repo_path(project_id),
+            &["push", "-q", "--", external.url, &refspec],
+            &access.env,
+        )
+        .await?;
+        Ok(())
     }
 
     /// Ветки внешнего репозитория: имя и полный sha последнего коммита.
@@ -320,12 +321,9 @@ impl GitHost {
         &self,
         external: External<'_>,
     ) -> Result<Vec<(String, String)>, GitError> {
-        let url = external.url.to_string();
-        let out = self
-            .with_external(external, |env| async move {
-                git(&["ls-remote", "--heads", "--", &url], &env, None).await
-            })
-            .await?;
+        let access = self.access(external)?;
+        let args = ["ls-remote", "--heads", "--", external.url];
+        let out = git(&args, &access.env, None).await?;
         Ok(out
             .lines()
             .filter_map(|line| {
@@ -338,9 +336,10 @@ impl GitHost {
 
     /// Подтянуть ветку `branch` из внешнего репозитория в ветку `into`
     /// репозитория проекта (обычно ту же; другое имя — чтобы свести
-    /// разошедшиеся ветки на станции) — только перемоткой вперёд: разошедшиеся ветки не сливаются, админ видит
-    /// причину. Пустой репозиторий проекта получает ветку целиком, и если
-    /// ветки по умолчанию ещё нет, по умолчанию становится она.
+    /// разошедшиеся ветки на станции) — только перемоткой вперёд: разошедшиеся
+    /// ветки не сливаются, админ видит причину. Пустой репозиторий проекта
+    /// получает ветку целиком, и если ветки по умолчанию ещё нет, по умолчанию
+    /// становится она.
     pub async fn pull_external(
         &self,
         project_id: i64,
@@ -350,13 +349,10 @@ impl GitHost {
     ) -> Result<(), GitError> {
         let repo = self.repo_path(project_id);
         let remote_ref = format!("refs/heads/{branch}");
-        self.with_external(external, |env| {
-            let repo = repo.clone();
-            let url = external.url.to_string();
-            let remote_ref = remote_ref.clone();
-            async move { git_in(&repo, &["fetch", "-q", "--", &url, &remote_ref], &env).await }
-        })
-        .await?;
+        let access = self.access(external)?;
+        let args = ["fetch", "-q", "--", external.url, &remote_ref];
+        git_in(&repo, &args, &access.env).await?;
+        drop(access);
         let fetched = git_in(&repo, &["rev-parse", "FETCH_HEAD"], &[]).await?;
         let fetched = fetched.trim();
         let local_ref = format!("refs/heads/{into}");
@@ -389,53 +385,64 @@ impl GitHost {
         Ok(())
     }
 
-    /// Окружение git для доступа к внешнему репозиторию по ключу: SSH-ключ —
-    /// временным файлом (0600) для этой операции, токен — заголовком
-    /// basic-авторизации для этого адреса. Без ключа — как есть.
-    async fn with_external<F, Fut>(&self, external: External<'_>, op: F) -> Result<String, GitError>
-    where
-        F: FnOnce(Vec<(String, String)>) -> Fut,
-        Fut: std::future::Future<Output = Result<String, GitError>>,
-    {
-        let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), "0".to_string())];
-        let Some(key) = external.key.filter(|k| !k.trim().is_empty()) else {
-            return op(env).await;
+    /// Доступ git к внешнему репозиторию по ключу: токен — заголовком
+    /// basic-авторизации для этого адреса, SSH-ключ — временным файлом (0600).
+    /// Без ключа — как есть. Держи значение, пока git работает.
+    fn access(&self, external: External<'_>) -> Result<ExternalAccess, GitError> {
+        let mut access = ExternalAccess {
+            env: vec![("GIT_TERMINAL_PROMPT".to_string(), "0".to_string())],
+            key_file: None,
         };
+        let Some(key) = external.key.filter(|k| !k.trim().is_empty()) else {
+            return Ok(access);
+        };
+        let mut set = |name: &str, value: String| access.env.push((name.to_string(), value));
         let url = external.url;
         if url.starts_with("http://") || url.starts_with("https://") {
             let basic =
                 base64::engine::general_purpose::STANDARD.encode(format!("aga:{}", key.trim()));
-            env.extend([
-                ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
-                (
-                    "GIT_CONFIG_KEY_0".to_string(),
-                    format!("http.{url}.extraHeader"),
-                ),
-                (
-                    "GIT_CONFIG_VALUE_0".to_string(),
-                    format!("Authorization: Basic {basic}"),
-                ),
-            ]);
-            return op(env).await;
+            set("GIT_CONFIG_COUNT", "1".to_string());
+            set("GIT_CONFIG_KEY_0", format!("http.{url}.extraHeader"));
+            set(
+                "GIT_CONFIG_VALUE_0",
+                format!("Authorization: Basic {basic}"),
+            );
+            return Ok(access);
         }
         let keys = self.root().join(".keys");
         std::fs::create_dir_all(&keys).map_err(|e| GitError::Failed(e.to_string()))?;
         let file = keys.join(uuid::Uuid::new_v4().to_string());
-        write_private(&file, &format!("{}\n", key.trim_end()))
-            .map_err(|e| GitError::Failed(format!("ключ внешнего репозитория: {e}")))?;
         let known = keys.join("known_hosts");
-        env.push((
-            "GIT_SSH_COMMAND".to_string(),
+        set(
+            "GIT_SSH_COMMAND",
             format!(
                 "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes \
                  -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={}",
                 crate::shell::quote(&file.to_string_lossy()),
                 crate::shell::quote(&known.to_string_lossy())
             ),
-        ));
-        let result = op(env).await;
-        let _ = std::fs::remove_file(&file);
-        result
+        );
+        // Сначала — в значение: недописанный файл тоже удалит `Drop`.
+        let file = access.key_file.insert(file);
+        write_private(file, &format!("{}\n", key.trim_end()))
+            .map_err(|e| GitError::Failed(format!("ключ внешнего репозитория: {e}")))?;
+        Ok(access)
+    }
+}
+
+/// Доступ к внешнему репозиторию на одну операцию git: её окружение и файл
+/// SSH-ключа. Файл удаляется вместе со значением — и когда операцию бросили на
+/// полпути (админ закрыл страницу).
+struct ExternalAccess {
+    env: Vec<(String, String)>,
+    key_file: Option<PathBuf>,
+}
+
+impl Drop for ExternalAccess {
+    fn drop(&mut self) {
+        if let Some(file) = &self.key_file {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 
@@ -565,6 +572,31 @@ mod tests {
             matches!(pulled, Err(GitError::NotFastForward(_))),
             "{pulled:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn ssh_key_file_is_removed_even_when_operation_is_dropped_midway() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let host = GitHost::new(dir.path());
+        let external = External {
+            url: "ssh://git@127.0.0.1:1/a.git",
+            key: Some("KEY"),
+        };
+        let key_files = || {
+            let files = std::fs::read_dir(dir.path().join(".keys")).unwrap();
+            files
+                .filter(|f| f.as_ref().unwrap().file_name() != "known_hosts")
+                .count()
+        };
+        let mut operation = Box::pin(host.external_branches(external));
+        assert!(operation.as_mut().now_or_never().is_none(), "git уже вышел");
+        assert_eq!(key_files(), 1);
+        drop(operation);
+        assert_eq!(key_files(), 0);
+        // И после обычного конца — здесь это отказ в соединении.
+        assert!(host.external_branches(external).await.is_err());
+        assert_eq!(key_files(), 0);
     }
 
     #[test]
