@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import {
+  PEOPLE_CHAT as CHAT,
   as,
   chatRow,
   messages,
@@ -13,10 +14,9 @@ import {
 } from './lib/ui';
 import { PROJECT } from './lib/stand';
 
-// Чат между людьми в двух браузерах — «Общий чат» сида (bob и alice, без
-// проекта: агенты здесь не отвечают). Всё, что пишет один, другой видит без
-// перезагрузки — через websocket Centrifugo.
-const CHAT = 'Общий чат';
+// Чат между людьми в двух браузерах — чат сида в проекте `mobile` (bob и alice
+// — члены его команды; агентов здесь никто не зовёт). Всё, что пишет один,
+// другой видит без перезагрузки — через websocket Centrifugo.
 const run = Date.now(); // уникальные тексты: повторный прогон без сида не спутает сообщения
 
 test('message from alice reaches bob live', async ({ browser }) => {
@@ -96,8 +96,8 @@ test('unread: a message in another chat shows in the list, opening the chat clea
   // Прочитать всё, что накопилось, и уйти из чата.
   await openChat(bob, CHAT);
   await expect(messages(bob).first()).toBeVisible();
-  await bob.goto('/chat');
-  const row = chatRow(bob, CHAT);
+  await openProjectChats(bob, CHAT.project);
+  const row = chatRow(bob, CHAT.title);
   await expect(row.getByTestId('unread')).toHaveCount(0);
 
   await openChat(alice, CHAT);
@@ -110,9 +110,9 @@ test('unread: a message in another chat shows in the list, opening the chat clea
 
   await row.click();
   await expect(messages(bob, `непрочитанное ${run}`)).toBeVisible();
-  await bob.goto('/chat');
-  await expect(chatRow(bob, CHAT)).toBeVisible();
-  await expect(chatRow(bob, CHAT).getByTestId('unread')).toHaveCount(0);
+  await openProjectChats(bob, CHAT.project);
+  await expect(chatRow(bob, CHAT.title)).toBeVisible();
+  await expect(chatRow(bob, CHAT.title).getByTestId('unread')).toHaveCount(0);
 });
 
 test('new chat: named after its first message, its owner closes it — then it is read-only', async ({ browser }) => {

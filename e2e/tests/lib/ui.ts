@@ -110,10 +110,13 @@ export async function openSessionChat(page: Page) {
   await expect(composer(page)).toBeVisible();
 }
 
-/** Открыть общий чат из боковой панели: он виден при любом проекте. */
-export async function openChat(page: Page, title: string) {
-  await page.goto('/chat');
-  await chatRow(page, title).click();
+/** Чат сида для переписки людей: проект `mobile`, без git и станций. */
+export const PEOPLE_CHAT = { project: 'mobile', title: 'Мобильный клиент' };
+
+/** Открыть чат проекта из боковой панели. */
+export async function openChat(page: Page, chat: { project: string; title: string }) {
+  await openProjectChats(page, chat.project);
+  await chatRow(page, chat.title).click();
   await expect(composer(page)).toBeVisible();
 }
 

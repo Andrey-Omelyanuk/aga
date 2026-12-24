@@ -1,6 +1,6 @@
 import { expect, test, type Page, type WebSocket } from '@playwright/test';
 import { onStation, restart, start, stop } from './lib/stand';
-import { agentReply, as, messages, openChat, openSessionChat, send } from './lib/ui';
+import { PEOPLE_CHAT, agentReply, as, messages, openChat, openSessionChat, send } from './lib/ui';
 
 // Устойчивость: поды Centrifugo, агент-рантайма, ядра и станции падают посреди работы.
 // Браузер и рантайм переподключаются сами, сообщения не теряются и не
@@ -35,8 +35,8 @@ function waitForReconnect(page: Page, timeoutMs: number): Promise<void> {
 test('Centrifugo restart: browsers reconnect, people keep chatting live', async ({ browser }) => {
   const alice = await as(browser, 'alice');
   const bob = await as(browser, 'bob');
-  await openChat(alice, 'Общий чат');
-  await openChat(bob, 'Общий чат');
+  await openChat(alice, PEOPLE_CHAT);
+  await openChat(bob, PEOPLE_CHAT);
 
   // Ждём, пока браузер bob заново подключится к Centrifugo: событие,
   // опубликованное до этого, браузер не получит (истории у канала нет).
@@ -91,7 +91,7 @@ test('agent runtime restart: the next mention is answered once, old ones are not
 
 test('core pod restart: chat history survives, people keep chatting', async ({ browser }) => {
   const alice = await as(browser, 'alice');
-  await openChat(alice, 'Общий чат');
+  await openChat(alice, PEOPLE_CHAT);
   await send(alice, `до рестарта ядра ${run}`);
   await expect(messages(alice, `до рестарта ядра ${run}`)).toBeVisible();
 
