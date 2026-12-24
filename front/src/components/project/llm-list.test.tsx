@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { LlmList, keyPatch } from './LlmList';
+import { keyPatch } from './connection';
+import { LlmList } from './LlmList';
 import { llmApi, type Llm } from '@/models/project';
 import { render } from '@/test/render';
 
