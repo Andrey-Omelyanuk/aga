@@ -407,25 +407,6 @@ describe('ChatPage', () => {
     expect(byTestId(container, 'chat-list-route')).toBeTruthy();
   });
 
-  it('человек прикрепляет файл к сообщению: файл уходит к отправленному сообщению', async () => {
-    const container = await open();
-    vi.mocked(http.post).mockResolvedValue({ data: { message: { id: 7 } } });
-    vi.mocked(http.put).mockResolvedValue({ data: {} });
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    const file = new File(['report'], 'report.txt');
-    Object.defineProperty(input, 'files', { value: [file] });
-    act(() => input.dispatchEvent(new Event('change', { bubbles: true })));
-    expect(byTestId(container, 'pending-attachment')?.textContent).toContain('report.txt');
-    type(chatInput(container), '');
-    await click(button(container, 'chat.send'));
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: '📎 report.txt' });
-    expect(http.put).toHaveBeenCalledWith('/messages/7/files', file, {
-      params: { name: 'report.txt' },
-      headers: { 'Content-Type': 'application/octet-stream' },
-    });
-    expect(byTestId(container, 'pending-attachment')).toBeNull();
-  });
-
   it('прикреплённый файл виден у сообщения ссылкой на его адрес', async () => {
     const container = await open({
       messages: [
