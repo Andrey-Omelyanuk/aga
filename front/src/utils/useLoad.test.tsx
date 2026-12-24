@@ -34,6 +34,28 @@ it('ответ устаревшего запроса не показываетс
   expect(page.text()).toBe('данные b');
 });
 
+it('при частых reload показан каждый свежий ответ, а более старый — нет', async () => {
+  const answers: ((v: string) => void)[] = [];
+  const load = () => new Promise<string>((resolve) => answers.push(resolve));
+  let reload = async () => {};
+  const Probe = () => {
+    const loaded = useLoad(load, []);
+    reload = loaded.reload;
+    return <>{loaded.data ?? 'загрузка'}</>;
+  };
+  const { container } = render(<Probe />);
+  const answer = (n: number) => act(async () => answers[n](`ответ ${n}`));
+  act(() => {
+    void reload();
+    void reload();
+  });
+  await answer(0);
+  expect(container.textContent).toBe('ответ 0');
+  await answer(2);
+  await answer(1);
+  expect(container.textContent).toBe('ответ 2');
+});
+
 it('при смене deps прежние данные убираются, с keep — остаются до ответа', async () => {
   for (const keep of [false, true]) {
     const page = setup(keep);

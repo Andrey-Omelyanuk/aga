@@ -5,7 +5,7 @@ import { NameForm } from '@/components/core/NameForm';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta } from '@/components/ui/card';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { Select } from '@/components/ui/select';
 import { projectApi, type Project, type Team } from '@/models/project';
 import { useAction } from '@/utils/useAction';
@@ -23,29 +23,22 @@ export interface ProjectGeneralProps {
  *  подтверждением; последнюю команду не убирают. */
 export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: ProjectGeneralProps) => {
   const { t } = useTranslation();
-  const { act } = useAction();
+  const { act } = useAction(onChanged);
   const [newTeam, setNewTeam] = useState('');
-  const [removing, setRemoving] = useState<Team | null>(null);
-  const [freezing, setFreezing] = useState(false);
   const own = teams.filter((tm) => project.team_ids.includes(tm.id));
   const candidates = teams.filter((tm) => !project.team_ids.includes(tm.id));
   const canEdit = isAdmin && !project.frozen;
 
-  const run = async (action: () => Promise<unknown>, ok: string, fail: string) => {
-    const done = await act(action, ok, fail);
-    if (done) onChanged();
-    return done;
-  };
   const rename = (name: string) =>
-    run(() => projectApi.rename(project.id, name), 'projects.renamed', 'projects.renameError');
+    act(() => projectApi.rename(project.id, name), 'projects.renamed', 'projects.renameError');
   const addTeam = () =>
-    void run(
+    void act(
       () => projectApi.addTeam(project.id, Number(newTeam)),
       'projects.teamAdded',
       'projects.teamChangeError',
     ).then((done) => done && setNewTeam(''));
   const setFrozen = (frozen: boolean) =>
-    run(
+    act(
       () => projectApi.setFrozen(project.id, frozen),
       frozen ? 'projects.frozenDone' : 'projects.unfrozenDone',
       'projects.freezeError',
@@ -76,9 +69,22 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
             <div key={tm.id} className="flex items-center gap-2 text-sm" data-testid="project-team">
               <Badge variant="info">{tm.name}</Badge>
               {canEdit && own.length > 1 && (
-                <Button variant="ghost" size="sm" onClick={() => setRemoving(tm)}>
+                <ConfirmButton
+                  variant="ghost"
+                  size="sm"
+                  dialogTitle={t('projects.teamRemoveTitle', { team: tm.name })}
+                  dialogMessage={t('projects.teamRemoveMessage')}
+                  confirmLabel={t('projects.removeTeam')}
+                  onConfirm={() =>
+                    act(
+                      () => projectApi.removeTeam(project.id, tm.id),
+                      'projects.teamRemoved',
+                      'projects.teamChangeError',
+                    )
+                  }
+                >
                   {t('projects.removeTeam')}
-                </Button>
+                </ConfirmButton>
               )}
             </div>
           ))}
@@ -110,42 +116,22 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
         <Card className="border-destructive/40">
           <CardMeta>{t('projects.freezing')}</CardMeta>
           <p className="my-2 text-sm">{t('projects.freezeHint')}</p>
-          <Button
-            variant="outline"
-            onClick={() => (project.frozen ? void setFrozen(false) : setFreezing(true))}
-          >
-            {project.frozen ? t('projects.unfreeze') : t('projects.freeze')}
-          </Button>
+          {project.frozen ? (
+            <Button variant="outline" onClick={() => void setFrozen(false)}>
+              {t('projects.unfreeze')}
+            </Button>
+          ) : (
+            <ConfirmButton
+              variant="outline"
+              dialogTitle={t('projects.freezeConfirmTitle', { name: project.name })}
+              dialogMessage={t('projects.freezeHint')}
+              confirmLabel={t('projects.freeze')}
+              onConfirm={() => setFrozen(true)}
+            >
+              {t('projects.freeze')}
+            </ConfirmButton>
+          )}
         </Card>
-      )}
-
-      {removing && (
-        <ConfirmDialog
-          title={t('projects.teamRemoveTitle', { team: removing.name })}
-          message={t('projects.teamRemoveMessage')}
-          confirmLabel={t('projects.removeTeam')}
-          onConfirm={() => {
-            setRemoving(null);
-            void run(
-              () => projectApi.removeTeam(project.id, removing.id),
-              'projects.teamRemoved',
-              'projects.teamChangeError',
-            );
-          }}
-          onCancel={() => setRemoving(null)}
-        />
-      )}
-      {freezing && (
-        <ConfirmDialog
-          title={t('projects.freezeConfirmTitle', { name: project.name })}
-          message={t('projects.freezeHint')}
-          confirmLabel={t('projects.freeze')}
-          onConfirm={() => {
-            setFreezing(false);
-            void setFrozen(true);
-          }}
-          onCancel={() => setFreezing(false)}
-        />
       )}
     </>
   );

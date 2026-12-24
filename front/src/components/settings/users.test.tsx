@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
-import { UserDetails, UserList } from './PersonnelPanel';
+import { UserDetails, UserList, type UserDetailsProps, type UserListProps } from './PersonnelPanel';
 import { User } from '@/models/core';
-import { Agent, type CatalogItem, type Llm, type McpServer } from '@/models/project';
+import { Agent, type Llm, type McpServer } from '@/models/project';
 import http from '@/services/http';
-import { field, press, render, type } from '@/test/render';
+import { click, field, press, render, type } from '@/test/render';
 
 vi.mock('@/services/http', () => ({
   default: {
@@ -20,150 +19,127 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-function user(id: number, name: string, kind: string, active = true): User {
-  const u = new User();
-  u.id = id;
-  u.name = name;
-  u.kind = kind;
-  u.active = active;
-  return u;
-}
+const alice = new User({ id: 2, name: 'alice', kind: 'human', active: true });
+const coder = new User({ id: 4, name: 'coder', kind: 'bot', active: true });
+const carol = new User({ id: 6, name: 'carol', kind: 'human', active: false });
 
-function agent(id: number, userId: number, userName: string, enabled = true): Agent {
-  const a = new Agent();
-  a.id = id;
-  a.user_id = userId;
-  a.user_name = userName;
-  a.description = 'Правила бота';
-  a.max_iterations = 5;
-  a.llm_id = null;
-  a.skills = ['review'];
-  a.mcp = ['gh'];
-  a.enabled = enabled;
-  a.is_admin = false;
-  return a;
-}
+const agentOf = (id: number, user: User, enabled = true) =>
+  new Agent({
+    id,
+    user_id: user.id,
+    user_name: user.name,
+    description: 'Правила бота',
+    max_iterations: 5,
+    llm_id: null,
+    skills: ['review'],
+    mcp: ['gh'],
+    enabled,
+    is_admin: false,
+  });
+const botAgent = agentOf(1, coder);
+const aliceAgentDisabled = agentOf(2, alice, false);
+const aliceAgentEnabled = agentOf(3, alice);
 
-const users = [user(2, 'alice', 'human'), user(4, 'coder', 'bot'), user(6, 'carol', 'human', false)];
-const botAgent = agent(1, 4, 'coder');
-const aliceAgentDisabled = agent(2, 2, 'alice', false);
-const aliceAgentEnabled = agent(3, 2, 'alice', true);
+const newAgentOf = (userId: number) => ({
+  user_id: userId,
+  description: '',
+  max_iterations: 3,
+  llm_id: null,
+  skills: [],
+  mcp: [],
+  enabled: true,
+});
 
 const buttonTexts = (container: HTMLElement) =>
   Array.from(container.querySelectorAll('button')).map((b) => b.textContent);
 
 describe('users list', () => {
-  it('shows people and bots: the bot is marked, the deactivated one too; click selects', () => {
-    const onSelect = vi.fn();
-    const { container } = render(
+  const showList = (props: Partial<UserListProps>) =>
+    render(
       <UserList
-        users={users}
+        users={[alice, coder, carol]}
         selectedId={null}
-        onSelect={onSelect}
+        onSelect={() => {}}
         isAdmin={false}
         onChanged={() => {}}
+        {...props}
       />,
-    );
-    const cards = Array.from(container.querySelectorAll('[data-testid="user"]'));
+    ).container;
+
+  it('shows people and bots: the bot is marked, the deactivated one too; click selects', async () => {
+    const onSelect = vi.fn();
+    const cards = showList({ onSelect }).querySelectorAll('[data-testid="user"]');
     expect(cards.length).toBe(3);
     expect(cards[1].querySelector('[data-testid="bot-icon"]')).not.toBeNull();
     expect(cards[0].querySelector('[data-testid="bot-icon"]')).toBeNull();
     expect(cards[2].textContent).toContain('users.inactive');
-    act(() => cards[1].dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await click(cards[1]);
     expect(onSelect).toHaveBeenCalledWith(4);
   });
 
   it('админ создаёт бота', async () => {
     const onChanged = vi.fn();
-    const { container } = render(
-      <UserList
-        users={users}
-        selectedId={null}
-        onSelect={() => {}}
-        isAdmin
-        onChanged={onChanged}
-      />,
-    );
-    const input = container.querySelector<HTMLInputElement>('input[aria-label="users.newBotName"]')!;
-    type(input, 'helper');
+    const container = showList({ isAdmin: true, onChanged });
+    type(field(container, 'users.newBotName'), 'helper');
     await press(container, 'users.createBot');
     expect(http.post).toHaveBeenCalledWith('/users', { name: 'helper' });
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it('участник бота не создаёт и пользователя не деактивирует', () => {
-    const { container } = render(
-      <UserList
-        users={users}
-        selectedId={null}
-        onSelect={() => {}}
-        isAdmin={false}
-        onChanged={() => {}}
-      />,
-    );
+  it('админ заводит человека с паролем, форма очищается', async () => {
+    const onChanged = vi.fn();
+    const container = showList({ isAdmin: true, onChanged });
+    type(field(container, 'users.newUserName'), ' dave ');
+    type(field(container, 'users.newUserPassword'), 'dave pass');
+    await press(container, 'users.createUser');
+    expect(http.post).toHaveBeenCalledWith('/users/local', { name: 'dave', password: 'dave pass' });
+    expect(onChanged).toHaveBeenCalled();
+    expect(field(container, 'users.newUserName').value).toBe('');
+    expect(field(container, 'users.newUserPassword').value).toBe('');
+  });
+
+  it('участник никого не заводит: в списке только пользователи', () => {
+    const container = showList({});
     expect(container.querySelector('input')).toBeNull();
-    const labels = buttonTexts(container);
-    expect(labels).not.toContain('users.createUser');
-    expect(labels).not.toContain('users.createBot');
-    expect(labels).not.toContain('users.deactivate');
-    expect(labels).not.toContain('users.activate');
+    expect(container.querySelectorAll('button:not([data-testid="user"])')).toHaveLength(0);
   });
 });
 
 describe('user details', () => {
-  const skills: CatalogItem[] = [{ id: 1, name: 'review', content: 'чеклист', deleted: false }];
-  const connections = [{ id: 1, name: 'ollama-local' }] as Llm[];
-  const mcpServers = [{ id: 1, name: 'gh', transport: 'http' }] as McpServer[];
+  /** Детали пользователя глазами админа (id 3), который не он сам. */
+  const show = (props: Partial<UserDetailsProps> & { user: User }) =>
+    render(
+      <UserDetails
+        agent={null}
+        skills={[{ id: 1, name: 'review', content: 'чеклист', deleted: false }]}
+        connections={[{ id: 1, name: 'ollama-local' }] as Llm[]}
+        mcpServers={[{ id: 1, name: 'gh', transport: 'http' }] as McpServer[]}
+        isAdmin
+        meId={3}
+        onChanged={() => {}}
+        {...props}
+      />,
+    ).container;
 
   it('админ деактивирует и активирует пользователя', async () => {
     const onChanged = vi.fn();
-    const { container } = render(
-      <UserDetails
-        user={users[0]}
-        agent={null}
-        skills={skills}
-        connections={connections}
-        mcpServers={mcpServers}
-        isAdmin
-        meId={3}
-        onChanged={onChanged}
-      />,
-    );
+    const container = show({ user: alice, onChanged });
     expect(container.textContent).not.toContain('users.botAgent');
     await press(container, 'users.deactivate');
     expect(http.post).toHaveBeenCalledWith('/users/2/active', { active: false });
     expect(onChanged).toHaveBeenCalled();
+    await press(show({ user: carol }), 'users.activate');
+    expect(http.post).toHaveBeenCalledWith('/users/6/active', { active: true });
   });
 
   it('бот: в деталях настраивается агент (скиллы, описание) и выключается', async () => {
     const onChanged = vi.fn();
-    const bot = users[1];
-    const { container } = render(
-      <UserDetails
-        user={bot}
-        agent={botAgent}
-        skills={skills}
-        connections={connections}
-        mcpServers={mcpServers}
-        isAdmin
-        meId={3}
-        onChanged={onChanged}
-      />,
-    );
-    const text = container.textContent ?? '';
-    expect(text).toContain('users.botAgent');
-    expect(text).toContain('agents.on');
-    expect(text).toContain('Правила бота');
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="skill review"]')?.checked).toBe(
-      true,
-    );
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="MCP gh"]')?.checked).toBe(
-      true,
-    );
-    expect(
-      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="agents.rulesPlaceholder"]')
-        ?.value,
-    ).toBe('Правила бота');
+    const container = show({ user: coder, agent: botAgent, onChanged });
+    expect(container.textContent).toContain('users.botAgent');
+    expect(container.textContent).toContain('agents.on');
+    expect(field(container, 'skill review').checked).toBe(true);
+    expect(field(container, 'MCP gh').checked).toBe(true);
+    expect(field(container, 'agents.rulesPlaceholder').value).toBe('Правила бота');
 
     await press(container, 'agents.turnOff');
     expect(http.post).toHaveBeenCalledWith('/agents/1/enabled', { enabled: false });
@@ -172,159 +148,53 @@ describe('user details', () => {
 
   it('бот без агента: админ привязывает агента', async () => {
     const onChanged = vi.fn();
-    const bot = user(7, 'helper', 'bot');
-    const { container } = render(
-      <UserDetails
-        user={bot}
-        agent={null}
-        skills={skills}
-        connections={connections}
-        mcpServers={mcpServers}
-        isAdmin
-        meId={3}
-        onChanged={onChanged}
-      />,
-    );
+    const helper = new User({ id: 7, name: 'helper', kind: 'bot', active: true });
+    const container = show({ user: helper, onChanged });
     expect(container.textContent).toContain('users.noAgent');
     await press(container, 'users.bindAgent');
-    expect(http.post).toHaveBeenCalledWith('/agents', {
-      user_id: 7,
-      description: '',
-      max_iterations: 3,
-      llm_id: null,
-      skills: [],
-      mcp: [],
-      enabled: true,
-    });
+    expect(http.post).toHaveBeenCalledWith('/agents', newAgentOf(7));
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it('участник видит настройки бота только для просмотра, без выключателей', () => {
-    const bot = users[1];
-    const { container } = render(
-      <UserDetails
-        user={bot}
-        agent={botAgent}
-        skills={skills}
-        connections={connections}
-        mcpServers={mcpServers}
-        isAdmin={false}
-        meId={2}
-        onChanged={() => {}}
-      />,
-    );
-    const labels = buttonTexts(container);
-    expect(labels).not.toContain('agents.turnOff');
-    expect(labels).not.toContain('agents.turnOn');
-    expect(labels).not.toContain('agents.makeAdmin');
-    expect(labels).not.toContain('users.deactivate');
-    expect(labels).not.toContain('agents.save');
+  it('участник видит настройки бота только для просмотра, без кнопок', () => {
+    const container = show({ user: coder, agent: botAgent, isAdmin: false, meId: 2 });
+    expect(buttonTexts(container)).toEqual([]);
     expect(container.querySelector('fieldset')?.disabled).toBe(true);
   });
 
   it('человек привязывает и настраивает своего агента сам, без админа', async () => {
-    const onChanged = vi.fn();
-    const alice = users[0];
-    const none = render(
-      <UserDetails
-        user={alice}
-        agent={null}
-        skills={skills}
-        connections={connections}
-        mcpServers={mcpServers}
-        isAdmin={false}
-        meId={2}
-        onChanged={onChanged}
-      />,
-    );
-    expect(none.container.textContent).toContain('users.agent');
-    await press(none.container, 'users.bindAgent');
-    expect(http.post).toHaveBeenCalledWith('/agents', {
-      user_id: 2,
-      description: '',
-      max_iterations: 3,
-      llm_id: null,
-      skills: [],
-      mcp: [],
-      enabled: true,
-    });
+    const own = { user: alice, isAdmin: false, meId: 2 };
+    const none = show(own);
+    expect(none.textContent).toContain('users.agent');
+    await press(none, 'users.bindAgent');
+    expect(http.post).toHaveBeenCalledWith('/agents', newAgentOf(2));
 
-    const own = render(
-      <UserDetails
-        user={alice}
-        agent={aliceAgentDisabled}
-        skills={skills}
-        connections={connections}
-        mcpServers={mcpServers}
-        isAdmin={false}
-        meId={2}
-        onChanged={onChanged}
-      />,
-    );
-    expect(own.container.querySelector('fieldset')?.disabled).toBe(false);
-    expect(buttonTexts(own.container)).toContain('agents.save');
-    expect(buttonTexts(own.container)).toContain('agents.turnOn');
-    expect(buttonTexts(own.container)).not.toContain('agents.makeAdmin');
+    const container = show({ ...own, agent: aliceAgentDisabled });
+    expect(container.querySelector('fieldset')?.disabled).toBe(false);
+    expect(buttonTexts(container)).toEqual(['agents.turnOn', 'agents.save']);
   });
 
   it('админ выключает агента человека, но не включает и не настраивает', () => {
-    const alice = users[0];
-    const enabled = render(
-      <UserDetails
-        user={alice}
-        agent={aliceAgentEnabled}
-        skills={skills}
-        connections={connections}
-        mcpServers={mcpServers}
-        isAdmin
-        meId={3}
-        onChanged={() => {}}
-      />,
-    );
-    expect(buttonTexts(enabled.container)).toContain('agents.turnOff');
-    expect(buttonTexts(enabled.container)).not.toContain('agents.save');
-    expect(enabled.container.querySelector('fieldset')?.disabled).toBe(true);
+    const enabled = show({ user: alice, agent: aliceAgentEnabled });
+    expect(buttonTexts(enabled)).toContain('agents.turnOff');
+    expect(buttonTexts(enabled)).not.toContain('agents.save');
+    expect(enabled.querySelector('fieldset')?.disabled).toBe(true);
 
-    const disabled = render(
-      <UserDetails
-        user={alice}
-        agent={aliceAgentDisabled}
-        skills={skills}
-        connections={connections}
-        mcpServers={mcpServers}
-        isAdmin
-        meId={3}
-        onChanged={() => {}}
-      />,
-    );
-    expect(buttonTexts(disabled.container)).not.toContain('agents.turnOn');
-    expect(buttonTexts(disabled.container)).not.toContain('agents.turnOff');
-    expect(disabled.container.textContent).toContain('agents.off');
+    const disabled = show({ user: alice, agent: aliceAgentDisabled });
+    expect(buttonTexts(disabled)).not.toContain('agents.turnOn');
+    expect(buttonTexts(disabled)).not.toContain('agents.turnOff');
+    expect(disabled.textContent).toContain('agents.off');
   });
 
   it('пароль меняет только админ и только человеку: у бота входа нет', async () => {
-    const show = (u: User, isAdmin: boolean) =>
-      render(
-        <UserDetails
-          user={u}
-          agent={null}
-          skills={skills}
-          connections={connections}
-          mcpServers={mcpServers}
-          isAdmin={isAdmin}
-          meId={2}
-          onChanged={() => {}}
-        />,
-      ).container;
-    const [alice, bot] = users;
-    expect(field(show(alice, false), 'users.newPassword')).toBeNull();
-    expect(field(show(bot, true), 'users.newPassword')).toBeNull();
+    expect(field(show({ user: alice, isAdmin: false }), 'users.newPassword')).toBeNull();
+    expect(field(show({ user: coder }), 'users.newPassword')).toBeNull();
 
-    const admin = show(alice, true);
+    const admin = show({ user: alice });
     // Пробелы — часть пароля, их не обрезаем.
-    type(field(admin, 'users.newPassword')!, ' new pass ');
+    type(field(admin, 'users.newPassword'), ' new pass ');
     await press(admin, 'users.setPassword');
     expect(http.post).toHaveBeenCalledWith('/users/2/password', { password: ' new pass ' });
-    expect(field(admin, 'users.newPassword')!.value).toBe('');
+    expect(field(admin, 'users.newPassword').value).toBe('');
   });
 });

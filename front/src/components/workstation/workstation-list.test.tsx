@@ -28,9 +28,10 @@ describe('WorkstationList', () => {
       (container.querySelector('[data-testid="station-4"]') as HTMLButtonElement).click();
     });
     expect(onSelect).toHaveBeenCalledWith(4);
-    // Держателя, гостей и кнопок освобождения в списке нет.
-    expect(container.textContent).not.toContain('workstations.holder');
-    expect(container.textContent).not.toContain('workstations.guest');
-    expect(container.textContent).not.toContain('workstations.free_action');
+    // Кнопок управления нет: каждая кнопка списка — выбор станции.
+    expect([...container.querySelectorAll('button')].map((b) => b.dataset.testid)).toEqual([
+      'station-3',
+      'station-4',
+    ]);
   });
 });

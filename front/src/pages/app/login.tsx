@@ -4,7 +4,7 @@ import { observer } from 'mobx-react-lite';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
-import { Input } from '@/components/ui/input';
+import { Field } from '@/components/ui/Field';
 import me from '@/services/me';
 
 /** Отправка формы входа: повторный клик не уходит, отказ — текстом под полями. */
@@ -25,26 +25,6 @@ function useSubmit() {
   };
   return { error, setError, busy, submit };
 }
-
-interface FieldProps {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  autoComplete: string;
-  type?: string;
-  autoFocus?: boolean;
-}
-
-const Field = ({ label, onChange, type = 'text', ...rest }: FieldProps) => (
-  <Input
-    className="flex-none"
-    type={type}
-    placeholder={label}
-    aria-label={label}
-    onChange={(e) => onChange(e.target.value)}
-    {...rest}
-  />
-);
 
 const FormError = ({ text }: { text: string | null }) =>
   text && (

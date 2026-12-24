@@ -23,44 +23,41 @@ beforeEach(() => {
 // Модели mobx-model-ui кэшируются по id — каждой команде теста свой id.
 let nextId = 1;
 
-function team(name = 'core'): Team {
-  const t = new Team();
-  t.id = nextId++;
-  t.name = name;
-  t.members = [
-    { user_id: 3, name: 'bob', kind: 'human' },
-    { user_id: 2, name: 'alice', kind: 'human' },
-    { user_id: 4, name: 'coder', kind: 'bot' },
-  ];
-  t.projects = [
-    { id: 1, name: 'backend' },
-    { id: 2, name: 'mobile' },
-  ];
-  return t;
-}
+const team = () =>
+  new Team({
+    id: nextId++,
+    name: 'core',
+    members: [
+      { user_id: 3, name: 'bob', kind: 'human' },
+      { user_id: 2, name: 'alice', kind: 'human' },
+      { user_id: 4, name: 'coder', kind: 'bot' },
+    ],
+    projects: [
+      { id: 1, name: 'backend' },
+      { id: 2, name: 'mobile' },
+    ],
+  });
 
-function teamUi(): Team {
-  const t = team('ui');
-  t.members = [
-    { user_id: 2, name: 'alice', kind: 'human' },
-    { user_id: 6, name: 'carol', kind: 'human' },
-  ];
-  t.projects = [{ id: 3, name: 'mobx-model-ui' }];
-  return t;
-}
+const teamUi = () =>
+  new Team({
+    id: nextId++,
+    name: 'ui',
+    members: [
+      { user_id: 2, name: 'alice', kind: 'human' },
+      { user_id: 6, name: 'carol', kind: 'human' },
+    ],
+    projects: [{ id: 3, name: 'mobx-model-ui' }],
+  });
 
 const teamRows = (container: HTMLElement) =>
   Array.from(container.querySelectorAll('[data-testid="team"]'));
 
-function user(id: number, name: string, kind = 'human'): User {
-  const u = new User();
-  u.id = id;
-  u.name = name;
-  u.kind = kind;
-  return u;
-}
-
-const users = [user(2, 'alice'), user(3, 'bob'), user(4, 'coder', 'bot'), user(6, 'carol')];
+const users = [
+  { id: 2, name: 'alice', kind: 'human' },
+  { id: 3, name: 'bob', kind: 'human' },
+  { id: 4, name: 'coder', kind: 'bot' },
+  { id: 6, name: 'carol', kind: 'human' },
+].map((u) => new User(u));
 
 const history: TeamHistoryEntry[] = [
   { id: 1, action: 'added', user_id: 3, user_name: 'bob', actor_id: 3, actor_name: 'bob', created_at: '2026-12-05T09:00:00Z' },
@@ -161,15 +158,16 @@ describe('teams page', () => {
   });
 
   it('у членов команды нет ролей, есть только членство', async () => {
-    const list = render(
-      <TeamList teams={[team()]} selectedId={null} onSelect={() => {}} onChanged={() => {}} canCreate />,
-    );
-    expect(list.container.textContent).not.toContain('teams.role');
-    const editor = await renderEditor(true);
-    // Ни показа роли, ни выбора роли — ни у членов, ни у нового.
-    expect(editor.container.textContent).not.toContain('teams.role');
-    expect(editor.container.querySelectorAll('select').length).toBe(1);
-    expect(editor.container.querySelectorAll('[data-testid="team-member"]').length).toBe(3);
+    const { container } = await renderEditor(true);
+    // В строке члена — только имя (у бота со значком) и «убрать», единственный
+    // выбор — кого добавить.
+    const members = [...container.querySelectorAll('[data-testid="team-member"]')];
+    expect(members.map((m) => m.textContent)).toEqual([
+      '@bobteams.removeMember',
+      '@aliceteams.removeMember',
+      '@coderusers.botteams.removeMember',
+    ]);
+    expect(container.querySelectorAll('select').length).toBe(1);
   });
 
   it('админ добавляет и убирает членов; участник не меняет состав команды, даже своей', async () => {

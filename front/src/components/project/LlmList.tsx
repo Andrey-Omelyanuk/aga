@@ -33,8 +33,11 @@ const draftOf = (llm?: Llm) => ({
 
 const LlmForm = ({ llm, onSaved, onCancel }: LlmFormProps) => {
   const { t } = useTranslation();
-  const { act } = useAction();
   const [draft, setDraft] = useState(() => draftOf(llm));
+  const { act } = useAction(() => {
+    setDraft(draftOf(llm));
+    onSaved();
+  });
   const change = (patch: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...patch }));
 
   const payload = {
@@ -49,14 +52,10 @@ const LlmForm = ({ llm, onSaved, onCancel }: LlmFormProps) => {
     temperature: llm?.temperature ?? null,
   };
 
-  const save = async () => {
-    const done = llm
-      ? await act(() => llmApi.update(llm.id, payload), 'config.connectionSaved', 'config.connectionSaveFailed')
-      : await act(() => llmApi.create(payload), 'config.connectionCreated', 'config.connectionCreateFailed');
-    if (!done) return;
-    setDraft(draftOf(llm));
-    onSaved();
-  };
+  const save = () =>
+    llm
+      ? act(() => llmApi.update(llm.id, payload), 'config.connectionSaved', 'config.connectionSaveFailed')
+      : act(() => llmApi.create(payload), 'config.connectionCreated', 'config.connectionCreateFailed');
 
   return (
     <ConnectionForm
@@ -108,14 +107,11 @@ const LlmForm = ({ llm, onSaved, onCancel }: LlmFormProps) => {
  *  Менять настройки может только админ (`canEdit`), остальные видят список. */
 export const LlmList = observer(({ connections, onChanged, canEdit = false }: LlmListProps) => {
   const { t } = useTranslation();
-  const { act } = useAction();
+  const { act } = useAction(onChanged);
   const defaultId = connections.find((c) => c.is_default)?.id;
 
-  const run = async (action: () => Promise<unknown>, ok: string, fail: string) => {
-    if (await act(action, ok, fail)) onChanged();
-  };
   const setDefault = (id: string) =>
-    run(
+    act(
       () => llmApi.setDefault(id ? Number(id) : null),
       'config.defaultLlmUpdated',
       'config.defaultLlmUpdateFailed',
@@ -163,7 +159,7 @@ export const LlmList = observer(({ connections, onChanged, canEdit = false }: Ll
           }
           hasKey={c.has_api_key}
           canEdit={canEdit}
-          onRemove={() => run(() => llmApi.remove(c.id), 'config.connectionDeleted', 'config.connectionDeleteFailed')}
+          onRemove={() => act(() => llmApi.remove(c.id), 'config.connectionDeleted', 'config.connectionDeleteFailed')}
           form={(close) => (
             <LlmForm
               llm={c}

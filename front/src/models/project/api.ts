@@ -75,6 +75,9 @@ export const agentApi = {
   setAdmin: (id: number, admin: boolean) => http.post(`/agents/${id}/admin`, { admin }),
 };
 
+const varUrl = (id: number, secret: boolean, name: string) =>
+  `/projects/${id}/${secret ? 'secrets' : 'env'}/${encodeURIComponent(name)}`;
+
 export const projectApi = {
   /** Создать проект с командой, где состоит автор (админу — любая). */
   create: async (name: string, teamId: number) =>
@@ -114,16 +117,11 @@ export const projectApi = {
   apps: async (id: number): Promise<ProjectApp[]> => (await http.get(`/projects/${id}/apps`)).data,
   /** Заморозить или разморозить проект: только админ. */
   setFrozen: (id: number, frozen: boolean) => http.post(`/projects/${id}/frozen`, { frozen }),
-  /** Задать и удалить переменную: член команды проекта. */
-  setVariable: async (id: number, name: string, value: string): Promise<EnvChanged> =>
-    (await http.put(`/projects/${id}/env/${encodeURIComponent(name)}`, { value })).data,
-  deleteVariable: async (id: number, name: string): Promise<EnvChanged> =>
-    (await http.delete(`/projects/${id}/env/${encodeURIComponent(name)}`)).data,
-  /** Задать и удалить секрет: только админ. */
-  setSecret: async (id: number, name: string, value: string): Promise<EnvChanged> =>
-    (await http.put(`/projects/${id}/secrets/${encodeURIComponent(name)}`, { value })).data,
-  deleteSecret: async (id: number, name: string): Promise<EnvChanged> =>
-    (await http.delete(`/projects/${id}/secrets/${encodeURIComponent(name)}`)).data,
+  /** Задать и удалить переменную (член команды проекта) или секрет (только админ). */
+  setVar: async (id: number, secret: boolean, name: string, value: string): Promise<EnvChanged> =>
+    (await http.put(varUrl(id, secret, name), { value })).data,
+  deleteVar: async (id: number, secret: boolean, name: string): Promise<EnvChanged> =>
+    (await http.delete(varUrl(id, secret, name))).data,
 };
 
 /** Переменная или секрет проекта: значение секрета ядро отдаёт только админу. */
@@ -195,8 +193,8 @@ export interface ProjectHistoryEntry {
 
 export const userApi = {
   /** Завести человека для локального входа (только админ): логин и пароль. */
-  createUser: async (name: string, password: string, isSuperUser = false) =>
-    (await http.post<User>('/users/local', { name, password, is_super_user: isSuperUser })).data,
+  createUser: async (name: string, password: string) =>
+    (await http.post<User>('/users/local', { name, password })).data,
   /** Завести бота (только админ): пользователь без входа, имя уникально. */
   createBot: async (name: string) => (await http.post<User>('/users', { name })).data,
   /** Активировать или деактивировать пользователя (только админ). */

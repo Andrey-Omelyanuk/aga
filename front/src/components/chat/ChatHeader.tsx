@@ -1,8 +1,7 @@
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { chatApi, type Chat } from '@/models/chat';
 import me from '@/services/me';
 import { useAction } from '@/utils/useAction';
@@ -21,17 +20,11 @@ export interface ChatHeaderProps {
 /** Шапка чата: название, проект, участники; владельцу и админу — «Закрыть». */
 export const ChatHeader = observer(({ chat, projectName, onBack, onChanged }: ChatHeaderProps) => {
   const { t } = useTranslation();
-  const { act } = useAction();
-  const [confirming, setConfirming] = useState(false);
+  const { act } = useAction(onChanged);
   const closed = chat.state !== 'OPEN';
   const canClose =
     !closed && !!me.user && (me.user.is_super_user || chat.created_by_id === me.user.id);
   const people = chat.participants ?? [];
-
-  const close = async () => {
-    setConfirming(false);
-    if (await act(() => chatApi.close(chat.id), null, 'chat.closeFailed')) onChanged();
-  };
 
   return (
     <header className="flex min-h-14 items-center gap-3 border-b border-border px-4 py-2">
@@ -68,18 +61,16 @@ export const ChatHeader = observer(({ chat, projectName, onBack, onChanged }: Ch
         </div>
       )}
       {canClose && (
-        <Button variant="outline" size="sm" className="shrink-0" onClick={() => setConfirming(true)}>
-          {t('chat.closeChat')}
-        </Button>
-      )}
-      {confirming && (
-        <ConfirmDialog
-          title={t('chat.closeConfirmTitle')}
-          message={t('chat.closeConfirmMessage')}
+        <ConfirmButton
+          variant="outline"
+          size="sm"
+          dialogTitle={t('chat.closeConfirmTitle')}
+          dialogMessage={t('chat.closeConfirmMessage')}
           confirmLabel={t('chat.closeChat')}
-          onConfirm={() => void close()}
-          onCancel={() => setConfirming(false)}
-        />
+          onConfirm={() => act(() => chatApi.close(chat.id), null, 'chat.closeFailed')}
+        >
+          {t('chat.closeChat')}
+        </ConfirmButton>
       )}
     </header>
   );

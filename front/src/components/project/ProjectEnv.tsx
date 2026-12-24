@@ -205,17 +205,9 @@ export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: Projec
     return done;
   };
   const save = (secret: boolean, name: string, value: string) =>
-    change(
-      () => (secret ? projectApi.setSecret : projectApi.setVariable)(projectId, name, value),
-      'projects.varSaved',
-      'projects.varError',
-    );
+    change(() => projectApi.setVar(projectId, secret, name, value), 'projects.varSaved', 'projects.varError');
   const remove = (secret: boolean, name: string) =>
-    change(
-      () => (secret ? projectApi.deleteSecret : projectApi.deleteVariable)(projectId, name),
-      'projects.varDeleted',
-      'projects.varDeleteError',
-    );
+    change(() => projectApi.deleteVar(projectId, secret, name), 'projects.varDeleted', 'projects.varDeleteError');
 
   const leftovers = stations.flatMap((s) =>
     s.vars.filter((v) => v.state === 'deleted').map((v) => ({ station: s.workstation_id, name: v.name })),

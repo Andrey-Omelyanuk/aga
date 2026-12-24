@@ -5,8 +5,8 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
 import { ChatList } from '@/components/chat/ChatList';
-import { SelectInput } from '@/components/core/inputs/SelectInput';
 import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
 import { SettingsMenu } from './SettingsMenu';
@@ -66,16 +66,22 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
           в настройках — кнопка сворачивания справа. */}
       <div className={cn('flex items-center gap-1.5 border-b border-border p-2', collapsed && 'justify-center')}>
         {chatListMode && !collapsed && (
-          <div className="min-w-0 flex-1">
-            <SelectInput
-              input={activeProject}
-              optionKey={(p) => String(p.id)}
-              optionLabel={(p) => p.name}
-              emptyLabel={t('chat.selectProject')}
-              disabled={!hasProjects}
-              className="w-full min-w-0"
-            />
-          </div>
+          <Select
+            className="min-w-0 flex-1 text-muted-foreground"
+            value={String(activeProject.value ?? '')}
+            onChange={(e) => {
+              if (e.target.value) activeProject.setFromString(e.target.value);
+              else activeProject.set(undefined);
+            }}
+            disabled={!hasProjects}
+          >
+            <option value="">{t('chat.selectProject')}</option>
+            {activeProject.options.items.map((p) => (
+              <option key={p.id} value={String(p.id)}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
         )}
         {!chatListMode && !collapsed && (
           <>

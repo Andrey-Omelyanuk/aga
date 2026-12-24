@@ -8,7 +8,6 @@ export interface ChatMessage {
   body: string;
   author_id: number;
   created_at: string;
-  share_of_id: number | null;
   /** Заголовок нити: живёт на первом сообщении нити. */
   title?: string | null;
   /** Копия сообщения нити в родительском чате: ссылка на сообщение, от
@@ -17,8 +16,6 @@ export interface ChatMessage {
   /** Скрытая часть — заметка, по умолчанию свёрнутая. Заполняется
    *  сокращениями (`/имя`), вводом не задаётся. */
   hidden?: string | null;
-  /** Кто переслал сообщение (у копии-шара). */
-  shared_by_id?: number | null;
   /** Сообщение, на которое отвечают. */
   parent_id?: number | null;
   /** Вид: 'text' — реплика, 'step' — шаг работы агента (команда в теле, вывод
@@ -28,9 +25,6 @@ export interface ChatMessage {
   pending_question?: boolean;
   /** Источник: 'user' — набрано человеком, 'agent' — ответ агента от имени автора. */
   origin?: string;
-  /** Артефакты сообщения (итог агента и т.п.) — приходят в детали чата
-   *  (`GET /chats/:id`), отдельного запроса на сообщение нет. */
-  artifacts?: ChatArtifact[];
   /** Файлы, прикреплённые к сообщению (из файлов корневого чата). */
   files?: CoreFile[];
 }
@@ -38,15 +32,8 @@ export interface ChatMessage {
 export interface ChatParticipant {
   id: number;
   name: string;
-  /** Вид участника: 'human' (человек) или 'bot' (бот — у имени значок).
-   *  Устаревший вид 'agent' подсказка по «@» не предлагает. */
+  /** Вид участника: 'human' (человек) или 'bot' (бот — у имени значок). */
   kind?: string;
-}
-
-export interface ChatArtifact {
-  title?: string;
-  kind?: string;
-  content?: string;
 }
 
 /** Нить — дочерний чат, привязанный к сообщению (start_message_id). Заголовок

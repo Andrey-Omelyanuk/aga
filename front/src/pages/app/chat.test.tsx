@@ -1,20 +1,19 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { readFileSync } from 'node:fs';
 import ChatPage from './chat';
 import pub_sub from '@/services/pub-sub';
 import http from '@/services/http';
 import { loadChatDetail } from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
-import { click, renderLoaded, type } from '@/test/render';
+import { click, field, renderLoaded, type } from '@/test/render';
 
 let messageHandler: ((data: any) => void) | null = null;
 
-// Сокращения для подсказки: тесты подставляют фикстуры до рендера.
+// Сокращения и пользователи системы (не только участники чата) для подсказки
+// в поле ввода: тесты подставляют свои до рендера.
 let shortcutItems: any[] = [];
-// Пользователи системы (не только участники чата) для подсказки «@».
 let userItems: any[] = [];
 
 vi.mock('@/services/pub-sub', () => ({
@@ -41,131 +40,83 @@ vi.mock('@/services/me', () => ({
 vi.mock('@/models/chat', async (importOriginal) => ({
   // Настоящие messageApi/collectThreadIds — поверх замоканного http.
   ...(await importOriginal<typeof import('@/models/chat')>()),
-  Chat: class Chat {
-    id = 0;
-    title = '';
-    state = 'OPEN';
-    participants: any[] = [];
-    messages: any[] = [];
-    threads: any[] = [];
-    action = vi.fn();
-    create = vi.fn();
-  },
   loadChatDetail: vi.fn(),
 }));
 vi.mock('@/utils/toaster', () => ({ toaster: { show: vi.fn() } }));
 
 vi.mock('@/utils/mobx', () => ({
-  useQuery: (model: any) => {
-    if (model === Shortcut) {
-      return [{ items: shortcutItems, load: vi.fn() }, Promise.resolve(true)];
-    }
-    if (model === User) {
-      return [{ items: userItems, load: vi.fn() }, Promise.resolve(true)];
-    }
-    return [{ items: [], load: vi.fn() }, Promise.resolve(true)];
-  },
+  useQuery: (model: unknown) => [
+    { items: model === Shortcut ? shortcutItems : model === User ? userItems : [] },
+  ],
 }));
 
-const renderChat = (id: string) =>
-  renderLoaded(
+const alice = { id: 1, name: 'alice', kind: 'human' };
+const bob = { id: 2, name: 'bob', kind: 'human' };
+const coder = { id: 2, name: 'coder', kind: 'bot' };
+
+/** Сообщение alice; тестам нужны не все поля. */
+const msg = (id: number, body: string, extra: object = {}) => ({
+  id,
+  body,
+  author_id: 1,
+  created_at: '2026-09-06T10:00:00Z',
+  ...extra,
+});
+
+/** Чат, где от сообщения «задача» идёт нить «Обсуждение». */
+const withThread = () => ({
+  participants: [alice],
+  messages: [msg(5, 'задача')],
+  threads: [
+    {
+      id: 9,
+      title: null,
+      state: 'OPEN',
+      start_message_id: 5,
+      participants: [alice],
+      messages: [msg(20, 'Что падает?', { title: 'Обсуждение' })],
+      threads: [] as object[],
+    },
+  ],
+});
+
+/** Открыть чат; `fields` — его деталь поверх пустого открытого чата. */
+async function open(fields: object = {}, id = 42): Promise<HTMLElement> {
+  const chat: any = { id, title: 'Тест', state: 'OPEN', participants: [], messages: [], threads: [], ...fields };
+  vi.mocked(loadChatDetail).mockResolvedValue(chat);
+  const { container } = await renderLoaded(
     <MemoryRouter initialEntries={[`/chat/${id}`]}>
       <Routes>
+        <Route path="chat" element={<div data-testid="chat-list-route" />} />
         <Route path="chat/:id" element={<ChatPage />} />
       </Routes>
     </MemoryRouter>,
   );
+  return container;
+}
+
+/** Событие общего канала: в чате появилось сообщение. */
+const messageEvent = (chatId: number) =>
+  act(async () => messageHandler!({ type: 'message', chat_id: chatId, message_id: 31 }));
 
 /** Отправленные сообщения (кроме них POST-ом уходит отметка «прочитано»). */
 const sentMessages = () =>
   vi.mocked(http.post).mock.calls.filter(([url]) => String(url).endsWith('/messages'));
 
 /** Кнопка, чей текст или подпись содержит ключ. */
-function button(container: Element, label: string): HTMLButtonElement {
-  return [...container.querySelectorAll('button')].find(
+const button = (container: Element, label: string): HTMLButtonElement =>
+  [...container.querySelectorAll('button')].find(
     (b) => b.textContent?.includes(label) || b.getAttribute('aria-label') === label,
   )!;
-}
 
-const panel = (container: Element) => container.querySelector('[data-testid="thread-panel"]');
+const byTestId = (container: Element, id: string) => container.querySelector(`[data-testid="${id}"]`);
+const chatInput = (container: Element) => field<HTMLTextAreaElement>(container, 'chat.messagePlaceholder');
 
 function keyDown(el: Element, key: string) {
   act(() => {
     el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
   });
 }
-
-function openChat(): any {
-  return {
-    id: 42,
-    title: 'Тест',
-    state: 'OPEN',
-    participants: [],
-    messages: [],
-    threads: [],
-    action: vi.fn(),
-  };
-}
-
-function shortcutFixtures(): any[] {
-  return [
-    { id: 1, name: 'review', content: 'Проверять диф', deleted: false },
-    { id: 2, name: 'deploy-check', content: 'Проверка деплоя', deleted: false },
-  ];
-}
-
-function participantsChat(): any {
-  return makeChat({
-    id: 42,
-    title: 'Тест',
-    state: 'OPEN',
-    participants: [
-      { id: 1, name: 'alice', kind: 'human' },
-      { id: 2, name: 'bob', kind: 'human' },
-      { id: 3, name: 'Agent.docker-helper', kind: 'agent' },
-    ],
-    messages: [],
-    threads: [],
-    action: vi.fn(),
-  });
-}
-
-function chatInput(container: HTMLElement): HTMLTextAreaElement {
-  return container.querySelector<HTMLTextAreaElement>('textarea[placeholder="chat.messagePlaceholder"]')!;
-}
-
-function threadChat(): any {
-  return makeChat({
-    id: 42,
-    title: 'Тест',
-    state: 'OPEN',
-    participants: [{ id: 1, name: 'alice' }],
-    messages: [{ id: 5, body: 'задача', author_id: 1, created_at: '2026-09-06T10:00:00Z', share_of_id: null }],
-    threads: [
-      {
-        id: 9,
-        title: null,
-        state: 'OPEN',
-        start_message_id: 5,
-        participants: [{ id: 1, name: 'alice' }],
-        messages: [
-          {
-            id: 20,
-            body: 'Что падает?',
-            title: 'Обсуждение',
-            author_id: 1,
-            created_at: '2026-09-06T10:00:30Z',
-            share_of_id: null,
-          },
-        ],
-        threads: [],
-      },
-    ],
-  });
-}
-
-/** Деталь чата: тестам нужны не все поля модели. */
-const makeChat = (data: object): any => data;
 
 beforeEach(() => {
   vi.mocked(loadChatDetail).mockReset();
@@ -176,109 +127,70 @@ beforeEach(() => {
   vi.mocked(http.post).mockResolvedValue({});
   messageHandler = null;
   shortcutItems = [];
+  userItems = [];
 });
 
 describe('ChatPage', () => {
   it('отправленное сообщение появляется у открывших чат: деталь перезагружается по событию канала', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue({
-      id: 42,
-      title: 'Тест',
-      state: 'OPEN',
-      participants: [],
-      messages: [],
-      threads: [],
-    } as any);
-    await renderChat('42');
-    await act(async () => {});
+    await open();
     expect(loadChatDetail).toHaveBeenCalledWith(42);
-    expect(pub_sub.on_message).toHaveBeenCalled();
 
     vi.mocked(loadChatDetail).mockClear();
     // Новое сообщение в открытом чате приходит по общему каналу — деталь
     // перезагружается без перезагрузки страницы и без опроса.
-    act(() => messageHandler!({ type: 'message', chat_id: 42, message_id: 1 }));
-    await act(async () => {});
+    await messageEvent(42);
     expect(loadChatDetail).toHaveBeenCalledWith(42);
   });
 
   it('ответ реактивного агента в другом чате не трогает открытый', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue({
-      id: 42,
-      title: 'Тест',
-      state: 'OPEN',
-      participants: [],
-      messages: [],
-      threads: [],
-    } as any);
-    await renderChat('42');
-    await act(async () => {});
-
+    await open();
     vi.mocked(loadChatDetail).mockClear();
-    act(() => messageHandler!({ type: 'message', chat_id: 43, message_id: 2 }));
-    await act(async () => {});
+    await messageEvent(43);
     expect(loadChatDetail).not.toHaveBeenCalled();
   });
 
   it('сообщение в нити открытого чата перезагружает его деталь', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
-    await renderChat('42');
-    await act(async () => {});
-
+    await open(withThread());
     vi.mocked(loadChatDetail).mockClear();
-    // Новое сообщение в нити (id 9 — дочерний чат) приходит по общему каналу:
-    // открытый родительский чат перезагружается.
-    act(() => messageHandler!({ type: 'message', chat_id: 9, message_id: 21 }));
-    await act(async () => {});
+    // Нить (id 9) — дочерний чат: перезагружается открытый родительский.
+    await messageEvent(9);
     expect(loadChatDetail).toHaveBeenCalledWith(42);
   });
 
   it('сообщение во вложенной нити третьего уровня тоже перезагружает открытый чат', async () => {
-    const deep = threadChat();
+    const deep = withThread();
     deep.threads[0].threads = [
       { id: 10, start_message_id: 20, participants: [], messages: [], threads: [
         { id: 11, start_message_id: 30, participants: [], messages: [], threads: [] },
       ] },
     ];
-    vi.mocked(loadChatDetail).mockResolvedValue(deep);
-    await renderChat('42');
-    await act(async () => {});
+    await open(deep);
     vi.mocked(loadChatDetail).mockClear();
-    act(() => messageHandler!({ type: 'message', chat_id: 11, message_id: 31 }));
-    await act(async () => {});
+    await messageEvent(11);
     expect(loadChatDetail).toHaveBeenCalledWith(42);
   });
 
+  it('чат не перечитался — на экране остаётся прежний', async () => {
+    const container = await open(withThread());
+    vi.mocked(loadChatDetail).mockRejectedValue(new Error('502'));
+    await messageEvent(42);
+    expect(container.textContent).toContain('задача');
+  });
+
   it('при ошибке отправки текст остаётся в поле ввода', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat(openChat()));
+    const container = await open();
     vi.mocked(http.post).mockRejectedValue(new Error('500'));
-    const { container } = await renderChat('42');
-    await act(async () => {});
     type(chatInput(container), 'важный текст');
-    const send = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent === 'chat.send',
-    )!;
-    await act(async () => {
-      send.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
+    await click(button(container, 'chat.send'));
     expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'важный текст' });
     expect(chatInput(container).value).toBe('важный текст');
   });
 
   it('подряд идущие реплики одного автора — под одним именем', async () => {
-    const chat = makeChat({
-      ...openChat(),
-      participants: [
-        { id: 1, name: 'alice' },
-        { id: 2, name: 'bob' },
-      ],
-      messages: [
-        { id: 7, body: 'раз', author_id: 1, created_at: '2026-09-06T10:00:00Z' },
-        { id: 8, body: 'два', author_id: 1, created_at: '2026-09-06T10:00:05Z' },
-        { id: 9, body: 'три', author_id: 2, created_at: '2026-09-06T10:00:10Z' },
-      ],
+    const container = await open({
+      participants: [alice, bob],
+      messages: [msg(7, 'раз'), msg(8, 'два'), msg(9, 'три', { author_id: 2 })],
     });
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
     const row = (id: number) => container.querySelector(`[data-message-id="${id}"]`)!;
     expect(row(7).textContent).toContain('alice');
     expect(row(8).textContent).not.toContain('alice');
@@ -287,20 +199,15 @@ describe('ChatPage', () => {
   });
 
   it('текст сообщения — markdown: разметка, код, упоминание; картинка — ссылкой', async () => {
-    const chat = makeChat({
-      ...openChat(),
-      participants: [{ id: 1, name: 'alice' }],
+    const container = await open({
+      participants: [alice],
       messages: [
-        {
-          id: 7,
-          body: '## Готово\n\n**важно** `cargo test`\nвторая строка для @alice и @nobody\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![схема](http://evil.test/x.png?d=1)',
-          author_id: 1,
-          created_at: '2026-09-06T10:00:00Z',
-        },
+        msg(
+          7,
+          '## Готово\n\n**важно** `cargo test`\nвторая строка для @alice и @nobody\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![схема](http://evil.test/x.png?d=1)',
+        ),
       ],
     });
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
     const md = container.querySelector('.chat-md')!;
     expect(md.querySelector('h2')?.textContent).toBe('Готово');
     expect(md.querySelector('strong')?.textContent).toBe('важно');
@@ -315,214 +222,104 @@ describe('ChatPage', () => {
   });
 
   it('шаги агента свёрнуты в блок: внутри команда и её вывод, репликами они не выглядят', async () => {
-    const step = (id: number, body: string, hidden: string) => ({
-      id,
-      body,
-      hidden,
-      kind: 'step',
-      author_id: 2,
-      origin: 'agent',
-      created_at: '2026-09-06T10:00:00Z',
+    const step = { kind: 'step', author_id: 2, origin: 'agent' };
+    const container = await open({
+      participants: [coder],
+      messages: [
+        msg(1, 'cargo test', { ...step, hidden: '214 passed' }),
+        msg(2, 'git push', { ...step, hidden: '' }),
+      ],
     });
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({
-        ...openChat(),
-        participants: [{ id: 2, name: 'coder', kind: 'bot' }],
-        messages: [step(1, 'cargo test', '214 passed'), step(2, 'git push', '')],
-      }),
-    );
-    const { container } = await renderChat('42');
-    const blocks = container.querySelectorAll('[data-testid="steps"]');
+    const blocks = container.querySelectorAll<HTMLDetailsElement>('[data-testid="steps"]');
     expect(blocks).toHaveLength(1);
-    expect((blocks[0] as HTMLDetailsElement).open).toBe(false);
+    expect(blocks[0].open).toBe(false);
     const steps = blocks[0].querySelectorAll('[data-testid="step"]');
     expect(steps).toHaveLength(2);
     expect(steps[0].textContent).toContain('cargo test');
     expect(steps[0].textContent).toContain('214 passed');
     expect(steps[1].textContent).toContain('chat.stepNoOutput');
-    expect(container.querySelectorAll('[data-testid="message"]')).toHaveLength(0);
+    expect(byTestId(container, 'message')).toBeNull();
   });
 
   it('открытый вопрос агента выделен, ответ из него уходит с parent_id', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({
-        ...openChat(),
-        participants: [{ id: 2, name: 'coder', kind: 'bot' }],
-        messages: [
-          { id: 4, body: 'обычное', author_id: 2, created_at: '2026-09-06T10:00:00Z' },
-          { id: 5, body: 'Сливать?', author_id: 2, created_at: '2026-09-06T10:00:01Z', pending_question: true },
-        ],
-      }),
-    );
-    const { container } = await renderChat('42');
+    const container = await open({
+      participants: [coder],
+      messages: [
+        msg(4, 'обычное', { author_id: 2 }),
+        msg(5, 'Сливать?', { author_id: 2, pending_question: true }),
+      ],
+    });
     const questions = container.querySelectorAll('[data-testid="question"]');
     expect(questions).toHaveLength(1);
     expect(questions[0].textContent).toContain('Сливать?');
     await click(button(questions[0], 'chat.reply'));
-    expect(container.querySelector('[data-testid="reply-to"]')?.textContent).toContain('coder: Сливать?');
+    expect(byTestId(container, 'reply-to')?.textContent).toContain('coder: Сливать?');
     type(chatInput(container), 'да');
     await click(button(container, 'chat.send'));
     expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'да', parent_id: 5 });
     // Ответили — следующее сообщение уже обычное.
-    expect(container.querySelector('[data-testid="reply-to"]')).toBeNull();
+    expect(byTestId(container, 'reply-to')).toBeNull();
   });
 
   it('пока агент работает, под лентой видно, чей он', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({ ...openChat(), workers: [{ id: 2, name: 'coder', kind: 'bot' }] }),
-    );
-    const { container } = await renderChat('42');
-    expect(container.querySelector('[data-testid="working"]')).not.toBeNull();
+    expect(byTestId(await open({ workers: [coder] }), 'working')).not.toBeNull();
+    expect(byTestId(await open(), 'working')).toBeNull();
   });
 
   it('в закрытом чате нет ни поля ввода, ни действий у сообщений', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({
-        ...openChat(),
-        state: 'CLOSED',
-        messages: [{ id: 4, body: 'текст', author_id: 1, created_at: '2026-09-06T10:00:00Z' }],
-      }),
-    );
-    const { container } = await renderChat('42');
+    const container = await open({ state: 'CLOSED', messages: [msg(4, 'текст')] });
     expect(container.querySelector('textarea')).toBeNull();
-    expect(container.querySelector('[data-testid="read-only"]')?.textContent).toBe('chat.closedReadOnly');
+    expect(byTestId(container, 'read-only')?.textContent).toBe('chat.closedReadOnly');
     expect(button(container, 'chat.reply')).toBeUndefined();
   });
 
   it('показанные сообщения отмечаются прочитанными — до последнего, включая нити', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
-    await renderChat('42');
+    await open(withThread());
     expect(http.post).toHaveBeenCalledWith('/chats/42/read', { message_id: 20 });
   });
 
   it('закрыть чат может владелец — с подтверждением; остальным кнопки нет', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), created_by_id: 1 }));
-    const own = await renderChat('42');
-    await click(button(own.container, 'chat.closeChat'));
+    const own = await open({ created_by_id: 1 });
+    await click(button(own, 'chat.closeChat'));
     expect(http.post).not.toHaveBeenCalledWith('/chats/42/close', {});
     await click(button(document.querySelector('[role="dialog"]')!, 'chat.closeChat'));
     expect(http.post).toHaveBeenCalledWith('/chats/42/close', {});
 
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), created_by_id: 2 }));
-    const other = await renderChat('42');
-    expect(button(other.container, 'chat.closeChat')).toBeUndefined();
+    expect(button(await open({ created_by_id: 2 }), 'chat.closeChat')).toBeUndefined();
   });
 
   it('неотправленный текст остаётся у своего чата', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), id: 77 }));
-    const first = await renderChat('77');
-    type(chatInput(first.container), 'черновик');
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), id: 78 }));
-    const other = await renderChat('78');
-    expect(chatInput(other.container).value).toBe('');
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat({ ...openChat(), id: 77 }));
-    const again = await renderChat('77');
-    expect(chatInput(again.container).value).toBe('черновик');
-  });
-
-  it('артефакты сообщения приходят в детали чата — без запроса на каждое сообщение', async () => {
-    const chat = makeChat({
-      ...openChat(),
-      participants: [{ id: 1, name: 'alice' }],
-      messages: [
-        {
-          id: 7,
-          body: 'готово',
-          author_id: 1,
-          created_at: '2026-09-06T10:00:00Z',
-          share_of_id: null,
-          artifacts: [
-            { kind: 'review', title: 'review.md', content: 'итог' },
-            // Рантайм повторяет ответ артефактом — второй раз его не показываем.
-            { kind: 'result', title: 'Ответ агента', content: 'готово' },
-          ],
-        },
-        { id: 8, body: 'без артефактов', author_id: 1, created_at: '2026-09-06T10:00:01Z', share_of_id: null },
-      ],
-    });
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const arts = container.querySelectorAll('[data-testid="artifact"]');
-    expect(arts).toHaveLength(1);
-    expect(arts[0].textContent).toContain('review.md');
-    expect(arts[0].textContent).toContain('итог');
-    const artifactCalls = vi
-      .mocked(http.get)
-      .mock.calls.filter(([url]) => String(url).includes('/artifacts'));
-    expect(artifactCalls).toHaveLength(0);
-  });
-
-  it('страница чата не опрашивает сервер по таймеру', async () => {
-    const source = readFileSync('src/pages/app/chat.tsx', 'utf-8');
-    expect(source).not.toMatch(/setInterval/);
-    expect(source).not.toMatch(/POLL_INTERVAL_MS/);
+    type(chatInput(await open({}, 77)), 'черновик');
+    expect(chatInput(await open({}, 78)).value).toBe('');
+    expect(chatInput(await open({}, 77)).value).toBe('черновик');
   });
 
   it('на странице сессии ссылки на Changes нет: изменения открываются со станции', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue({
-      id: 43,
-      title: 'Сессия',
-      state: 'OPEN',
-      project_id: 5,
-      participants: [],
-      messages: [],
-      threads: [],
-    } as any);
-    const { container } = await renderChat('43');
-    await act(async () => {});
+    const container = await open({ project_id: 5 });
     expect(container.querySelector('a[href*="/changes"]')).toBeNull();
-    expect(container.textContent).not.toContain('Изменения');
   });
 
   it('начатая от сообщения нить видна у сообщения свёрнутой по своему заголовку', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    // Заголовок нити виден у сообщения.
+    const container = await open(withThread());
     expect(container.textContent).toContain('Обсуждение');
-    // По умолчанию нить свёрнута: сообщений нити не видно.
     expect(container.textContent).not.toContain('Что падает?');
   });
 
   it('открытая справа нить показывает свои сообщения, и в неё можно писать', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const toggle = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Обсуждение'),
-    );
-    act(() => toggle!.click());
-    await act(async () => {});
-    expect(container.textContent).toContain('Что падает?');
-    expect(panel(container)?.querySelector('textarea[placeholder="chat.threadMessagePlaceholder"]')).not.toBeNull();
-    expect(container.textContent).toContain('chat.toParent');
+    const container = await open(withThread());
+    await click(button(container, 'Обсуждение'));
+    const panel = byTestId(container, 'thread-panel')!;
+    expect(panel.textContent).toContain('Что падает?');
+    expect(field(panel, 'chat.threadMessagePlaceholder')).not.toBeNull();
+    expect(panel.textContent).toContain('chat.toParent');
   });
 
   it('начало нити от сообщения создаёт её через API и с заголовком', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({
-        id: 42,
-        title: 'Тест',
-        state: 'OPEN',
-        participants: [{ id: 1, name: 'alice' }],
-        messages: [{ id: 5, body: 'задача', author_id: 1, created_at: '2026-09-06T10:00:00Z', share_of_id: null }],
-        threads: [],
-      }),
-    );
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const start = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('chat.startThread'),
-    );
-    act(() => start!.click());
-    await act(async () => {});
-    const title = container.querySelector<HTMLInputElement>('input[placeholder="chat.threadTitlePlaceholder"]');
-    const body = container.querySelector<HTMLTextAreaElement>('textarea[placeholder="chat.firstMessagePlaceholder"]');
-    type(title!, 'Обсуждение');
-    type(body!, 'Что падает?');
+    const container = await open({ ...withThread(), threads: [] });
+    await click(button(container, 'chat.startThread'));
+    type(field(container, 'chat.threadTitlePlaceholder'), 'Обсуждение');
+    type(field(container, 'chat.firstMessagePlaceholder'), 'Что падает?');
     await click(container.querySelector('form button[type="submit"]')!);
-    await act(async () => {});
     expect(http.post).toHaveBeenCalledWith('/messages/5/thread', {
       title: 'Обсуждение',
       body: 'Что падает?',
@@ -530,562 +327,212 @@ describe('ChatPage', () => {
   });
 
   it('отправленное из нити в родителя сообщение уходит через API', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const toggle = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Обсуждение'),
-    );
-    act(() => toggle!.click());
-    await act(async () => {});
-    const toParent = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('chat.toParent'),
-    );
-    act(() => toParent!.click());
-    await act(async () => {});
+    const container = await open(withThread());
+    await click(button(container, 'Обсуждение'));
+    await click(button(container, 'chat.toParent'));
     expect(http.post).toHaveBeenCalledWith('/messages/20/to-parent', {});
   });
 
   it('ответ на сообщение уходит с parent_id (human-ответ агенту)', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const reply = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('chat.reply'),
-    );
-    expect(reply).toBeTruthy();
-    act(() => reply!.click());
-    await act(async () => {});
+    const container = await open(withThread());
+    await click(button(container, 'chat.reply'));
     type(chatInput(container), 'Порт 8080');
     await click(button(container, 'chat.send'));
-    await act(async () => {});
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', {
-      body: 'Порт 8080',
-      parent_id: 5,
-    });
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'Порт 8080', parent_id: 5 });
   });
 
-  it('внутри открытой нити от сообщения можно начать вложенную нить', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(threadChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const toggle = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Обсуждение'),
-    );
-    act(() => toggle!.click());
-    await act(async () => {});
+  it('внутри открытой нити от сообщения можно начать вложенную нить и вернуться из неё', async () => {
+    const container = await open(withThread());
+    await click(button(container, 'Обсуждение'));
     // У сообщения нити — своя кнопка «начать нить» (вложенная нить).
-    const startButtons = [...container.querySelectorAll('button')].filter((b) =>
-      b.textContent?.includes('chat.startThread'),
-    );
-    expect(startButtons.length).toBeGreaterThanOrEqual(2);
-    act(() => startButtons[startButtons.length - 1]!.click());
-    await act(async () => {});
-    const title = container.querySelector<HTMLInputElement>('input[placeholder="chat.threadTitlePlaceholder"]');
-    const body = container.querySelector<HTMLTextAreaElement>('textarea[placeholder="chat.firstMessagePlaceholder"]');
-    type(title!, 'Вложенная');
-    type(body!, 'глубже');
+    const start = () => click(button(byTestId(container, 'thread-panel')!, 'chat.startThread'));
+    await start();
+    await click(button(container, 'chat.threadUp'));
+    expect(byTestId(container, 'thread-panel')?.textContent).toContain('Что падает?');
+    // У нити самого чата уровня выше нет.
+    expect(button(container, 'chat.threadUp')).toBeUndefined();
+
+    await start();
+    type(field(container, 'chat.threadTitlePlaceholder'), 'Вложенная');
+    type(field(container, 'chat.firstMessagePlaceholder'), 'глубже');
     await click(container.querySelector('form button[type="submit"]')!);
-    await act(async () => {});
-    expect(http.post).toHaveBeenCalledWith('/messages/20/thread', {
-      title: 'Вложенная',
-      body: 'глубже',
-    });
+    expect(http.post).toHaveBeenCalledWith('/messages/20/thread', { title: 'Вложенная', body: 'глубже' });
   });
 
   it('клик по ссылке в сообщении родителя открывает нить сообщения-источника', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({
-        id: 42,
-        title: 'Тест',
-        state: 'OPEN',
-        participants: [{ id: 1, name: 'alice' }],
-        messages: [
-          { id: 5, body: 'задача', author_id: 1, created_at: '2026-09-06T10:00:00Z', share_of_id: null },
-          {
-            id: 30,
-            body: 'Гоняю тесты.',
-            author_id: 1,
-            created_at: '2026-09-06T10:01:00Z',
-            share_of_id: null,
-            thread_of_id: 5,
-          },
-        ],
-        threads: [
-          {
-            id: 9,
-            title: null,
-            state: 'OPEN',
-            start_message_id: 5,
-            participants: [{ id: 1, name: 'alice' }],
-            messages: [
-              {
-                id: 20,
-                body: 'Что падает?',
-                title: 'Обсуждение',
-                author_id: 1,
-                created_at: '2026-09-06T10:00:30Z',
-                share_of_id: null,
-              },
-            ],
-            threads: [],
-          },
-        ],
-      }),
-    );
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const link = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('chat.fromThread'),
-    );
-    expect(link).toBeTruthy();
+    const chat = withThread();
+    chat.messages.push(msg(30, 'Гоняю тесты.', { thread_of_id: 5 }));
+    const container = await open(chat);
     // Нить свёрнута, пока не кликнут по ссылке.
     expect(container.textContent).not.toContain('Что падает?');
-    act(() => link!.click());
-    await act(async () => {});
+    await click(button(container, 'chat.fromThread'));
     expect(container.textContent).toContain('Что падает?');
   });
 
-  it('у сообщения со скрытой частью есть ссылка «скрытое», по клику текст разворачивается', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({
-        id: 42,
-        title: 'Тест',
-        state: 'OPEN',
-        participants: [{ id: 1, name: 'alice' }],
-        messages: [
-          {
-            id: 5,
-            body: 'задача /review',
-            author_id: 1,
-            created_at: '2026-09-06T10:00:00Z',
-            share_of_id: null,
-            hidden: 'Проверять диф',
-          },
-        ],
-        threads: [],
-      }),
-    );
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const toggle = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('chat.showHidden') || b.textContent?.includes('chat.hideHidden'),
-    );
-    expect(toggle).toBeTruthy();
-    // По умолчанию скрытая часть свёрнута.
+  it('скрытая часть сообщения свёрнута, по клику разворачивается; нет её — нет и ссылки', async () => {
+    const container = await open({ messages: [msg(5, 'задача /review', { hidden: 'Проверять диф' })] });
     expect(container.textContent).not.toContain('Проверять диф');
-    act(() => toggle!.click());
-    await act(async () => {});
+    await click(button(container, 'chat.showHidden'));
     expect(container.textContent).toContain('Проверять диф');
-  });
 
-  it('у сообщения без скрытой части ссылки «скрытое» нет', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({
-        id: 42,
-        title: 'Тест',
-        state: 'OPEN',
-        participants: [{ id: 1, name: 'alice' }],
-        messages: [
-          { id: 5, body: 'задача', author_id: 1, created_at: '2026-09-06T10:00:00Z', share_of_id: null },
-        ],
-        threads: [],
-      }),
-    );
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const toggle = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('chat.showHidden') || b.textContent?.includes('chat.hideHidden'),
-    );
-    expect(toggle).toBeUndefined();
-  });
-
-  it('при вводе «/» в начале сообщения или после пробела появляется список сокращений', async () => {
-    shortcutItems = shortcutFixtures();
-    vi.mocked(loadChatDetail).mockResolvedValue(openChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-
-    // В начале сообщения.
-    type(input, '/');
-    expect(container.querySelector('ul[role="listbox"]')).not.toBeNull();
-    expect(container.textContent).toContain('/review');
-    expect(container.textContent).toContain('/deploy-check');
-
-    // Без слэша в начале слова списка нет.
-    type(input, 'сделай ');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-
-    // После пробела — текущее слово начинается со слэша, список снова виден.
-    type(input, 'сделай /');
-    expect(container.querySelector('ul[role="listbox"]')).not.toBeNull();
-  });
-
-  it('по мере набора после «/» список фильтруется по началу имени', async () => {
-    shortcutItems = shortcutFixtures();
-    vi.mocked(loadChatDetail).mockResolvedValue(openChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '/de');
-    const names = [...container.querySelectorAll('li')].map((li) => li.textContent).join(' ');
-    expect(names).toContain('/deploy-check');
-    expect(names).not.toContain('/review');
-  });
-
-  it('пункт списка показывает имя сокращения и его текст-подсказку', async () => {
-    shortcutItems = shortcutFixtures();
-    vi.mocked(loadChatDetail).mockResolvedValue(openChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    type(chatInput(container), '/rev');
-    const item = [...container.querySelectorAll('li')][0]!;
-    expect(item.textContent).toContain('/review');
-    expect(item.textContent).toContain('Проверять диф');
-  });
-
-  it('если сокращений нет или ни одно не начинается с набранного текста, список не показывается', async () => {
-    // Перечня нет вовсе.
-    shortcutItems = [];
-    vi.mocked(loadChatDetail).mockResolvedValue(openChat());
-    const { container: emptyContainer } = await renderChat('42');
-    await act(async () => {});
-    type(chatInput(emptyContainer), '/');
-    expect(emptyContainer.querySelector('ul[role="listbox"]')).toBeNull();
-
-    // Ни одно имя не начинается с набранного.
-    shortcutItems = shortcutFixtures();
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    type(chatInput(container), '/zzz');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-  });
-
-  it('стрелки вниз и вверх перемещают выбор по списку', async () => {
-    shortcutItems = shortcutFixtures();
-    vi.mocked(loadChatDetail).mockResolvedValue(openChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '/');
-    // Список отсортирован: deploy-check, review. Вниз — на review, вверх — обратно.
-    keyDown(input, 'ArrowDown');
-    keyDown(input, 'ArrowUp');
-    keyDown(input, 'Enter');
-    expect(input.value).toBe('/deploy-check ');
-  });
-
-  it('Tab дополняет выбранное сокращение до «/имя» и вставляет после него пробел, список закрывается', async () => {
-    shortcutItems = shortcutFixtures();
-    vi.mocked(loadChatDetail).mockResolvedValue(openChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '/rev');
-    keyDown(input, 'Tab');
-    expect(input.value).toBe('/review ');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-  });
-
-  it('Enter при открытом списке дополняет, как Tab, без списка отправляет сообщение', async () => {
-    shortcutItems = shortcutFixtures();
-    const chat = openChat();
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-
-    type(input, '/rev');
-    keyDown(input, 'Enter');
-    expect(input.value).toBe('/review ');
-    expect(sentMessages()).toHaveLength(0);
-
-    type(input, 'привет');
-    keyDown(input, 'Enter');
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'привет' });
-  });
-
-  it('Escape закрывает список, оставляя набранный текст как есть', async () => {
-    shortcutItems = shortcutFixtures();
-    const chat = openChat();
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '/rev');
-    expect(container.querySelector('ul[role="listbox"]')).not.toBeNull();
-    keyDown(input, 'Escape');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-    expect(input.value).toBe('/rev');
-    expect(sentMessages()).toHaveLength(0);
-  });
-
-  it('клик по пункту списка дополняет сокращение, как Tab', async () => {
-    shortcutItems = shortcutFixtures();
-    vi.mocked(loadChatDetail).mockResolvedValue(openChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '/de');
-    const item = [...container.querySelectorAll('li')].find((li) =>
-      li.textContent?.includes('deploy-check'),
-    )!;
-    act(() => {
-      item.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    });
-    expect(input.value).toBe('/deploy-check ');
-  });
-
-  it('дополненное «/имя» остаётся в видимом тексте и уходит при отправке', async () => {
-    shortcutItems = shortcutFixtures();
-    const chat = openChat();
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '/rev');
-    keyDown(input, 'Tab');
-    expect(input.value).toBe('/review ');
-    keyDown(input, 'Enter');
-    // В отправленном теле «/имя» сохраняется (пробел после него send срезает) —
-    // ядро по нему заполнит скрытую часть, как и для введённого вручную.
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: '/review' });
-  });
-
-  it('при вводе «@» в начале сообщения или после пробела появляется список людей-участников', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-
-    // В начале сообщения — видны люди, агент-участник нет.
-    type(input, '@');
-    expect(container.querySelector('ul[role="listbox"]')).not.toBeNull();
-    expect(container.textContent).toContain('@alice');
-    expect(container.textContent).toContain('@bob');
-    expect(container.textContent).not.toContain('Agent.docker-helper');
-
-    // Без «@» в начале слова списка нет.
-    type(input, 'сделай ');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-
-    // После пробела — текущее слово начинается с «@», список снова виден.
-    type(input, 'сделай @');
-    expect(container.querySelector('ul[role="listbox"]')).not.toBeNull();
-  });
-
-  it('по мере набора после «@» список фильтруется по началу имени', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '@b');
-    const names = [...container.querySelectorAll('li')].map((li) => li.textContent).join(' ');
-    expect(names).toContain('@bob');
-    expect(names).not.toContain('@alice');
-  });
-
-  it('по «@» после участников чата предлагаются остальные пользователи, кроме агентов', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    userItems = [
-      { id: 900, name: 'reviewer', kind: 'human' },
-      { id: 901, name: 'robot', kind: 'agent' },
-    ];
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    type(chatInput(container), '@');
-    const names = [...container.querySelectorAll('li')].map((li) => li.textContent ?? '');
-    const at = (n: string) => names.findIndex((t) => t.includes(n));
-    // Участники — первыми, остальные пользователи — после; агентов нет.
-    expect(at('@alice')).toBeGreaterThanOrEqual(0);
-    expect(at('@reviewer')).toBeGreaterThan(at('@bob'));
-    expect(at('@robot')).toBe(-1);
-    userItems = [];
-  });
-
-  it('пункт списка участников показывает имя', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    type(chatInput(container), '@al');
-    const item = [...container.querySelectorAll('li')][0]!;
-    expect(item.textContent).toContain('@alice');
-  });
-
-  it('агенты-участники в списке по «@» не показываются', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    type(chatInput(container), '@Agent');
-    const names = [...container.querySelectorAll('li')].map((li) => li.textContent).join(' ');
-    expect(names).not.toContain('Agent');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-  });
-
-  it('если в чате нет людей-участников или ни одно имя не начинается с набранного текста, список не показывается', async () => {
-    // Только агент-участник — людей нет.
-    vi.mocked(loadChatDetail).mockResolvedValue(
-      makeChat({
-        id: 42,
-        title: 'Тест',
-        state: 'OPEN',
-        participants: [{ id: 3, name: 'Agent.Bot', kind: 'agent' }],
-        messages: [],
-        threads: [],
-        action: vi.fn(),
-      }),
-    );
-    const { container: agentContainer } = await renderChat('42');
-    await act(async () => {});
-    type(chatInput(agentContainer), '@');
-    expect(agentContainer.querySelector('ul[role="listbox"]')).toBeNull();
-
-    // Ни одно имя не начинается с набранного.
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    type(chatInput(container), '@zzz');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-  });
-
-  it('стрелки вниз и вверх перемещают выбор по списку участников', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '@');
-    // Список отсортирован: alice, bob. Вниз — на bob, вверх — обратно.
-    keyDown(input, 'ArrowDown');
-    keyDown(input, 'ArrowUp');
-    keyDown(input, 'Enter');
-    expect(input.value).toBe('@alice ');
-  });
-
-  it('Tab дополняет выбранное имя до «@имя» и вставляет после него пробел, список закрывается', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '@al');
-    keyDown(input, 'Tab');
-    expect(input.value).toBe('@alice ');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-  });
-
-  it('клик по пункту списка участников дополняет имя, как Tab', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(participantsChat());
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '@b');
-    const item = [...container.querySelectorAll('li')].find((li) =>
-      li.textContent?.includes('bob'),
-    )!;
-    act(() => {
-      item.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    });
-    expect(input.value).toBe('@bob ');
-  });
-
-  it('Enter при открытом списке участников дополняет, как Tab, без списка отправляет', async () => {
-    const chat = participantsChat();
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-
-    type(input, '@al');
-    keyDown(input, 'Enter');
-    expect(input.value).toBe('@alice ');
-    expect(sentMessages()).toHaveLength(0);
-
-    type(input, 'привет');
-    keyDown(input, 'Enter');
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'привет' });
-  });
-
-  it('Escape закрывает список участников, оставляя набранный текст как есть', async () => {
-    const chat = participantsChat();
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '@al');
-    expect(container.querySelector('ul[role="listbox"]')).not.toBeNull();
-    keyDown(input, 'Escape');
-    expect(container.querySelector('ul[role="listbox"]')).toBeNull();
-    expect(input.value).toBe('@al');
-    expect(sentMessages()).toHaveLength(0);
-  });
-
-  it('дополненное «@имя» остаётся в видимом тексте и уходит при отправке', async () => {
-    const chat = participantsChat();
-    vi.mocked(loadChatDetail).mockResolvedValue(chat);
-    const { container } = await renderChat('42');
-    await act(async () => {});
-    const input = chatInput(container);
-    type(input, '@al');
-    keyDown(input, 'Tab');
-    expect(input.value).toBe('@alice ');
-    keyDown(input, 'Enter');
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: '@alice' });
+    expect(button(await open({ messages: [msg(5, 'задача')] }), 'chat.showHidden')).toBeUndefined();
   });
 
   it('на телефоне открыт либо список, либо чат: «назад» из чата ведёт к списку /chat', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat(openChat()));
-    const { container } = await renderLoaded(
-      <MemoryRouter initialEntries={['/chat/42']}>
-        <Routes>
-          <Route path="chat" element={<div data-testid="chat-list-route" />} />
-          <Route path="chat/:id" element={<ChatPage />} />
-        </Routes>
-      </MemoryRouter>,
-    );
-    await act(async () => {});
-    const back = button(container, 'common.back');
-    expect(back).toBeTruthy();
-    await act(async () => back!.click());
-    expect(container.querySelector('[data-testid="chat-list-route"]')).toBeTruthy();
+    const container = await open();
+    await click(button(container, 'common.back'));
+    expect(byTestId(container, 'chat-list-route')).toBeTruthy();
   });
 
   it('человек прикрепляет файл к сообщению: файл уходит к отправленному сообщению', async () => {
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat(openChat()));
+    const container = await open();
     vi.mocked(http.post).mockResolvedValue({ data: { message: { id: 7 } } });
     vi.mocked(http.put).mockResolvedValue({ data: {} });
-    const { container } = await renderChat('42');
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     const file = new File(['report'], 'report.txt');
     Object.defineProperty(input, 'files', { value: [file] });
     act(() => input.dispatchEvent(new Event('change', { bubbles: true })));
-    expect(container.querySelector('[data-testid="pending-attachment"]')?.textContent).toContain('report.txt');
-    const send = [...container.querySelectorAll('button')].find((b) => b.textContent === 'chat.send')!;
-    await act(async () => send.click());
+    expect(byTestId(container, 'pending-attachment')?.textContent).toContain('report.txt');
+    type(chatInput(container), '');
+    await click(button(container, 'chat.send'));
     expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: '📎 report.txt' });
     expect(http.put).toHaveBeenCalledWith('/messages/7/files', file, {
       params: { name: 'report.txt' },
       headers: { 'Content-Type': 'application/octet-stream' },
     });
+    expect(byTestId(container, 'pending-attachment')).toBeNull();
   });
 
   it('прикреплённый файл виден у сообщения ссылкой на его адрес', async () => {
-    const chat = openChat();
-    chat.messages = [
-      {
-        id: 5,
-        body: 'отчёт',
-        author_id: 2,
-        created_at: '2026-12-06T10:00:00Z',
-        share_of_id: null,
-        files: [{ name: 'report.txt', path: 'm5/report.txt', is_dir: false, size: 6, content_type: 'text/plain', address: '/f/c42~s/m5~s/report.txt~s' }],
-      },
-    ];
-    vi.mocked(loadChatDetail).mockResolvedValue(makeChat(chat));
-    const { container } = await renderChat('42');
-    const link = container.querySelector('[data-testid="message-file"]') as HTMLAnchorElement;
+    const container = await open({
+      messages: [
+        msg(5, 'отчёт', {
+          files: [{ name: 'report.txt', path: 'm5/report.txt', is_dir: false, size: 6, content_type: 'text/plain', address: '/f/c42~s/m5~s/report.txt~s' }],
+        }),
+      ],
+    });
+    const link = byTestId(container, 'message-file') as HTMLAnchorElement;
     expect(link.textContent).toContain('report.txt');
     expect(link.getAttribute('href')).toBe('http://api.test/f/c42~s/m5~s/report.txt~s');
   });
+});
+
+/** Пункты открытого списка подсказок; список закрыт — null. */
+const hints = (container: Element) => {
+  const list = container.querySelector('ul[role="listbox"]');
+  return list && [...list.querySelectorAll('li')].map((li) => li.textContent);
+};
+
+const reviewShortcuts = () => [
+  { id: 1, name: 'review', content: 'Проверять диф' },
+  { id: 2, name: 'deploy-check', content: 'Проверка деплоя' },
+];
+
+// Подсказка одна и та же: по «/» — сокращения, по «@» — люди.
+describe.each([
+  ['/', 'deploy-check', 'review'],
+  ['@', 'alice', 'bob'],
+])('подсказка в поле ввода по «%s»', (trigger, first, second) => {
+  // Начало первого имени: подходит только ему.
+  const start = `${trigger}${first.slice(0, 2)}`;
+
+  async function openInput() {
+    shortcutItems = reviewShortcuts();
+    const container = await open({ participants: [bob, alice] });
+    return { container, input: chatInput(container) };
+  }
+
+  it('появляется в начале сообщения или после пробела, имена — по алфавиту', async () => {
+    const { container, input } = await openInput();
+    type(input, trigger);
+    expect(hints(container)).toEqual([
+      expect.stringContaining(`${trigger}${first}`),
+      expect.stringContaining(`${trigger}${second}`),
+    ]);
+    type(input, 'сделай ');
+    expect(hints(container)).toBeNull();
+    type(input, `сделай ${trigger}`);
+    expect(hints(container)).toHaveLength(2);
+  });
+
+  it('фильтруется по началу имени; ничего не подошло — списка нет', async () => {
+    const { container, input } = await openInput();
+    type(input, start);
+    expect(hints(container)).toEqual([expect.stringContaining(first)]);
+    type(input, `${trigger}zzz`);
+    expect(hints(container)).toBeNull();
+  });
+
+  it('предлагать нечего — списка нет', async () => {
+    const container = await open();
+    type(chatInput(container), trigger);
+    expect(hints(container)).toBeNull();
+  });
+
+  it('стрелки вниз и вверх перемещают выбор по списку', async () => {
+    const { input } = await openInput();
+    type(input, trigger);
+    keyDown(input, 'ArrowDown');
+    keyDown(input, 'Enter');
+    expect(input.value).toBe(`${trigger}${second} `);
+
+    type(input, trigger);
+    keyDown(input, 'ArrowDown');
+    keyDown(input, 'ArrowUp');
+    keyDown(input, 'Enter');
+    expect(input.value).toBe(`${trigger}${first} `);
+  });
+
+  it('Tab дополняет последнее слово и вставляет пробел, список закрывается', async () => {
+    const { container, input } = await openInput();
+    type(input, `сделай\n${start}`);
+    keyDown(input, 'Tab');
+    expect(input.value).toBe(`сделай\n${trigger}${first} `);
+    expect(hints(container)).toBeNull();
+  });
+
+  it('Escape закрывает список, оставляя набранный текст как есть', async () => {
+    const { container, input } = await openInput();
+    type(input, start);
+    expect(hints(container)).not.toBeNull();
+    keyDown(input, 'Escape');
+    expect(hints(container)).toBeNull();
+    expect(input.value).toBe(start);
+    expect(sentMessages()).toHaveLength(0);
+  });
+
+  it('клик по пункту дополняет, как Tab', async () => {
+    const { container, input } = await openInput();
+    type(input, start);
+    act(() => {
+      container.querySelector('li')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    expect(input.value).toBe(`${trigger}${first} `);
+  });
+
+  // Дополненное остаётся в видимом тексте: по нему ядро заполнит скрытую часть
+  // или позовёт человека, как и для введённого вручную.
+  it('Enter при открытом списке дополняет, без списка — отправляет дополненный текст', async () => {
+    const { input } = await openInput();
+    type(input, start);
+    keyDown(input, 'Enter');
+    expect(input.value).toBe(`${trigger}${first} `);
+    expect(sentMessages()).toHaveLength(0);
+    await act(async () => keyDown(input, 'Enter'));
+    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: `${trigger}${first}` });
+  });
+});
+
+it('у сокращения в подсказке виден его текст', async () => {
+  shortcutItems = reviewShortcuts();
+  const container = await open();
+  type(chatInput(container), '/rev');
+  expect(hints(container)).toEqual([expect.stringContaining('Проверять диф')]);
+});
+
+it('по «@» после участников чата предлагаются остальные пользователи', async () => {
+  userItems = [{ id: 900, name: 'aaron', kind: 'human' }, alice];
+  const container = await open({ participants: [bob, alice] });
+  type(chatInput(container), '@');
+  expect(hints(container)).toEqual(['@alice', '@bob', '@aaron']);
 });

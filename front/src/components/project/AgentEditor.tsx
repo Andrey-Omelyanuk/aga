@@ -48,7 +48,7 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
   const { t } = useTranslation();
   const { agent, users, skills, connections, mcpServers, canEdit, onSaved } = props;
   const [draft, setDraft] = useState<AgentPayload>(() => payloadOf(agent));
-  const { act, busy } = useAction();
+  const { act, busy } = useAction(onSaved);
 
   const patch = (p: Partial<AgentPayload>) => setDraft((d) => ({ ...d, ...p }));
   const toggleIn = (list: string[], name: string, on: boolean) =>
@@ -56,9 +56,7 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
 
   const owner = users.find((u) => u.id === agent.user_id);
 
-  const save = async () => {
-    if (await act(() => agentApi.update(agent.id, draft), 'agents.saved', 'agents.saveFailed')) onSaved();
-  };
+  const save = () => act(() => agentApi.update(agent.id, draft), 'agents.saved', 'agents.saveFailed');
 
   return (
     <Card>

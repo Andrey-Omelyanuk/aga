@@ -32,28 +32,24 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
   const { t } = useTranslation();
   const { team, users, canManage, onChanged, loadHistory = teamApi.history } = props;
   const [newUser, setNewUser] = useState('');
-  const { act } = useAction();
+  const { act } = useAction(onChanged);
   // Состав в истории меняется вместе с составом команды — перечитываем.
   const membersKey = team.members.map((m) => m.user_id).join(',');
   const history = useLoad(() => loadHistory(team.id), [team.id, membersKey, loadHistory], { keep: true });
 
   const candidates = users.filter((u) => !team.hasMember(u.id));
 
-  const run = async (action: () => Promise<unknown>, ok: string, fail = 'teams.changeError') => {
-    const done = await act(action, ok, fail);
-    if (done) onChanged();
-    return done;
-  };
-
   const add = () => {
     if (!newUser) return;
-    void run(() => teamApi.addMember(team.id, Number(newUser)), 'teams.memberAdded').then(() =>
-      setNewUser(''),
-    );
+    void act(
+      () => teamApi.addMember(team.id, Number(newUser)),
+      'teams.memberAdded',
+      'teams.changeError',
+    ).then(() => setNewUser(''));
   };
 
   const rename = (name: string) =>
-    run(() => teamApi.rename(team.id, name), 'teams.renamed', 'teams.renameError');
+    act(() => teamApi.rename(team.id, name), 'teams.renamed', 'teams.renameError');
 
   return (
     <div className="max-w-2xl space-y-2.5" data-testid={`team-details-${team.id}`}>
@@ -75,7 +71,13 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
                   variant="ghost"
                   size="sm"
                   name={m.name}
-                  onConfirm={() => run(() => teamApi.removeMember(team.id, m.user_id), 'teams.memberRemoved')}
+                  onConfirm={() =>
+                    act(
+                      () => teamApi.removeMember(team.id, m.user_id),
+                      'teams.memberRemoved',
+                      'teams.changeError',
+                    )
+                  }
                 >
                   {t('teams.removeMember')}
                 </ConfirmButton>

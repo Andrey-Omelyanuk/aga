@@ -2,7 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Field } from '@/components/ui/Field';
 import { Textarea } from '@/components/ui/textarea';
 import { messageApi, plainPreview, type ChatMessage, type ChatThread } from '@/models/chat';
 import { useAction } from '@/utils/useAction';
@@ -39,7 +39,7 @@ export interface ThreadPanelProps {
 export const ThreadPanel = observer((props: ThreadPanelProps) => {
   const { thread, origin, users, shortcuts, canWrite, onClose, onBack, onChanged } = props;
   const { t } = useTranslation();
-  const { act, busy } = useAction();
+  const { act, busy } = useAction(onChanged);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
 
   const nameOf = (id: number) =>
@@ -47,9 +47,8 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
     users.find((u) => u.id === id)?.name ??
     `#${id}`;
 
-  const toParent = async (message: ChatMessage) => {
-    if (busy) return;
-    if (await act(() => messageApi.toParent(message.id), 'chat.sentToParent', 'chat.sendFailed')) onChanged();
+  const toParent = (message: ChatMessage) => {
+    if (!busy) void act(() => messageApi.toParent(message.id), 'chat.sentToParent', 'chat.sendFailed');
   };
 
   const quote = origin && (
@@ -96,7 +95,7 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
                 ? {
                     onReply: setReplyTo,
                     onStartThread: props.onStartThread,
-                    onToParent: (m) => void toParent(m),
+                    onToParent: toParent,
                   }
                 : undefined
             }
@@ -155,13 +154,7 @@ function StartThreadForm({
 
   return (
     <form className="space-y-2" onSubmit={(e) => void submit(e)}>
-      <Input
-        autoFocus
-        placeholder={t('chat.threadTitlePlaceholder')}
-        aria-label={t('chat.threadTitlePlaceholder')}
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-      />
+      <Field autoFocus label={t('chat.threadTitlePlaceholder')} value={title} onChange={setTitle} />
       <Textarea
         rows={3}
         placeholder={t('chat.firstMessagePlaceholder')}

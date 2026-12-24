@@ -13,48 +13,6 @@ export interface FileContent {
   objectUrl?: string;
 }
 
-const LANG_MAP: Record<string, string> = {
-  rs: 'rust',
-  py: 'python',
-  js: 'javascript',
-  ts: 'typescript',
-  tsx: 'typescript',
-  jsx: 'javascript',
-  c: 'c',
-  h: 'c',
-  cpp: 'cpp',
-  hpp: 'cpp',
-  java: 'java',
-  go: 'go',
-  rb: 'ruby',
-  php: 'php',
-  sh: 'bash',
-  bash: 'bash',
-  html: 'xml',
-  htm: 'xml',
-  css: 'css',
-  scss: 'scss',
-  json: 'json',
-  yaml: 'yaml',
-  yml: 'yaml',
-  toml: 'ini',
-  ini: 'ini',
-  xml: 'xml',
-  md: 'markdown',
-  markdown: 'markdown',
-  sql: 'sql',
-  dockerfile: 'dockerfile',
-  makefile: 'makefile',
-  graphql: 'graphql',
-  proto: 'protobuf',
-  txt: 'plaintext',
-};
-
-export function langFor(path: string): string {
-  const ext = (path.split('.').pop() ?? '').toLowerCase();
-  return LANG_MAP[ext] ?? 'plaintext';
-}
-
 export class FileBrowser {
   workstationId: number | null = null;
   entries: TreeEntry[] = [];

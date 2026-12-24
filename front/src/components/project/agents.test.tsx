@@ -1,106 +1,58 @@
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { AgentEditor } from './AgentEditor';
-import { Agent, type CatalogItem } from '@/models/project';
+import { Agent } from '@/models/project';
 import { User } from '@/models/core';
-import { render } from '@/test/render';
+import { field, render } from '@/test/render';
 
-const owner = new User();
-owner.id = 2;
-owner.name = 'alice';
-owner.kind = 'human';
+const owner = new User({ id: 2, name: 'alice', kind: 'human' });
+const agent = new Agent({
+  id: 1,
+  user_id: 2,
+  user_name: 'alice',
+  description: 'Правила alice',
+  max_iterations: 5,
+  llm_id: null,
+  skills: ['review'],
+  mcp: [],
+  enabled: false,
+  is_admin: false,
+});
 
-const agent = new Agent();
-agent.id = 1;
-agent.user_id = 2;
-agent.user_name = 'alice';
-agent.description = 'Правила alice';
-agent.max_iterations = 5;
-agent.llm_id = null;
-agent.skills = ['review'];
-agent.mcp = [];
-agent.enabled = false;
-agent.is_admin = false;
+const show = (canEdit: boolean) =>
+  render(
+    <AgentEditor
+      agent={agent}
+      users={[owner]}
+      skills={[{ id: 1, name: 'review', content: 'чеклист', deleted: false }]}
+      connections={[]}
+      mcpServers={[]}
+      canEdit={canEdit}
+      onSaved={() => {}}
+    />,
+  ).container;
 
-const skills: CatalogItem[] = [{ id: 1, name: 'review', content: 'чеклист', deleted: false }];
+const buttons = (container: HTMLElement) => [...container.querySelectorAll('button')].map((b) => b.textContent);
 
-describe('AgentEditor', () => {
-  it('читателю показывает настройки только для просмотра', () => {
-    const viewer = render(
-      <AgentEditor
-        agent={agent}
-        users={[owner]}
-        skills={skills}
-        connections={[]}
-        mcpServers={[]}
-        canEdit={false}
-        onSaved={() => {}}
-      />,
-    );
-    expect(viewer.container.querySelector('fieldset')?.disabled).toBe(true);
-    expect(viewer.container.textContent).not.toContain('agents.save');
-    // Настройки видны и при просмотре.
-    expect(
-      (viewer.container.querySelector('textarea') as HTMLTextAreaElement).value,
-    ).toBe('Правила alice');
-    expect(
-      (viewer.container.querySelector('input[aria-label="skill review"]') as HTMLInputElement).checked,
-    ).toBe(true);
-  });
+it('читателю настройки видны, но не меняются: кнопок нет', () => {
+  const viewer = show(false);
+  expect(viewer.querySelector('fieldset')?.disabled).toBe(true);
+  expect(buttons(viewer)).toEqual([]);
+  expect(field(viewer, 'agents.rulesPlaceholder').value).toBe('Правила alice');
+  expect(field(viewer, 'skill review').checked).toBe(true);
+});
 
-  it('списка инструментов у агента нет', () => {
-    const editor = render(
-      <AgentEditor
-        agent={agent}
-        users={[owner]}
-        skills={skills}
-        connections={[]}
-        mcpServers={[]}
-        canEdit
-        onSaved={() => {}}
-      />,
-    );
-    // Все поля настроек: LLM, лимит шагов, правила и скиллы каталога.
-    const fields = [...editor.container.querySelectorAll('select, input, textarea')];
-    expect(fields.map((f) => f.getAttribute('aria-label') ?? f.closest('label')?.textContent)).toEqual([
-      'agents.llmConnectionagents.defaultLlm',
-      'agents.maxIterations',
-      'agents.rulesPlaceholder',
-      'skill review',
-    ]);
-  });
+it('владелец (у бота — админ) правит настройки; удалить агента нельзя — только сохранить', () => {
+  const editor = show(true);
+  expect(editor.querySelector('fieldset')?.disabled).toBe(false);
+  expect(buttons(editor)).toEqual(['agents.save']);
+});
 
-  it('владельцу/админу бота даёт править настройки; пользователя агента не перевыбрать', () => {
-    const editor = render(
-      <AgentEditor
-        agent={agent}
-        users={[owner]}
-        skills={skills}
-        connections={[]}
-        mcpServers={[]}
-        canEdit
-        onSaved={() => {}}
-      />,
-    );
-    expect(editor.container.querySelector('fieldset')?.disabled).toBe(false);
-    expect(editor.container.textContent).toContain('agents.save');
-    // Пользователя агента не перевыбрать: выбор — только подключение к LLM.
-    expect(editor.container.querySelectorAll('select').length).toBe(1);
-  });
-
-  it('агента не удалить ни админу, ни пользователю', () => {
-    for (const canEdit of [true, false]) {
-      const { container } = render(
-        <AgentEditor
-          agent={agent}
-          users={[owner]}
-          skills={skills}
-          connections={[]}
-          mcpServers={[]}
-          canEdit={canEdit}
-          onSaved={() => {}}
-        />,
-      );
-      expect(container.textContent).not.toContain('agents.delete');
-    }
-  });
+it('в настройках только LLM, лимит шагов, правила и скиллы: ни пользователя, ни списка инструментов', () => {
+  const fields = [...show(true).querySelectorAll('select, input, textarea')];
+  expect(fields.map((f) => f.getAttribute('aria-label') ?? f.closest('label')?.textContent)).toEqual([
+    'agents.llmConnectionagents.defaultLlm',
+    'agents.maxIterations',
+    'agents.rulesPlaceholder',
+    'skill review',
+  ]);
 });

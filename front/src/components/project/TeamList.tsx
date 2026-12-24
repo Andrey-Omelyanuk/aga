@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { NameForm } from '@/components/core/NameForm';
 import { SideList, SideSection, SideTitle } from '@/components/core/SideList';
-import { Input } from '@/components/ui/input';
+import { Field } from '@/components/ui/Field';
 import { useAction } from '@/utils/useAction';
 import { teamApi, type Team } from '@/models/project';
 
@@ -22,14 +22,10 @@ export interface TeamListProps {
 export const TeamList = observer((props: TeamListProps) => {
   const { t } = useTranslation();
   const { teams, selectedId, onSelect, onChanged, canCreate } = props;
-  const { act } = useAction();
+  const { act } = useAction(onChanged);
   const [query, setQuery] = useState('');
 
-  const create = async (name: string) => {
-    const done = await act(() => teamApi.create(name), 'teams.created', 'teams.createError');
-    if (done) onChanged();
-    return done;
-  };
+  const create = (name: string) => act(() => teamApi.create(name), 'teams.created', 'teams.createError');
 
   const q = query.trim().toLowerCase();
   const visible = q
@@ -57,13 +53,7 @@ export const TeamList = observer((props: TeamListProps) => {
             </SideSection>
           )}
           <SideSection>
-            <Input
-              className="w-full"
-              placeholder={t('teams.searchPlaceholder')}
-              aria-label={t('teams.searchPlaceholder')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
+            <Field className="w-full" label={t('teams.searchPlaceholder')} value={query} onChange={setQuery} />
           </SideSection>
         </>
       }

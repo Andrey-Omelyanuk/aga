@@ -6,7 +6,7 @@ import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
 import { messageApi, plainPreview, type ChatMessage, type ChatParticipant } from '@/models/chat';
 import { coreFilesApi } from '@/models/files';
-import { toaster } from '@/utils/toaster';
+import { useAction } from '@/utils/useAction';
 import type { FeedUser } from './MessageFeed';
 
 /** Предел высоты поля: дальше текст прокручивается внутри. */
@@ -15,16 +15,6 @@ const MAX_HEIGHT_PX = 200;
 /** Неотправленный текст по чатам: переход в другой чат его не теряет и не
  *  переносит. Живёт до перезагрузки страницы. */
 const drafts = new Map<number, string>();
-
-// Начало последнего слова в тексте: всё после последнего пробельного символа
-// (пробела или перевода строки). Сокращение подсказывается, когда текущее
-// слово начинается с «/».
-function lastWordStart(text: string): number {
-  for (let i = text.length - 1; i >= 0; i--) {
-    if (/\s/.test(text[i])) return i + 1;
-  }
-  return 0;
-}
 
 // Пункт подсказки: имя для дополнения и необязательная подсказка (у сокращений
 // — их текст, у участников её нет).
@@ -61,7 +51,6 @@ export const Composer = observer((props: ComposerProps) => {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachInput = useRef<HTMLInputElement>(null);
   const [draft, setDraftState] = useState(() => drafts.get(chatId) ?? '');
-  const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
   // Файл к следующему сообщению: прикрепляется после отправки (автор —
   // тот же человек, файл ложится в файлы чата).
@@ -95,38 +84,33 @@ export const Composer = observer((props: ComposerProps) => {
 
   // Черновик очищается только после успешной отправки: при ошибке текст
   // остаётся в поле. Повторный клик во время отправки дубль не создаёт.
-  const send = async () => {
+  const { act, busy: sending } = useAction(() => {
+    setDraft('');
+    onCancelReply?.();
+    onSent();
+  });
+  const { act: actOnFile } = useAction();
+  const send = () => {
     const body = draft.trim() || (attachment ? `📎 ${attachment.name}` : '');
     if (!body || sending) return;
-    setSending(true);
-    try {
+    const sendAll = async () => {
       const sent = await messageApi.send(chatId, body, replyId);
-      if (attachment) {
-        try {
-          await coreFilesApi.attach(sent.data.message.id, attachment.name, attachment);
-        } catch {
-          toaster.show({ message: t('files.attachError'), intent: 'danger' });
-        }
-        clearAttachment();
-      }
-      setDraft('');
-      onCancelReply?.();
-      onSent();
-    } catch {
-      toaster.show({ message: t('chat.sendFailed'), intent: 'danger' });
-    } finally {
-      setSending(false);
-    }
+      if (!attachment) return;
+      // Файл не приложился — сообщение всё равно отправлено.
+      const attach = () => coreFilesApi.attach(sent.data.message.id, attachment.name, attachment);
+      await actOnFile(attach, null, 'files.attachError');
+      clearAttachment();
+    };
+    void act(sendAll, null, 'chat.sendFailed');
   };
 
   // Автодополнение при вводе: «/» — сокращения (перечень с Config → Shortcuts),
   // «@» — люди: сначала участники открытого чата, затем остальные пользователи
   // (упоминание `@имя` зовёт того, кого спрашивают, — в том числе агента,
-  // который обслуживает пользователя; агентов-участников в список не берём). Список
-  // фильтруется по мере набора, Tab/Enter дополняет до «/имя » / «@имя »
-  // (пробел вставляется сам). Escape прячет список, не трогая текст.
-  const wordStart = lastWordStart(draft);
-  const currentWord = draft.slice(wordStart);
+  // который обслуживает пользователя). Список фильтруется по мере набора,
+  // Tab/Enter дополняет до «/имя » / «@имя » (пробел вставляется сам). Escape
+  // прячет список, не трогая текст.
+  const currentWord = draft.split(/\s/).at(-1)!;
   const trigger = currentWord.startsWith('/') ? '/' : currentWord.startsWith('@') ? '@' : null;
   const queryPart = trigger !== null ? currentWord.slice(1) : null;
 
@@ -141,7 +125,6 @@ export const Composer = observer((props: ComposerProps) => {
     }
     const people = (list: Array<{ id: number; name: string; kind?: string }>) =>
       list
-        .filter((p) => p.kind !== 'agent')
         .filter((p) => p.name.toLowerCase().startsWith(q))
         .sort((a, b) => a.name.localeCompare(b.name));
     const inChat = people(participants);
@@ -161,7 +144,7 @@ export const Composer = observer((props: ComposerProps) => {
   const selected = matches.length > 0 ? matches[Math.min(highlight, matches.length - 1)] : null;
 
   const complete = (item: MentionItem) => {
-    const value = `${draft.slice(0, wordStart)}${trigger}${item.name} `;
+    const value = `${draft.slice(0, draft.length - currentWord.length)}${trigger}${item.name} `;
     setDraft(value);
     const el = inputRef.current;
     if (el) {
@@ -199,7 +182,7 @@ export const Composer = observer((props: ComposerProps) => {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void send();
+      send();
     }
   };
 
@@ -319,7 +302,7 @@ export const Composer = observer((props: ComposerProps) => {
           <span className="flex-1 truncate text-xs text-muted-foreground">
             {props.hint && <span className="hidden sm:inline">{t('chat.inputHint')}</span>}
           </span>
-          <Button size="sm" onClick={() => void send()} disabled={sending || (!draft.trim() && !attachment)}>
+          <Button size="sm" onClick={send} disabled={sending || (!draft.trim() && !attachment)}>
             {t('chat.send')}
           </Button>
         </div>

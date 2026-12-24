@@ -1,8 +1,7 @@
 import axios, { isAxiosError } from 'axios';
 import { makeObservable, observable, runInAction } from 'mobx';
 import { waitIsTrue } from 'mobx-model-ui';
-import { API_BASE, TOKEN_KEY, setOnAuthError, setOnUnauthorized } from './http';
-import http from './http';
+import http, { API_BASE, TOKEN_KEY, setOnAuthError, setOnUnauthorized } from './http';
 
 // Refresh-токен: живёт дольше access-токена и позволяет обновлять его молча
 // через /auth/refresh ядра (локальный вход и опциональный SSO).
@@ -11,6 +10,18 @@ export const REFRESH_KEY = 'aga_refresh';
 // Отдельный клиент для /auth/refresh: без response-интерцептора http.ts, чтобы
 // 401 на недействительном refresh-токене не уходил в рекурсивный refresh.
 const authHttp = axios.create({ baseURL: API_BASE });
+
+/** Сохранить пару токенов; без refresh-токена прежний — чужой, его убираем. */
+function saveTokens(access: string, refresh?: string | null): void {
+  localStorage.setItem(TOKEN_KEY, access);
+  if (refresh) localStorage.setItem(REFRESH_KEY, refresh);
+  else localStorage.removeItem(REFRESH_KEY);
+}
+
+function dropTokens(): void {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_KEY);
+}
 
 export interface MeUser {
   id: number;
@@ -89,8 +100,7 @@ class Me {
       // Токены выбрасываем только при 401 (недействительны и не обновились).
       // Сеть, 5xx, рестарт ядра — не повод разлогинивать: токен ещё годен.
       if (this.isAuthenticated && isAxiosError(e) && e.response?.status === 401) {
-        localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem(REFRESH_KEY);
+        dropTokens();
       }
       authFailed = isAxiosError(e) && e.response?.status === 401;
     }
@@ -136,12 +146,7 @@ class Me {
     const { data } = await authHttp.post(path, { username, password });
     const token = data?.access_token;
     if (typeof token !== 'string') throw new Error('no token');
-    localStorage.setItem(TOKEN_KEY, token);
-    if (typeof data.refresh_token === 'string') {
-      localStorage.setItem(REFRESH_KEY, data.refresh_token);
-    } else {
-      localStorage.removeItem(REFRESH_KEY);
-    }
+    saveTokens(token, data.refresh_token);
     const { data: user } = await http.get('/users/me');
     runInAction(() => {
       this.user = user;
@@ -158,8 +163,7 @@ class Me {
     // Удаляем токены и уходим на /auth/logout ядра: оно сбрасывает HttpOnly-куку
     // aga_token и редиректит на end-session Keycloak (если настроен) → фронт.
     if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(REFRESH_KEY);
+    dropTokens();
     runInAction(() => {
       this.user = null;
       this.show_login = true;
@@ -169,13 +173,8 @@ class Me {
 
   // Обработчик 401 (из http.ts): молча обновляем access-токен по refresh-токену
   // через /auth/refresh ядра. True — новый токен сохранён, запрос повторится.
-  private authError = async (): Promise<boolean> => {
-    if (!this.isAuthenticated) return false;
-    const token = await this.refresh();
-    if (!token) return false;
-    localStorage.setItem(TOKEN_KEY, token);
-    return true;
-  };
+  private authError = async (): Promise<boolean> =>
+    this.isAuthenticated && Boolean(await this.refresh());
 
   // Идущее обновление: одновременные 401 (старт страницы шлёт несколько
   // запросов) ждут один запрос /auth/refresh, а не тратят refresh-токен
@@ -183,7 +182,8 @@ class Me {
   private refreshing: Promise<string | null> | null = null;
 
   // Обновление токена: ядро меняет refresh-токен на свежую пару у Keycloak
-  // (grant_type=refresh_token). Возвращает новый access-токен или null.
+  // (grant_type=refresh_token), здесь они сохраняются. Возвращает новый
+  // access-токен или null.
   // Кросс-сайтовые куки и silent-iframe не участвуют — браузерная блокировка
   // third-party cookies на обновление не влияет.
   refresh(): Promise<string | null> {
@@ -202,10 +202,8 @@ class Me {
       const { data } = await authHttp.post('/auth/refresh', { refresh_token: refreshToken });
       const token = data?.access_token;
       if (typeof token === 'string') {
-        localStorage.setItem(TOKEN_KEY, token);
-        if (typeof data.refresh_token === 'string') {
-          localStorage.setItem(REFRESH_KEY, data.refresh_token);
-        }
+        // Новый refresh-токен ядро отдаёт не всегда — тогда годен прежний.
+        saveTokens(token, data.refresh_token ?? refreshToken);
         return token;
       }
     } catch {
@@ -225,10 +223,7 @@ class Me {
     if (delay <= 0) return;
     this.refreshTimer = window.setTimeout(() => {
       void this.refresh().then((fresh) => {
-        if (fresh) {
-          localStorage.setItem(TOKEN_KEY, fresh);
-          this.scheduleRefresh();
-        }
+        if (fresh) this.scheduleRefresh();
       });
     }, delay);
   }
@@ -237,12 +232,9 @@ class Me {
     const params = new URLSearchParams(location.hash.replace(/^#/, ''));
     const token = params.get('token');
     if (!token) return;
-    localStorage.setItem(TOKEN_KEY, token);
     // Refresh-токен (второй параметр фрагмента) нужен для молчаливого
     // обновления access-токена после входа.
-    const refresh = params.get('refresh');
-    if (refresh) localStorage.setItem(REFRESH_KEY, refresh);
-    else localStorage.removeItem(REFRESH_KEY);
+    saveTokens(token, params.get('refresh'));
     if (window.history.replaceState) {
       window.history.replaceState(null, '', location.pathname + location.search);
     }

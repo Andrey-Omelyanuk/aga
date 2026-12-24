@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { SideList, SideSection, SideTitle } from '@/components/core/SideList';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Field } from '@/components/ui/Field';
 import { Select } from '@/components/ui/select';
 import { projectApi, type Project, type Team } from '@/models/project';
 import { useAction } from '@/utils/useAction';
@@ -49,13 +49,7 @@ export const ProjectCreate = ({ teams, onCreated }: { teams: Team[]; onCreated: 
   }
   return (
     <form className="flex flex-col gap-1.5" onSubmit={create}>
-      <Input
-        className="w-full flex-none"
-        placeholder={t('projects.namePlaceholder')}
-        aria-label={t('projects.namePlaceholder')}
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-      />
+      <Field className="w-full flex-none" label={t('projects.namePlaceholder')} value={name} onChange={setName} />
       {teams.length > 1 && (
         <Select
           aria-label={t('projects.newTeam')}
@@ -108,13 +102,7 @@ export const ProjectList = observer((props: ProjectListProps) => {
             <ProjectCreate teams={createTeams} onCreated={onCreated} />
           </SideSection>
           <SideSection>
-            <Input
-              className="w-full"
-              placeholder={t('projects.searchPlaceholder')}
-              aria-label={t('projects.searchPlaceholder')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
+            <Field className="w-full" label={t('projects.searchPlaceholder')} value={query} onChange={setQuery} />
           </SideSection>
         </>
       }

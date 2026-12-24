@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta } from '@/components/ui/card';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
+import { Field } from '@/components/ui/Field';
 import { Input } from '@/components/ui/input';
 import { SecretTextarea } from '@/components/ui/secret-textarea';
 import { projectApi, type Project } from '@/models/project';
@@ -132,13 +133,7 @@ export const ProjectGit = observer(({ project, canManage, onChanged }: ProjectGi
           </div>
           {canEdit && (
             <div className="space-y-2">
-              <Input
-                className="w-full"
-                aria-label={t('projects.externalUrl')}
-                placeholder={t('projects.externalUrl')}
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-              />
+              <Field className="w-full" label={t('projects.externalUrl')} value={url} onChange={setUrl} />
               <SecretTextarea
                 aria-label={t('projects.externalKey')}
                 placeholder={project.has_external_key ? t('projects.keyKeep') : t('projects.externalKey')}

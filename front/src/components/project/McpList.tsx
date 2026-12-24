@@ -35,8 +35,11 @@ type McpDraft = Omit<ReturnType<typeof draftOf>, 'transport'> & { transport: 'ht
 /** Имя, транспорт и его адрес (url или команда), ключ — у http. */
 const McpForm = ({ server, onSaved, onCancel }: McpFormProps) => {
   const { t } = useTranslation();
-  const { act } = useAction();
   const [draft, setDraft] = useState<McpDraft>(() => draftOf(server));
+  const { act } = useAction(() => {
+    setDraft(draftOf(server));
+    onSaved();
+  });
   const change = (patch: Partial<McpDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const isHttp = draft.transport === 'http';
   const hasKey = server?.has_api_key ?? false;
@@ -50,14 +53,10 @@ const McpForm = ({ server, onSaved, onCancel }: McpFormProps) => {
     ...(isHttp ? keyPatch(draft) : hasKey && { api_key: '' }),
   };
 
-  const save = async () => {
-    const done = server
-      ? await act(() => mcpApi.update(server.id, payload), 'config.mcpServerSaved', 'config.mcpServerSaveFailed')
-      : await act(() => mcpApi.create(payload), 'config.mcpServerAdded', 'config.mcpServerAddFailed');
-    if (!done) return;
-    setDraft(draftOf(server));
-    onSaved();
-  };
+  const save = () =>
+    server
+      ? act(() => mcpApi.update(server.id, payload), 'config.mcpServerSaved', 'config.mcpServerSaveFailed')
+      : act(() => mcpApi.create(payload), 'config.mcpServerAdded', 'config.mcpServerAddFailed');
 
   return (
     <ConnectionForm
@@ -109,13 +108,10 @@ const McpForm = ({ server, onSaved, onCancel }: McpFormProps) => {
  *  админ (`canEdit`). */
 export const McpList = observer(({ servers, onChanged, canEdit = false }: McpListProps) => {
   const { t } = useTranslation();
-  const { act } = useAction();
+  const { act } = useAction(onChanged);
   /** Итог проверки: инструменты сервера или текст ошибки. */
   const [checked, setChecked] = useState<Record<number, McpToolInfo[] | string>>({});
 
-  const remove = async (id: number) => {
-    if (await act(() => mcpApi.remove(id), 'config.mcpServerDeleted', 'config.mcpServerDeleteFailed')) onChanged();
-  };
   const check = async (id: number) => {
     const result = await mcpApi.tools(id).catch((e) => errorText(e) || t('config.serverUnavailable'));
     setChecked((c) => ({ ...c, [id]: result }));
@@ -141,7 +137,7 @@ export const McpList = observer(({ servers, onChanged, canEdit = false }: McpLis
             mark={<span className="ml-2 text-xs font-normal text-muted-foreground">· {s.transport}</span>}
             hasKey={s.has_api_key}
             canEdit={canEdit}
-            onRemove={() => remove(s.id)}
+            onRemove={() => act(() => mcpApi.remove(s.id), 'config.mcpServerDeleted', 'config.mcpServerDeleteFailed')}
             form={(close) => (
               <McpForm
                 server={s}

@@ -1,6 +1,6 @@
 import { observer } from 'mobx-react-lite';
 import { useTranslation } from 'react-i18next';
-import { fileBrowser, langFor } from '@/models/files';
+import { fileBrowser } from '@/models/files';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/tabs';
 import { highlightText } from '@/utils/highlight';
@@ -49,7 +49,7 @@ export const FileViewer = observer(() => {
             <code
               className="hljs"
               dangerouslySetInnerHTML={{
-                __html: highlightText(content.text, langFor(fileBrowser.currentPath)),
+                __html: highlightText(content.text, fileBrowser.currentPath),
               }}
             />
           </pre>

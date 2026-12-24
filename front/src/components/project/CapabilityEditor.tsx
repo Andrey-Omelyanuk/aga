@@ -70,13 +70,13 @@ const CapabilityDetail = observer(
     const [name, setName] = useState(item.name);
     const [content, setContent] = useState(item.content);
     const [mode, setMode] = useState<'edit' | 'view'>('edit');
-    const { act, busy } = useAction();
+    const { act, busy } = useAction(onChanged);
 
     const save = async () => {
       const trimmedName = name.trim();
       if (!trimmedName) return;
       const update = () => catalogApi.update(kind, item.id, trimmedName, content);
-      if (await act(update, 'config.changesSaved', 'config.saveFailed')) onChanged();
+      await act(update, 'config.changesSaved', 'config.saveFailed');
     };
 
     return (
@@ -131,17 +131,12 @@ const CapabilityDetail = observer(
 export const CapabilityEditor = observer(({ kind, items, deleted, onChanged }: CapabilityEditorProps) => {
   const { t } = useTranslation();
   const texts = TEXTS[kind];
-  const { act, busy } = useAction();
+  const { act, busy } = useAction(onChanged);
   const [chosenId, setChosenId] = useSelectedId(`/config/${kind}`);
   const chosen = items.find((item) => item.id === chosenId);
   // Не выбрана или уже удалена — рядом со списком открыта первая.
   const selected = chosen ?? items[0];
 
-  const run = async (action: () => Promise<unknown>, ok: string, fail: string) => {
-    const done = await act(action, ok, fail);
-    if (done) onChanged();
-    return done;
-  };
   const historyLink = (item: CatalogItem) => (
     <Link to={`/${kind}/${item.id}/history`} className="link shrink-0 text-xs">
       {t('config.history')}
@@ -167,7 +162,7 @@ export const CapabilityEditor = observer(({ kind, items, deleted, onChanged }: C
               <NameForm
                 label={t('config.namePlaceholder')}
                 button={t('config.create')}
-                onSubmit={(name) => run(() => catalogApi.create(kind, name), texts.created, texts.createFailed)}
+                onSubmit={(name) => act(() => catalogApi.create(kind, name), texts.created, texts.createFailed)}
               />
             </SideSection>
           }
@@ -179,10 +174,9 @@ export const CapabilityEditor = observer(({ kind, items, deleted, onChanged }: C
                 size="sm"
                 className="shrink-0"
                 disabled={busy}
-                name={item.name}
                 dialogTitle={t(texts.confirmTitle)}
                 dialogMessage={t(texts.confirmMessage, { name: item.name })}
-                onConfirm={() => run(() => catalogApi.remove(kind, item.id), texts.deleted, texts.deleteFailed)}
+                onConfirm={() => act(() => catalogApi.remove(kind, item.id), texts.deleted, texts.deleteFailed)}
               >
                 {t('config.delete')}
               </ConfirmButton>

@@ -5,7 +5,7 @@ import { buildFeed, findThreadPath, lastMessageId, plainPreview, threadAt, threa
 const at = (time: string, day = '06') => new Date(`2026-09-${day}T${time}`).toISOString();
 
 function msg(id: number, author: number, time: string, extra: Partial<ChatMessage> = {}): ChatMessage {
-  return { id, author_id: author, body: `m${id}`, created_at: at(time), share_of_id: null, ...extra };
+  return { id, author_id: author, body: `m${id}`, created_at: at(time), ...extra };
 }
 const step = (id: number, author: number, time: string) => msg(id, author, time, { kind: 'step' });
 

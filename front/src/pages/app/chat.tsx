@@ -1,5 +1,5 @@
 import { observer } from 'mobx-react-lite';
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '@/components/ui/tabs';
@@ -8,18 +8,19 @@ import { Composer } from '@/components/chat/Composer';
 import { MessageFeed } from '@/components/chat/MessageFeed';
 import { ThreadPanel, type ThreadOrigin } from '@/components/chat/ThreadPanel';
 import {
-  Chat,
   chatApi,
   collectThreadIds,
   lastMessageId,
   loadChatDetail,
   threadAt,
+  type Chat,
   type ChatMessage,
 } from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
 import { AppContext } from '@/store-hooks';
 import { useQuery } from '@/utils/mobx';
+import { useLoad } from '@/utils/useLoad';
 import pub_sub from '@/services/pub-sub';
 import { throttle } from '@/utils/throttle';
 
@@ -36,40 +37,26 @@ const ChatPage = observer(() => {
   const { search } = useLocation();
   const { t } = useTranslation();
   const projects = useContext(AppContext)?.activeProject.options?.items ?? [];
-  const [currentChat, setCurrentChat] = useState<Chat | null>(null);
-  const currentChatRef = useRef<Chat | null>(null);
-  currentChatRef.current = currentChat;
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [openThread, setOpenThread] = useState<OpenThread | null>(null);
 
   const chatId = id !== undefined && /^\d+$/.test(id) ? Number(id) : null;
-  // Открытый сейчас чат: ответы запросов, начатых в другом чате, не должны
-  // подменить открытый (переключение чата во время загрузки/отправки).
-  const chatIdRef = useRef<number | null>(chatId);
-  chatIdRef.current = chatId;
+  const { data: currentChat, reload } = useLoad(
+    async () => (chatId === null ? null : loadChatDetail(chatId)),
+    [chatId],
+  );
+  const currentChatRef = useRef<Chat | null>(null);
+  currentChatRef.current = currentChat;
 
   const [shortcuts] = useQuery(Shortcut, { autoupdate: true });
   const [users] = useQuery(User, { autoupdate: true });
 
-  const reload = useCallback(async () => {
-    if (chatId === null) return;
-    try {
-      const chat = await loadChatDetail(chatId);
-      if (chatIdRef.current === chatId) setCurrentChat(chat);
-    } catch {
-      // Чат остаётся прежним: перечитает следующее событие.
-    }
-  }, [chatId]);
-
-  // Текущий чат: GET /chats/:id. Обновления — по websocket (centrifuge,
-  // общий канал common): на событие нового сообщения перезагружаем деталь
-  // открытого чата и список чатов. Опроса по таймеру больше нет.
+  // Обновления — по websocket (centrifuge, общий канал common), без опроса по
+  // таймеру: на событие нового сообщения перезагружаем деталь открытого чата.
   useEffect(() => {
     setReplyTo(null);
     setOpenThread(null);
-    setCurrentChat(null);
     if (chatId === null) return;
-    void reload();
     // Всплеск событий (агент публикует шаги один за другим) — не по запросу на
     // событие: первое перезагружает сразу, остальные в окне — одним повтором.
     const reloadDetail = throttle(() => void reload(), 500);
@@ -143,13 +130,9 @@ const ChatPage = observer(() => {
     message: originMessage,
   };
 
-  const back = draftFrom
-    ? path.length > 0
-      ? () => setOpenThread({ path, draftFrom: null })
-      : undefined
-    : path.length > 1
-      ? () => setOpenThread({ path: path.slice(0, -1), draftFrom: null })
-      : undefined;
+  // Назад: из начатой нити — туда, где её начали, из открытой — уровнем выше.
+  const up = draftFrom ? path : path.slice(0, -1);
+  const back = up.length > 0 ? () => setOpenThread({ path: up, draftFrom: null }) : undefined;
 
   return (
     <div className="relative flex h-full bg-background">

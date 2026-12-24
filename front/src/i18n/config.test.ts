@@ -1,24 +1,19 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import i18n, { changeLanguage } from './config';
+import { beforeEach, expect, it, vi } from 'vitest';
 
-describe('i18n config', () => {
-  beforeEach(() => {
-    localStorage.clear();
-  });
+/** Язык при открытии страницы: настройка i18n выполняется заново. */
+async function languageOnLoad() {
+  vi.resetModules();
+  return (await import('./config')).default.language;
+}
 
-  it('defaults to Russian', () => {
-    expect(i18n.language).toBe('ru');
-  });
+beforeEach(() => localStorage.clear());
 
-  it('switches language and persists to localStorage', () => {
-    changeLanguage('en');
-    expect(i18n.language).toBe('en');
-    expect(localStorage.getItem('aga_lang')).toBe('en');
-  });
+it('без выбора язык — русский', async () => {
+  expect(await languageOnLoad()).toBe('ru');
+});
 
-  it('loads saved language from localStorage', () => {
-    localStorage.setItem('aga_lang', 'en');
-    window.location.reload();
-    expect(i18n.language).toBe('en');
-  });
+it('выбранный язык сохраняется и действует после перезагрузки страницы', async () => {
+  (await import('./config')).changeLanguage('en');
+  expect(localStorage.getItem('aga_lang')).toBe('en');
+  expect(await languageOnLoad()).toBe('en');
 });

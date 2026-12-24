@@ -17,7 +17,6 @@ export function msg(author: ChatParticipant, minutes: number, body: string, extr
     author_id: author.id,
     body,
     created_at: ago(minutes),
-    share_of_id: null,
     origin: author.kind === 'bot' ? 'agent' : 'user',
     ...extra,
   };

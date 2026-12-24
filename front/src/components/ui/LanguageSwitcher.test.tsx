@@ -1,87 +1,27 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { act } from 'react';
+import { expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import i18n from '@/i18n/config';
-import { render } from '@/test/render';
+import { button, press, render } from '@/test/render';
 
-function renderSwitcher() {
-  return render(<LanguageSwitcher />);
-}
+// Настоящий react-i18next вместо общей заглушки: переключатель обязан
+// перерисоваться сам, когда язык сменился.
+vi.unmock('react-i18next');
 
-describe('LanguageSwitcher', () => {
-  beforeEach(() => {
-    localStorage.clear();
-    i18n.changeLanguage('ru');
-  });
-
-  it('renders both language buttons', () => {
-    const { container } = renderSwitcher();
-    
-    const enButton = container.querySelector('[data-testid="lang-en"]');
-    const ruButton = container.querySelector('[data-testid="lang-ru"]');
-    
-    expect(enButton).not.toBeNull();
-    expect(ruButton).not.toBeNull();
-    
-  });
-
-  it('shows Russian as active by default', () => {
-    const { container } = renderSwitcher();
-    
-    const ruButton = container.querySelector('[data-testid="lang-ru"]');
-    const enButton = container.querySelector('[data-testid="lang-en"]');
-    
-    expect(ruButton?.getAttribute('aria-pressed')).toBe('true');
-    expect(enButton?.getAttribute('aria-pressed')).toBe('false');
-    
-  });
-
-  it('switches to English when EN button is clicked', () => {
-    const { container } = renderSwitcher();
-    
-    const enButton = container.querySelector('[data-testid="lang-en"]') as HTMLButtonElement;
-    act(() => {
-      enButton.click();
-    });
-    
-    expect(i18n.language).toBe('en');
-    expect(localStorage.getItem('aga_lang')).toBe('en');
-    
-    // Re-query the button after re-render
-    const updatedEnButton = container.querySelector('[data-testid="lang-en"]') as HTMLButtonElement;
-    // After switching, EN button should be active
-    expect(updatedEnButton.getAttribute('aria-pressed')).toBe('true');
-    
-  });
-
-  it('switches back to Russian when RU button is clicked', () => {
-    i18n.changeLanguage('en');
-    const { container } = renderSwitcher();
-    
-    const ruButton = container.querySelector('[data-testid="lang-ru"]') as HTMLButtonElement;
-    act(() => {
-      ruButton.click();
-    });
-    
-    expect(i18n.language).toBe('ru');
-    expect(localStorage.getItem('aga_lang')).toBe('ru');
-    
-    // Re-query the button after re-render
-    const updatedRuButton = container.querySelector('[data-testid="lang-ru"]') as HTMLButtonElement;
-    // After switching, RU button should be active
-    expect(updatedRuButton.getAttribute('aria-pressed')).toBe('true');
-    
-  });
-
-  it('loads saved language from localStorage on mount', () => {
-    localStorage.setItem('aga_lang', 'en');
-    // Re-initialize i18n to pick up the localStorage value
-    i18n.changeLanguage('en');
-    
-    const { container } = renderSwitcher();
-    
-    const enButton = container.querySelector('[data-testid="lang-en"]');
-    expect(enButton?.getAttribute('aria-pressed')).toBe('true');
-    
-  });
+it.each([
+  ['ru', 'en'],
+  ['en', 'ru'],
+])('язык переключается с %s на %s, отмечен выбранный, выбор запоминается', async (from, to) => {
+  await i18n.changeLanguage(from);
+  const { container } = render(
+    <I18nextProvider i18n={i18n}>
+      <LanguageSwitcher />
+    </I18nextProvider>,
+  );
+  const pressed = () =>
+    ['en', 'ru'].filter((l) => button(container, l.toUpperCase())!.getAttribute('aria-pressed') === 'true');
+  expect(pressed()).toEqual([from]);
+  await press(container, to.toUpperCase());
+  expect(pressed()).toEqual([to]);
+  expect(localStorage.getItem('aga_lang')).toBe(to);
 });

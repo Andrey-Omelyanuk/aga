@@ -2,7 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Field } from '@/components/ui/Field';
 import { addressUrl, coreFilesApi, type FileAreaKind } from '@/models/files';
 import { useAction } from '@/utils/useAction';
 import { useLoad } from '@/utils/useLoad';
@@ -81,13 +81,7 @@ export const CoreFiles = observer(({ area, owner, canWrite }: CoreFilesProps) =>
       {canWrite && (
         <div className="flex flex-wrap items-center gap-2">
           <input ref={fileInput} type="file" aria-label={t('files.choose')} className="max-w-56 text-xs" />
-          <Input
-            className="max-w-48"
-            aria-label={t('files.name')}
-            placeholder={t('files.name')}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
+          <Field className="max-w-48" label={t('files.name')} value={name} onChange={setName} />
           <Button variant="secondary" onClick={upload}>
             {t('files.upload')}
           </Button>

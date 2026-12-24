@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Field } from '@/components/ui/Field';
 
 interface NameFormProps {
   label: string;
@@ -31,12 +31,11 @@ export const NameForm = ({ label, button, current, onSubmit }: NameFormProps) =>
 
   return (
     <form className={creating ? 'flex flex-col gap-1.5' : 'flex items-center gap-2'} onSubmit={submit}>
-      <Input
+      <Field
         className={creating ? 'flex-none' : 'min-w-0 max-w-72'}
-        placeholder={label}
-        aria-label={label}
+        label={label}
         value={name}
-        onChange={(e) => setName(e.target.value)}
+        onChange={setName}
       />
       <Button type="submit" variant={creating ? 'primary' : 'outline'} size="sm" disabled={!ready}>
         {button}

@@ -2,7 +2,6 @@ import { lazy, Suspense } from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Loading } from './components/core/Loading';
-import NotFoundPage from './pages/404';
 import './index.css';
 import './i18n/config';
 import { theme } from './utils/theme';
@@ -63,7 +62,6 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
           <Route path="sessions" element={<Navigate to="/chat" replace />} />
           <Route path="*" element={<Navigate to="/chat" replace />} />
         </Route>
-        <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </BrowserRouter>,
 );

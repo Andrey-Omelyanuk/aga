@@ -2,19 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { highlightText } from '@/utils/highlight';
 
 describe('highlightText', () => {
-  it('подсвечивает код известного языка токенами', () => {
-    const html = highlightText('fn main() {}', 'rust');
-    expect(html).toContain('<span class="hljs-');
+  it.each([
+    ['src/main.rs', 'fn main() {}'],
+    ['App.tsx', 'const a = 1;'],
+    ['Cargo.toml', '[package]'],
+    ['index.htm', '<b>x</b>'],
+    ['api.proto', 'message A {}'],
+    ['Main.RS', 'fn main() {}'],
+  ])('язык — по расширению, регистр не важен: %s', (path, code) => {
+    expect(highlightText(code, path)).toContain('<span class="hljs-');
   });
 
-  it('экранирует HTML-символы внутри подсвеченного кода', () => {
-    const html = highlightText('const s = "<b>";', 'javascript');
+  it('HTML-символы внутри подсвеченного кода экранированы', () => {
+    const html = highlightText('const s = "<b>";', 'a.js');
     expect(html).not.toContain('<b>');
-    expect(html).toContain('&lt;');
+    expect(html).toContain('&lt;b&gt;');
   });
 
-  it('возвращает обычный экранированный текст для plaintext и неизвестного языка', () => {
-    expect(highlightText('<div>x</div>', 'plaintext')).toBe('&lt;div&gt;x&lt;/div&gt;');
-    expect(highlightText('<div>x</div>', 'unknownlang')).toBe('&lt;div&gt;x&lt;/div&gt;');
+  it.each(['notes.txt', 'file.unknownext', 'README'])('без известного языка — экранированный текст: %s', (path) => {
+    expect(highlightText('<div>fn "x&y"</div>', path)).toBe('&lt;div&gt;fn &quot;x&amp;y&quot;&lt;/div&gt;');
   });
 });

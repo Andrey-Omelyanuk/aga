@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { Field } from '@/components/ui/Field';
 import { NameForm } from '@/components/core/NameForm';
 import { SideList, SideSection, SideTitle } from '@/components/core/SideList';
 import { UserName } from '@/components/core/UserName';
@@ -36,15 +36,12 @@ export interface UserListProps {
 export const UserList = observer(
   ({ users, selectedId, onSelect, isAdmin, onChanged }: UserListProps) => {
     const { t } = useTranslation();
-    const { act } = useAction();
+    const { act } = useAction(onChanged);
     const [userName, setUserName] = useState('');
     const [userPassword, setUserPassword] = useState('');
 
-    const createBot = async (name: string) => {
-      const done = await act(() => userApi.createBot(name), 'users.botCreated', 'users.botCreateError');
-      if (done) onChanged();
-      return done;
-    };
+    const createBot = (name: string) =>
+      act(() => userApi.createBot(name), 'users.botCreated', 'users.botCreateError');
 
     const createUser = async (e: FormEvent) => {
       e.preventDefault();
@@ -54,7 +51,6 @@ export const UserList = observer(
       if (!(await act(create, 'users.userCreated', 'users.userCreateError'))) return;
       setUserName('');
       setUserPassword('');
-      onChanged();
     };
 
     return (
@@ -69,21 +65,19 @@ export const UserList = observer(
           isAdmin && (
             <SideSection>
               <form className="flex flex-col gap-1.5" onSubmit={createUser}>
-                <Input
+                <Field
                   className="flex-none"
-                  placeholder={t('users.newUserName')}
-                  aria-label={t('users.newUserName')}
+                  label={t('users.newUserName')}
                   value={userName}
-                  onChange={(e) => setUserName(e.target.value)}
+                  onChange={setUserName}
                 />
-                <Input
+                <Field
                   className="flex-none"
                   type="password"
                   autoComplete="new-password"
-                  placeholder={t('users.newUserPassword')}
-                  aria-label={t('users.newUserPassword')}
+                  label={t('users.newUserPassword')}
                   value={userPassword}
-                  onChange={(e) => setUserPassword(e.target.value)}
+                  onChange={setUserPassword}
                 />
                 <Button type="submit" size="sm" disabled={!userName.trim() || !userPassword}>
                   {t('users.createUser')}
@@ -142,26 +136,24 @@ const newBotAgent = (userId: number): AgentPayload => ({
 /** Новый пароль человека: меняет админ, прежний не нужен. */
 const PasswordForm = ({ userId }: { userId: number }) => {
   const { t } = useTranslation();
-  const { act, busy } = useAction();
   const [password, setPassword] = useState('');
+  const { act, busy } = useAction(() => setPassword(''));
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!password || busy) return;
-    const change = () => userApi.setPassword(userId, password);
-    if (await act(change, 'users.passwordChanged', 'users.passwordError')) setPassword('');
+    void act(() => userApi.setPassword(userId, password), 'users.passwordChanged', 'users.passwordError');
   };
 
   return (
     <form className="mt-3 flex items-center gap-2" onSubmit={submit}>
-      <Input
+      <Field
         className="min-w-0 max-w-56"
         type="password"
         autoComplete="new-password"
-        placeholder={t('users.newPassword')}
-        aria-label={t('users.newPassword')}
+        label={t('users.newPassword')}
         value={password}
-        onChange={(e) => setPassword(e.target.value)}
+        onChange={setPassword}
       />
       <Button type="submit" variant="outline" size="sm" disabled={!password || busy}>
         {t('users.setPassword')}
@@ -176,7 +168,7 @@ const PasswordForm = ({ userId }: { userId: number }) => {
 export const UserDetails = observer(
   ({ user, agent, skills, connections, mcpServers, isAdmin, meId, onChanged }: UserDetailsProps) => {
     const { t } = useTranslation();
-    const { act, busy } = useAction();
+    const { act, busy } = useAction(onChanged);
 
     // Настраивать агента может его пользователь (себе) и админ — агенту бота;
     // выключает любой агент его пользователь, а админ — любого, включает
@@ -185,13 +177,10 @@ export const UserDetails = observer(
     const canToggle = agent !== null && (canConfigure || (isAdmin && agent.enabled));
     const showAgent = user.isBot || agent !== null || canConfigure;
 
-    const run = async (action: () => Promise<unknown>, ok: string | null, fail: string) => {
-      if (await act(action, ok, fail)) onChanged();
-    };
-    const setActive = () => run(() => userApi.setActive(user.id, !user.active), null, 'users.activeError');
-    const toggleAgent = (a: Agent) => run(() => agentApi.setEnabled(a.id, !a.enabled), null, 'agents.toggleError');
-    const toggleAdmin = (a: Agent) => run(() => agentApi.setAdmin(a.id, !a.is_admin), null, 'agents.adminError');
-    const bindAgent = () => run(() => agentApi.create(newBotAgent(user.id)), 'agents.bound', 'agents.bindError');
+    const setActive = () => act(() => userApi.setActive(user.id, !user.active), null, 'users.activeError');
+    const toggleAgent = (a: Agent) => act(() => agentApi.setEnabled(a.id, !a.enabled), null, 'agents.toggleError');
+    const toggleAdmin = (a: Agent) => act(() => agentApi.setAdmin(a.id, !a.is_admin), null, 'agents.adminError');
+    const bindAgent = () => act(() => agentApi.create(newBotAgent(user.id)), 'agents.bound', 'agents.bindError');
 
     return (
       <div className="max-w-2xl" data-testid={`user-details-${user.id}`}>

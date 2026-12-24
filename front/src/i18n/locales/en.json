@@ -5,10 +5,8 @@
     "delete": "Delete",
     "back": "Back",
     "loading": "Loading...",
-    "select": "Select...",
     "confirmDeleteTitle": "Delete?",
-    "confirmDeleteMessage": "“{{name}}” will be deleted permanently.",
-    "notFound": "Page not found"
+    "confirmDeleteMessage": "“{{name}}” will be deleted permanently."
   },
   "navigation": {
     "projects": "Projects",
@@ -189,7 +187,6 @@
     "sentToParent": "Message sent to the main chat",
     "cancelReply": "Cancel reply",
     "messageActions": "Message actions",
-    "sharedBy": "Shared by",
     "waitsForAnswer": "Waiting for an answer",
     "stepNoOutput": "No output",
     "steps_one": "{{count}} command",

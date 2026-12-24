@@ -211,7 +211,6 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
                           parent={
                             quoted && { author: userOf(quoted.author_id).name, message: quoted }
                           }
-                          sharedBy={message.shared_by_id ? userOf(message.shared_by_id).name : undefined}
                           names={names}
                           threads={threads.filter((th) => th.start_message_id === message.id)}
                           sourceThread={

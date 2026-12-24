@@ -67,13 +67,12 @@ front/
 │   │   │                # project/: проекты, команды, агент, каталог, LLM и MCP
 │   │   │                #   (общее у них — connection.tsx)
 │   │   │                # chat/: ChatList, ChatHeader, MessageFeed (MessageItem,
-│   │   │                #   StepsBlock, MessageText, Artifacts), Composer, ThreadPanel
+│   │   │                #   StepsBlock, MessageText), Composer, ThreadPanel
 │   │   └── ui/          # shadcn/ui-примитивы (Button, Input, Textarea, Select,
-│   │                    #   Card, Badge, Tabs, Dialog; ConfirmDialog — попап
-│   │                    #   подтверждения разрушающих действий на Dialog)
-│   ├── pages/
-│   │   ├── app/         # layout.tsx и страницы; какая по какому адресу — main.tsx
-│   │   └── 404.tsx
+│   │                    #   Card, Badge, Tabs, Dialog); Field — поле с подписью
+│   │                    #   внутри; ConfirmButton — действие с подтверждением
+│   ├── pages/app/       # layout.tsx и страницы; какая по какому адресу — main.tsx
+│   │                    #   (неизвестный адрес ведёт в чат)
 │   ├── store-hooks.ts   # AppContext: { activeProject } (ObjectInput)
 │   └── lib/utils.ts     # cn() (tailwind-merge)
 └── stories/             # *.stories.tsx (Storybook)
@@ -121,10 +120,10 @@ front/
   (на телефоне `100vh` уходит под панель браузера). Поля ввода — `text-base
   md:text-sm` (iOS зумит страницу при фокусе на поле мельче 16px). Отступы
   `main` — `p-3 sm:p-5`.
-- **Разрушающие действия — через подтверждение:** удаление агента,
-  члена команды, подключения к LLM и MCP-сервера — `ConfirmButton`
-  (`components/ui/ConfirmButton.tsx`, попап `ConfirmDialog`); действие только
-  после «Удалить»; свой текст попапа — `dialogTitle`/`dialogMessage`.
+- **Разрушающие действия — через подтверждение:** удалить подключение к LLM,
+  MCP-сервер или скилл, убрать члена команды, закрыть чат, заморозить проект —
+  `ConfirmButton` (`components/ui/ConfirmButton.tsx`); действие только после
+  кнопки в попапе; свои тексты — `dialogTitle`/`dialogMessage`/`confirmLabel`.
 - **Вход (гейт):** `me.init()` читает токены из фрагмента URL
   (`#token=...&refresh=...`), берёт режимы входа из `GET /auth/config` и
   пробует `GET /users/me` — это и проба доступа, и данные текущего
@@ -149,8 +148,7 @@ front/
   `services/http`. CRUD — `@api`-модели; остальное — функции домена рядом с
   моделями: `models/project/api.ts` (`llmApi`, `mcpApi`, `teamApi`,
   `agentApi`, `projectApi`, `catalogApi`), `models/chat` (`messageApi`, `loadChatDetail`),
-  `models/workstation/api.ts` (`loadChanges`), артефакты сообщений — из
-  детали чата (`message.artifacts`, без запроса на сообщение), `models/files`
+  `models/workstation/api.ts` (`loadChanges`), `models/files`
   (`fileBrowser.listDir`/`openFile` — устаревший ответ отбрасывается). Тесты
   мокают `@/services/http` — функции моделей ходят через него же.
 - **HttpAdapter** (`services/http-adapter.ts`): JSON (не multipart — ядро Rust).
@@ -166,14 +164,16 @@ front/
   отбрасывает устаревший ответ, отдаёт `data`/`failed`/`reload`. Список из него
   показывает `LoadedList` (загрузка, ошибка, пусто).
 - **Действия — `useAction`:** `act(действие, ключ успеха, ключ отказа)` сам
-  показывает уведомление с причиной от ядра и возвращает, удалось ли. Своих
+  показывает уведомление с причиной от ядра и возвращает, удалось ли; что
+  сделать после удачи (перечитать, очистить форму) — `useAction(onDone)`. Своих
   `try/catch` с тостером в компонентах не пишем.
 - **Раздел «список + детали»:** `ListWithDetails` + `SideList` (строки, поиск и
   формы в `header`, кнопки строки в `actions`). Выбранная запись — в адресе
   (`<раздел>/:id`, `useSelectedId`), у маршрута — `/:id?`.
 - **Формы — нативный `<form onSubmit>`:** Enter работает сам; кнопке, которая не
-  отправляет, нужен `type="button"`. Одно имя (создать, переименовать) —
-  `NameForm`; подключения LLM и MCP — `ConnectionForm`/`KeyField`.
+  отправляет, нужен `type="button"`. Текстовое поле с подписью внутри — `Field`;
+  одно имя (создать, переименовать) — `NameForm`; подключения LLM и MCP —
+  `ConnectionForm`/`KeyField`.
 - **Иконки** — `lucide-react`; исключение — `BotIcon` в `UserName`.
 - **Активный проект:** `ObjectInput` с `options=projects`, `syncURL='project'`,
   `autoReset=autoResetId` — создаётся в layout, раздаётся через `AppContext`;
@@ -221,10 +221,10 @@ front/
   «Изменения» из деталей станции и ведёт назад к ней; у сессии станции нет, поэтому на
   странице сессии ссылки нет.
 - **Подсветка кода в просмотрщике файлов** (`components/files/FileViewer.tsx`
-  + `utils/highlight.ts`): текст рендерится `highlightText` через highlight.js
-  по языку из `langFor`; markdown-файлы показываются как исходник с подсветкой
-  (не рендерятся документом); неизвестный/plaintext — экранированный текст без
-  токенов. Берём common-набор highlight.js (а не полный ~1 МБ), языки
+  + `utils/highlight.ts`): язык — по расширению, своей таблицы нет: highlight.js
+  сам знает расширения как псевдонимы языков; markdown-файлы показываются как
+  исходник с подсветкой (не рендерятся документом); неизвестное расширение —
+  экранированный текст без токенов. Берём common-набор highlight.js (а не полный ~1 МБ), языки
   `dockerfile`/`protobuf` (их нет в common) регистрируем вручную.
 - **Лента чата — `models/chat/feed.ts` + `MessageFeed`:** `buildFeed` собирает
   сообщения в группы (один автор подряд, пауза не больше десяти минут, тот же
@@ -237,8 +237,6 @@ front/
   `MessageText` показывает картинку ссылкой (иначе текст агента мог бы дёргать
   чужой адрес из браузера читателя), одиночный перевод строки — это перенос,
   `@имя` подсвечено только у существующих пользователей.
-- **Артефакт, повторяющий ответ, не показывается:** рантайм кладёт итог работы
-  и в сообщение, и в артефакт `result` — `Artifacts` скрывает дубль.
 - **Нити — в панели справа (`ThreadPanel`):** под сообщением-источником —
   ссылка с заголовком нити (`title` её первого сообщения) и числом сообщений
   либо «Ждёт ответа». Панель показывает одну нить; вложенная открывается в ней
@@ -302,7 +300,8 @@ front/
   API-запросы уходят на ядро.
 - Unit (vitest): `npm test` / `make front-test`. Тесты лежат рядом с кодом
   (`*.test.ts(x)`), имена — утверждения о поведении; список здесь не ведём,
-  иначе он устаревает. Отрисовка, ввод и нажатия — из `src/test/render.ts`.
+  иначе он устаревает. Отрисовка, ввод и нажатия — из `src/test/render.ts`,
+  окружение — раздел `test` в `vite.config.ts`.
 - Сборка: `npm run build` (tsc --noEmit + vite build) без ошибок.
 - Линт: `npm run lint` / `make front-lint` (ESLint 10, `eslint.config.js`:
   рекомендованные JS/TS, `react-hooks/rules-of-hooks` — ошибка,

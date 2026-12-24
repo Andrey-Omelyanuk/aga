@@ -5,10 +5,8 @@
     "delete": "Удалить",
     "back": "Назад",
     "loading": "Загрузка...",
-    "select": "Выберите…",
     "confirmDeleteTitle": "Удалить?",
-    "confirmDeleteMessage": "«{{name}}» будет удалено без возможности восстановления.",
-    "notFound": "Страница не найдена"
+    "confirmDeleteMessage": "«{{name}}» будет удалено без возможности восстановления."
   },
   "navigation": {
     "projects": "Проекты",
@@ -201,7 +199,6 @@
     "sentToParent": "Сообщение отправлено в основной чат",
     "cancelReply": "Отменить ответ",
     "messageActions": "Действия с сообщением",
-    "sharedBy": "Переслано:",
     "waitsForAnswer": "Ждёт ответа",
     "stepNoOutput": "Вывода нет",
     "steps_one": "{{count}} команда",

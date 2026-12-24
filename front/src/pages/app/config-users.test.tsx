@@ -4,18 +4,9 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { User } from '@/models/core';
 import { Agent, Llm, McpServer, Skill } from '@/models/project';
 
-function mkUser(id: number, name: string, kind: string): User {
-  const u = new User();
-  u.id = id;
-  u.name = name;
-  u.kind = kind;
-  u.active = true;
-  return u;
-}
-
 const users = [
-  mkUser(2, 'alice', 'human'),
-  mkUser(4, 'coder', 'bot'),
+  new User({ id: 2, name: 'alice', kind: 'human', active: true }),
+  new User({ id: 4, name: 'coder', kind: 'bot', active: true }),
 ];
 const agents = [{ id: 1, user_id: 4, user_name: 'coder', description: 'Правила бота', max_iterations: 5, llm_id: null, skills: ['review'], mcp: [], enabled: true }] as unknown as Agent[];
 const skills = [{ id: 1, name: 'review', content: 'чеклист', deleted: false }] as Skill[];

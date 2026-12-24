@@ -11,7 +11,6 @@ import {
 } from '@/models/chat';
 import { addressUrl } from '@/models/files';
 import { formatClock, formatDateTime } from '@/utils/dates';
-import { Artifacts } from './Artifacts';
 import { MessageText } from './MessageText';
 import { WorkingDot } from './WorkingDot';
 
@@ -30,7 +29,6 @@ export interface MessageItemProps {
   header?: ReactNode;
   /** Сообщение, на которое отвечает это, — если оно в той же ленте. */
   parent?: { author: string; message: ChatMessage };
-  sharedBy?: string;
   names: string[];
   threads: ChatThread[];
   /** Заголовок нити, из которой пришла копия. */
@@ -51,7 +49,6 @@ export function MessageItem({
   author,
   header,
   parent,
-  sharedBy,
   names,
   threads,
   sourceThread,
@@ -81,11 +78,6 @@ export function MessageItem({
       className="group/msg relative -mx-2 rounded-md px-2 py-0.5 hover:bg-muted/50"
     >
       {header}
-      {sharedBy && (
-        <div className="text-xs text-muted-foreground">
-          {t('chat.sharedBy')} {sharedBy}
-        </div>
-      )}
       {message.thread_of_id ? (
         <button
           className="link block max-w-full truncate text-xs"
@@ -138,8 +130,6 @@ export function MessageItem({
           )}
         </div>
       ) : null}
-
-      <Artifacts items={message.artifacts} body={message.body} />
 
       {(!!message.files?.length || threads.length > 0) && (
         <div className="mt-1.5 flex flex-wrap gap-1.5">

@@ -9,9 +9,10 @@ export function errorText(e: unknown): string {
 }
 
 /** Действие с уведомлением об исходе. `ok` и `fail` — ключи переводов (`null` —
- *  об успехе молчим), к отказу добавляется причина от ядра. `act` возвращает,
- *  удалось ли; `busy` — действие ещё идёт. */
-export function useAction() {
+ *  об успехе молчим), к отказу добавляется причина от ядра. После удачного
+ *  действия зовётся `onDone` (перечитать данные, очистить форму). `act`
+ *  возвращает, удалось ли; `busy` — действие ещё идёт. */
+export function useAction(onDone?: () => void) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const act = async (action: () => Promise<unknown>, ok: string | null, fail: string): Promise<boolean> => {
@@ -19,7 +20,6 @@ export function useAction() {
     try {
       await action();
       if (ok) toaster.show({ message: t(ok), intent: 'success' });
-      return true;
     } catch (e) {
       const reason = errorText(e);
       toaster.show({ message: reason ? `${t(fail)}: ${reason}` : t(fail), intent: 'danger' });
@@ -27,6 +27,8 @@ export function useAction() {
     } finally {
       setBusy(false);
     }
+    onDone?.();
+    return true;
   };
   return { act, busy };
 }
