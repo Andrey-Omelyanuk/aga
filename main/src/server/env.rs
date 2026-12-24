@@ -121,10 +121,7 @@ async fn notify_admin_agents(
         };
         let sent = state.chat_store.send_message(chat, actor, message).await?;
         let Some(message) = sent else { continue };
-        state
-            .centrifuge
-            .publish_message(chat, message.id, actor)
-            .await;
+        state.centrifuge.publish_message(&message).await;
         // То же правило, по которому рантайм решает, отвечать ли агенту.
         let (chats, platform) = (&state.chat_store, &state.platform);
         if agent.user_id != actor

@@ -1,15 +1,16 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act } from 'react';
+import { observable } from 'mobx';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import ChatPage from './chat';
-import pub_sub from '@/services/pub-sub';
+import type { PubSubEvent } from '@/services/pub-sub';
 import http from '@/services/http';
 import { loadChatDetail } from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
 import { click, field, renderLoaded, type } from '@/test/render';
 
-let messageHandler: ((data: any) => void) | null = null;
+let eventHandler: ((event: PubSubEvent) => void) | null = null;
 
 // Сокращения и пользователи системы (не только участники чата) для подсказки
 // в поле ввода: тесты подставляют свои до рендера.
@@ -18,12 +19,12 @@ let userItems: any[] = [];
 
 vi.mock('@/services/pub-sub', () => ({
   default: {
-    on_message: vi.fn((h: (data: any) => void) => {
-      messageHandler = h;
+    on_event: (h: (event: PubSubEvent) => void) => {
+      eventHandler = h;
       return () => {
-        messageHandler = null;
+        eventHandler = null;
       };
-    }),
+    },
   },
 }));
 
@@ -38,7 +39,7 @@ vi.mock('@/services/me', () => ({
 }));
 
 vi.mock('@/models/chat', async (importOriginal) => ({
-  // Настоящие messageApi/collectThreadIds — поверх замоканного http.
+  // Настоящие messageApi/addMessage — поверх замоканного http.
   ...(await importOriginal<typeof import('@/models/chat')>()),
   loadChatDetail: vi.fn(),
 }));
@@ -82,7 +83,9 @@ const withThread = () => ({
 
 /** Открыть чат; `fields` — его деталь поверх пустого открытого чата. */
 async function open(fields: object = {}, id = 42): Promise<HTMLElement> {
-  const chat: any = { id, title: 'Тест', state: 'OPEN', participants: [], messages: [], threads: [], ...fields };
+  const chat: any = observable({
+    id, title: 'Тест', state: 'OPEN', participants: [], messages: [], threads: [], ...fields,
+  });
   vi.mocked(loadChatDetail).mockResolvedValue(chat);
   const { container } = await renderLoaded(
     <MemoryRouter initialEntries={[`/chat/${id}`]}>
@@ -95,9 +98,12 @@ async function open(fields: object = {}, id = 42): Promise<HTMLElement> {
   return container;
 }
 
-/** Событие общего канала: в чате появилось сообщение. */
-const messageEvent = (chatId: number) =>
-  act(async () => messageHandler!({ type: 'message', chat_id: chatId, message_id: 31 }));
+/** Событие общего канала. */
+const emit = (event: PubSubEvent) => act(async () => eventHandler!(event));
+
+/** В чате появилось сообщение; `extra` — его поля. */
+const messageEvent = (chatId: number, body = 'новое', extra: object = {}) =>
+  emit({ type: 'message', chat_id: chatId, message_id: 31, message: msg(31, body, extra) });
 
 /** Отправленные сообщения (кроме них POST-ом уходит отметка «прочитано»). */
 const sentMessages = () =>
@@ -120,60 +126,77 @@ function keyDown(el: Element, key: string) {
 
 beforeEach(() => {
   vi.mocked(loadChatDetail).mockReset();
-  vi.mocked(pub_sub.on_message).mockClear();
   vi.mocked(http.get).mockReset();
   vi.mocked(http.get).mockResolvedValue({ data: [] });
   vi.mocked(http.post).mockReset();
   vi.mocked(http.post).mockResolvedValue({});
-  messageHandler = null;
+  eventHandler = null;
   shortcutItems = [];
   userItems = [];
 });
 
 describe('ChatPage', () => {
-  it('отправленное сообщение появляется у открывших чат: деталь перезагружается по событию канала', async () => {
-    await open();
-    expect(loadChatDetail).toHaveBeenCalledWith(42);
-
+  it('сообщение из события видно сразу: чат не перечитывается', async () => {
+    const container = await open(withThread());
     vi.mocked(loadChatDetail).mockClear();
-    // Новое сообщение в открытом чате приходит по общему каналу — деталь
-    // перезагружается без перезагрузки страницы и без опроса.
-    await messageEvent(42);
-    expect(loadChatDetail).toHaveBeenCalledWith(42);
-  });
-
-  it('ответ реактивного агента в другом чате не трогает открытый', async () => {
-    await open();
-    vi.mocked(loadChatDetail).mockClear();
-    await messageEvent(43);
+    // Автор не из участников: написав в чат, участником не становятся.
+    await messageEvent(42, 'привет', { author_id: 7 });
+    // Повторная доставка сообщение не удваивает.
+    await messageEvent(42, 'привет', { author_id: 7 });
+    const texts = [...container.querySelectorAll('.chat-md')].map((m) => m.textContent?.trim());
+    expect(texts).toEqual(['задача', 'привет']);
     expect(loadChatDetail).not.toHaveBeenCalled();
   });
 
-  it('сообщение в нити открытого чата перезагружает его деталь', async () => {
-    await open(withThread());
+  it('сообщение из события ложится в свою нить, на любой глубине', async () => {
+    const chat = withThread();
+    chat.threads[0].threads = [
+      { id: 10, title: null, state: 'OPEN', start_message_id: 20, participants: [alice], threads: [],
+        messages: [msg(21, 'глубже', { title: 'Вложенная' })] },
+    ];
+    const container = await open(chat);
     vi.mocked(loadChatDetail).mockClear();
-    // Нить (id 9) — дочерний чат: перезагружается открытый родительский.
-    await messageEvent(9);
-    expect(loadChatDetail).toHaveBeenCalledWith(42);
+    await messageEvent(10, 'ещё глубже');
+    expect(container.textContent).not.toContain('ещё глубже');
+    await click(button(container, 'Обсуждение'));
+    await click(button(byTestId(container, 'thread-panel')!, 'Вложенная'));
+    expect(byTestId(container, 'thread-panel')?.textContent).toContain('ещё глубже');
+    expect(loadChatDetail).not.toHaveBeenCalled();
   });
 
-  it('сообщение во вложенной нити третьего уровня тоже перезагружает открытый чат', async () => {
-    const deep = withThread();
-    deep.threads[0].threads = [
-      { id: 10, start_message_id: 20, participants: [], messages: [], threads: [
-        { id: 11, start_message_id: 30, participants: [], messages: [], threads: [] },
-      ] },
-    ];
-    await open(deep);
+  it('сообщение другого чата открытый не трогает', async () => {
+    const container = await open(withThread());
     vi.mocked(loadChatDetail).mockClear();
-    await messageEvent(11);
+    await messageEvent(43, 'чужое');
+    await emit({ type: 'chat', action: 'agent_started', chat_id: 43 });
+    expect(container.textContent).not.toContain('чужое');
+    expect(loadChatDetail).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, object, () => Promise<void>]>([
+    ['первое сообщение: по нему чат получает имя', { participants: [alice] }, () => messageEvent(42)],
+    [
+      'сообщение пришло без текста: слишком длинное',
+      withThread(),
+      () => emit({ type: 'message', chat_id: 42, message_id: 31, message: null }),
+    ],
+    [
+      'в нити чата изменилось не сообщение',
+      withThread(),
+      () => emit({ type: 'chat', action: 'agent_started', chat_id: 9 }),
+    ],
+    ['связь восстановилась: события могли пропасть', withThread(), () => emit({ type: 'connected' })],
+  ])('чат перечитывается: %s', async (_, chat, happen) => {
+    await open(chat);
+    vi.mocked(loadChatDetail).mockClear();
+    await happen();
     expect(loadChatDetail).toHaveBeenCalledWith(42);
   });
 
   it('чат не перечитался — на экране остаётся прежний', async () => {
     const container = await open(withThread());
     vi.mocked(loadChatDetail).mockRejectedValue(new Error('502'));
-    await messageEvent(42);
+    await emit({ type: 'connected' });
     expect(container.textContent).toContain('задача');
   });
 

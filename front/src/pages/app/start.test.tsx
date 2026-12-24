@@ -33,7 +33,7 @@ vi.mock('@/services/http', () => ({
 }));
 vi.mock('@/services/me', () => ({ default: me }));
 vi.mock('@/services/pub-sub', () => ({
-  default: { init: async () => {}, on_message: () => () => {}, on_common: () => () => {} },
+  default: { init: async () => {}, on_event: () => () => {} },
 }));
 
 import http from '@/services/http';

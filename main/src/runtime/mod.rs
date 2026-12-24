@@ -502,11 +502,12 @@ impl AgentRuntime {
     /// Прогон с отметкой «работает»: она стоит, пока агент занят, и снимается
     /// при любом исходе, даже при панике, — иначе чат показывал бы работу вечно.
     async fn run_job(&self, job: &Job) -> bool {
+        let events = &self.centrifuge;
         let run = self
             .trace_store
             .start_agent_run(job.chat_id, job.author_id)
             .await;
-        self.publish_activity("agent_started", job.chat_id).await;
+        events.publish_lifecycle("agent_started", job.chat_id).await;
         let result = std::panic::AssertUnwindSafe(self.perform_job(job))
             .catch_unwind()
             .await;
@@ -518,7 +519,9 @@ impl AgentRuntime {
             }
             Err(e) => tracing::warn!("runtime: отметка о прогоне не поставлена: {e}"),
         }
-        self.publish_activity("agent_finished", job.chat_id).await;
+        events
+            .publish_lifecycle("agent_finished", job.chat_id)
+            .await;
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
@@ -534,16 +537,6 @@ impl AgentRuntime {
             Ok(Some(project)) => project.name,
             _ => format!("#{id}"),
         }
-    }
-
-    /// Событие о начале или конце прогона: веб перечитывает чат и список.
-    async fn publish_activity(&self, action: &str, chat_id: i64) {
-        self.centrifuge
-            .publish(
-                &self.centrifuge.channel(),
-                crate::centrifuge::lifecycle_payload(action, chat_id),
-            )
-            .await;
     }
 
     /// Адрес ядра, как его видят станции: с ним команды агента получают

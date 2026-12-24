@@ -20,7 +20,7 @@ export function useProjectChats(chatMode: boolean) {
   // другого процесса-агента) перезагружает список без опроса.
   useEffect(() => {
     const reload = throttle(() => void chats.load(), 1000);
-    const unsubscribe = pub_sub.on_message(() => reload());
+    const unsubscribe = pub_sub.on_event(() => reload());
     return () => {
       reload.cancel();
       unsubscribe();

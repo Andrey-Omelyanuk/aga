@@ -59,18 +59,37 @@ export interface ChatLastMessage {
   created_at: string;
 }
 
-/** id всех нитей на любой глубине: событие из нити любого уровня
- *  перезагружает открытый чат (раньше смотрели только два уровня). */
-export function collectThreadIds(threads: ChatThread[]): number[] {
-  return threads.flatMap((t) => [t.id, ...collectThreadIds(t.threads ?? [])]);
+/** Сам чат или его нить на любой глубине. */
+export function findChat(chat: Chat | ChatThread, id: number): Chat | ChatThread | undefined {
+  if (chat.id === id) return chat;
+  for (const thread of chat.threads) {
+    const found = findChat(thread, id);
+    if (found) return found;
+  }
 }
 
-function flattenThread(raw: any): ChatThread {
+/** Показать сообщение из события, не перечитывая чат. false — перечитать всё же
+ *  надо: текста в событии нет или сообщение первое (по нему чат получает имя). */
+export function addMessage(chat: Chat | ChatThread, message: ChatMessage | null): boolean {
+  if (!message) return false;
+  const { messages } = chat;
+  if (messages.some((m) => m.id === message.id)) return true;
+  chat.messages = [...messages, message].sort((a, b) => a.id - b.id);
+  return messages.length > 0;
+}
+
+/** Ответ ядра поверх показанного: сообщения новее ответа пришли событиями,
+ *  пока он шёл, — они остаются. */
+function flatten(raw: any, shown?: Chat | ChatThread) {
+  const messages: ChatMessage[] = raw.messages ?? [];
+  const last = messages.at(-1)?.id ?? 0;
   return {
     ...raw.chat,
-    messages: raw.messages ?? [],
+    messages: [...messages, ...(shown?.messages.filter((m) => m.id > last) ?? [])],
     participants: raw.participants ?? [],
-    threads: (raw.threads ?? []).map(flattenThread),
+    threads: (raw.threads ?? []).map((thread: any) =>
+      flatten(thread, shown?.threads.find((t) => t.id === thread.chat.id)),
+    ),
     workers: raw.working ?? [],
   };
 }
@@ -107,24 +126,13 @@ export class Chat extends Model {
 // чтобы модель совпадала со списком (updateFromRaw не трогает отсутствующие
 // поля, поэтому сообщения/участники переживают повторные загрузки списка).
 export async function loadChatDetail(id: number): Promise<Chat> {
-  const data = (await http.get(`/chats/${id}`)).data as {
-    chat: Record<string, any>;
-    messages: ChatMessage[];
-    participants: ChatParticipant[];
-    threads?: Array<Record<string, any>>;
-    working?: ChatParticipant[];
-    can_write?: boolean;
-  };
-  const flat = {
-    ...data.chat,
-    messages: data.messages,
-    participants: data.participants,
-    threads: (data.threads ?? []).map(flattenThread),
-    workers: data.working ?? [],
-    can_write: data.can_write ?? true,
-  };
-  return Chat.getModelDescriptor().updateCachedObject(flat) as Chat;
+  const { data } = await http.get(`/chats/${id}`);
+  const chats = Chat.getModelDescriptor();
+  const shown = chats.cache.get(id) as Chat | undefined;
+  const flat = { ...flatten(data, shown), can_write: data.can_write ?? true };
+  return chats.updateCachedObject(flat) as Chat;
 }
+
 /** Открыть сессию проекта: станцию сессия не выбирает — её займёт агент. */
 export async function openSession(projectId: number, title?: string): Promise<Chat> {
   const data = (await http.post('/sessions', { project_id: projectId, title })).data;

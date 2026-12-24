@@ -19,11 +19,18 @@ import { PROJECT } from './lib/stand';
 // другой видит без перезагрузки — через websocket Centrifugo.
 const run = Date.now(); // уникальные тексты: повторный прогон без сида не спутает сообщения
 
+// Оставшаяся страница с открытым чатом отмечала бы его прочитанным.
+test.afterEach(async ({ browser }) => {
+  for (const context of browser.contexts()) await context.close();
+});
+
 test('message from alice reaches bob live', async ({ browser }) => {
   const alice = await as(browser, 'alice');
   const bob = await as(browser, 'bob');
   await openChat(alice, CHAT);
   await openChat(bob, CHAT);
+  // Сообщение несёт само событие: перечитать чат браузеру bob не дают.
+  await bob.route(/\/chats\/\d+$/, (route) => route.abort());
 
   await send(alice, `привет от alice ${run}`);
   const received = messages(bob, `привет от alice ${run}`);

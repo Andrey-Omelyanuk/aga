@@ -232,10 +232,8 @@ async fn attach(
     let area = area_of(state, "chat", chat_id).await?;
     let path = format!("m{message_id}/{name}");
     let entry = store(state, area, &path, body, user_id, Some(message_id)).await?;
-    state
-        .centrifuge
-        .publish_message(chat_id, message_id, user_id)
-        .await;
+    let events = &state.centrifuge;
+    events.publish_lifecycle("file_attached", chat_id).await;
     Ok(entry)
 }
 
@@ -356,7 +354,9 @@ pub(super) async fn station_attach(
         ..text.as_str().into()
     };
     let sent = state.chat_store.send_message(chat_id, user_id, message);
-    let id = sent.await?.ok_or_else(denied)?.id;
+    let message = sent.await?.ok_or_else(denied)?;
+    let id = message.id;
     attach(&state, chat_id, id, &name, body, user_id).await?;
+    state.centrifuge.publish_message(&message).await;
     Ok(format!("прикреплено к сообщению #{id}: {name}\n"))
 }

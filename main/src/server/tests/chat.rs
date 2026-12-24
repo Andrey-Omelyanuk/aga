@@ -336,10 +336,10 @@ async fn sent_message_event_reaches_chat_channel() {
     let evs = events.lock().await;
     let data = published(&evs, &format!("chat:{chat_id}"), "message")
         .expect("событие сообщения не пришло в канал чата");
-    // Событие несёт id чата и id сообщения — подписчику этого хватает,
-    // детали он дочитает сам.
+    // Событие несёт само сообщение: подписчик показывает его, ничего не читая.
     assert_eq!(data["chat_id"], chat_id);
     assert_eq!(data["message_id"], message_id);
+    assert_eq!(data["message"], parse(&body)["message"]);
 }
 
 #[tokio::test]
@@ -357,44 +357,52 @@ async fn sent_message_event_reaches_author_user_channel() {
     let data = published(&evs, &format!("user:{alice_id}"), "message")
         .expect("событие сообщения не пришло в канал автора");
     assert_eq!(data["message_id"], message_id);
-    assert_eq!(data["author_id"], alice_id);
 }
 
+/// По этим событиям открытый у других чат перечитывается: сообщение их не
+/// заменяет.
 #[tokio::test]
 async fn chat_lifecycle_events_reach_common_channel() {
     let mut state = test_state(true).await;
     let (api_url, events) = mock_centrifugo().await;
     state.centrifuge = centrifuge_at(api_url);
     let alice = alice(&state);
-    // Сессия проекта (станцию сессия не выбирает).
     let team = alice.team().await;
-    let project_id = alice
-        .create("/projects", json!({"name": "lifecycle", "team_id": team}))
-        .await;
-    let session_id = alice
-        .create("/sessions", json!({"project_id": project_id}))
-        .await;
+    let closed = alice.chat_in(team).await;
     let (status, _) = alice
-        .post(format!("/chats/{session_id}/close"), json!({}))
+        .post(format!("/chats/{closed}/close"), json!({}))
         .await;
     assert_eq!(status, StatusCode::OK);
+
+    let ended = alice.chat_in(team).await;
+    let (_, body) = alice.say(ended, "отчёт").await;
+    let message = parse(&body)["message"]["id"].as_i64().unwrap();
+    let file = format!("/messages/{message}/files?name=report.txt");
+    assert_eq!(alice.put_bytes(file, b"done").await.0, StatusCode::OK);
+    let thread = json!({"title": "Нить", "body": "обсудим"});
+    let started = alice.post(format!("/messages/{message}/thread"), thread);
+    assert_eq!(started.await.0, StatusCode::OK);
+    assert_eq!(alice.say(ended, "#end").await.0, StatusCode::OK);
 
     let evs = events.lock().await;
     let actions: Vec<(&str, i64)> = evs
         .iter()
-        .filter(|(ch, _)| ch == "common")
-        .filter_map(|(_, data)| {
-            let action = data["action"].as_str()?;
-            Some((action, data["chat_id"].as_i64()?))
+        .filter(|(ch, data)| ch == "common" && data["type"] == "chat")
+        .map(|(_, data)| {
+            let action = data["action"].as_str().unwrap();
+            (action, data["chat_id"].as_i64().unwrap())
         })
         .collect();
-    assert!(
-        actions.contains(&("session_opened", session_id)),
-        "нет события открытия сессии: {actions:?}"
-    );
-    assert!(
-        actions.contains(&("session_closed", session_id)),
-        "нет события закрытия сессии: {actions:?}"
+    assert_eq!(
+        actions,
+        [
+            ("session_opened", closed),
+            ("session_closed", closed),
+            ("session_opened", ended),
+            ("file_attached", ended),
+            ("thread_started", ended),
+            ("session_closed", ended),
+        ]
     );
 }
 

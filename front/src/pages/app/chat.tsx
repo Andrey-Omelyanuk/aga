@@ -8,8 +8,9 @@ import { Composer } from '@/components/chat/Composer';
 import { MessageFeed } from '@/components/chat/MessageFeed';
 import { ThreadPanel, type ThreadOrigin } from '@/components/chat/ThreadPanel';
 import {
+  addMessage,
   chatApi,
-  collectThreadIds,
+  findChat,
   lastMessageId,
   loadChatDetail,
   threadAt,
@@ -52,19 +53,21 @@ const ChatPage = observer(() => {
   const [users] = useQuery(User, { autoupdate: true });
 
   // Обновления — по websocket (centrifuge, общий канал common), без опроса по
-  // таймеру: на событие нового сообщения перезагружаем деталь открытого чата.
+  // таймеру: сообщение несёт само событие, остальное перечитываем.
   useEffect(() => {
     setReplyTo(null);
     setOpenThread(null);
     if (chatId === null) return;
-    // Всплеск событий (агент публикует шаги один за другим) — не по запросу на
-    // событие: первое перезагружает сразу, остальные в окне — одним повтором.
+    // Всплеск событий — не по запросу на событие: первое перезагружает сразу,
+    // остальные в окне — одним повтором.
     const reloadDetail = throttle(() => void reload(), 500);
-    const unsubscribe = pub_sub.on_message((data: any) => {
-      // Событие приходит и для самих нитей (их id — тоже чаты): перезагружаем
-      // открытый чат, если сообщение появилось в нём или в одной из его нитей.
-      const threadIds = collectThreadIds(currentChatRef.current?.threads ?? []);
-      if (data?.chat_id === chatId || threadIds.includes(data?.chat_id)) reloadDetail();
+    const unsubscribe = pub_sub.on_event((event) => {
+      if (event.type === 'connected') return reloadDetail();
+      // Событие приходит и из нитей: они — тоже чаты.
+      const chat = currentChatRef.current && findChat(currentChatRef.current, event.chat_id);
+      if (!chat && event.chat_id !== chatId) return;
+      const shown = !!chat && event.type === 'message' && addMessage(chat, event.message);
+      if (!shown) reloadDetail();
     });
     return () => {
       reloadDetail.cancel();

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::stations::RuntimeStations;
 use super::{resolve_agent, AgentRuntime, Job};
 use crate::agent::{Agent, AgentOutcome, Step, StepSender, ThreadStarter};
-use crate::chat::NewMessage;
+use crate::chat::{Message, NewMessage};
 
 impl AgentRuntime {
     /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
@@ -67,16 +67,14 @@ impl AgentRuntime {
             }) => {
                 let _ = poster.await;
                 // В чат — сам текст вопроса; ответ — «ответ на это сообщение».
-                let Some(question_id) = self.say(job, &question).await else {
+                let Some(message) = self.say(job, &question).await else {
                     return false;
                 };
                 let _ = self
                     .trace_store
-                    .link_human_request_chat(&request_id, job.chat_id, question_id, &user_name)
+                    .link_human_request_chat(&request_id, job.chat_id, message.id, &user_name)
                     .await;
-                self.centrifuge
-                    .publish_message(job.chat_id, question_id, job.author_id)
-                    .await;
+                self.centrifuge.publish_message(&message).await;
                 return true;
             }
             // Пользователь деактивирован посреди работы: шаг доделан, ответа
@@ -96,19 +94,17 @@ impl AgentRuntime {
         // Шаги уже в чате — финальный ответ идёт после них.
         let _ = poster.await;
 
-        let Some(reply_id) = self.say(job, &text).await else {
+        let Some(reply) = self.say(job, &text).await else {
             return false;
         };
-        self.centrifuge
-            .publish_message(job.chat_id, reply_id, job.author_id)
-            .await;
+        self.centrifuge.publish_message(&reply).await;
         true
     }
 
-    /// Сообщение агента в чат от имени его пользователя: id или None, если
-    /// чат его не принял. Событие публикует вызывающий — после того, как
+    /// Сообщение агента в чат от имени его пользователя; None — чат его не
+    /// принял. Событие публикует вызывающий — после того, как
     /// запишет связанное с сообщением.
-    async fn say(&self, job: &Job, text: &str) -> Option<i64> {
+    async fn say(&self, job: &Job, text: &str) -> Option<Message> {
         let message = NewMessage {
             by_agent: true,
             ..text.into()
@@ -118,7 +114,6 @@ impl AgentRuntime {
             .await
             .ok()
             .flatten()
-            .map(|message| message.id)
     }
 
     /// Ход работы: каждый шаг публикуем в чат — вызов инструмента шагом
@@ -143,9 +138,7 @@ impl AgentRuntime {
                 };
                 let sent = chat_store.send_message(chat_id, author_id, message).await;
                 if let Ok(Some(step)) = sent {
-                    centrifuge
-                        .publish_message(chat_id, step.id, author_id)
-                        .await;
+                    centrifuge.publish_message(&step).await;
                 }
             }
         });
@@ -220,13 +213,11 @@ impl AgentRuntime {
                     .start_thread(trigger_id, &title, &message, "", author_id)
                     .await
                 {
-                    Ok(Some((thread, first))) => {
+                    Ok(Some((_, first))) => {
                         centrifuge
-                            .publish_message(chat_id, first.id, author_id)
+                            .publish_lifecycle("thread_started", chat_id)
                             .await;
-                        centrifuge
-                            .publish_message(thread.id, first.id, author_id)
-                            .await;
+                        centrifuge.publish_message(&first).await;
                         Ok(format!(
                             "Нить «{title}» начата. Ответы в ней придут тебе отдельно — \
                              сейчас закончи текущий ответ."

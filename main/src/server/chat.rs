@@ -10,10 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use super::projects::refuse_frozen;
-use super::{
-    can_write, can_write_project, publish_lifecycle, ActiveUser, Admin, AppError, AppState, Found,
-    User,
-};
+use super::{can_write, can_write_project, ActiveUser, Admin, AppError, AppState, Found, User};
 use crate::auth::hash_password;
 use crate::chat::{
     parse_command, Chat, ChatCommand, ChatUser, FileEntry, LastMessage, Message, NewMessage,
@@ -380,7 +377,8 @@ pub(super) async fn open_session(
         .chat_store
         .open_session(payload.project_id, payload.title.as_deref(), user_id)
         .await?;
-    publish_lifecycle(&state, "session_opened", chat.id).await;
+    let events = &state.centrifuge;
+    events.publish_lifecycle("session_opened", chat.id).await;
     Ok(Json(chat))
 }
 
@@ -391,7 +389,8 @@ pub(super) async fn close_chat(
     State(state): State<AppState>,
 ) -> Result<StatusCode, AppError> {
     state.chat_store.close_session(id, user_id).await?;
-    publish_lifecycle(&state, "session_closed", id).await;
+    let events = &state.centrifuge;
+    events.publish_lifecycle("session_closed", id).await;
     Ok(StatusCode::OK)
 }
 
@@ -426,18 +425,19 @@ pub(super) async fn send_message(
     let message = sent.ok_or(StatusCode::BAD_REQUEST)?;
     // Команда — обычное сообщение с дополнительной реакцией: чужой чат `#end`
     // не закрывает, но сообщением остаётся.
-    if parse_command(&payload.body) == Some(ChatCommand::End) {
-        match state.chat_store.close_session(chat_id, user_id).await {
-            Ok(()) | Err(SessionError::Forbidden) => {}
+    let closed = parse_command(&payload.body) == Some(ChatCommand::End)
+        && match state.chat_store.close_session(chat_id, user_id).await {
+            Ok(()) => true,
+            Err(SessionError::Forbidden) => false,
             Err(e) => return Err(AppError::internal(e)),
-        }
-    }
+        };
     // Чат не знает про агентов: только публикует событие в каналы. Подписчик
     // (`aga agent`) сам решает, запускать ли агента по привязке к автору.
-    state
-        .centrifuge
-        .publish_message(chat_id, message.id, user_id)
-        .await;
+    let events = &state.centrifuge;
+    events.publish_message(&message).await;
+    if closed {
+        events.publish_lifecycle("session_closed", chat_id).await;
+    }
     Ok(Json(SendMessageResponse { message }))
 }
 
@@ -473,13 +473,12 @@ pub(super) async fn start_message_thread(
     let (chat, message) = started.ok_or(StatusCode::BAD_REQUEST)?;
     // Первое сообщение нити — обычное сообщение: событие уходит в каналы,
     // агент-процесс реагирует по привязке к автору, как в любом чате.
-    // Обновление и родителю (появилась свёрнутая нить), и самой нити.
-    for chat_id in [origin.chat_id, chat.id] {
-        state
-            .centrifuge
-            .publish_message(chat_id, message.id, user_id)
-            .await;
-    }
+    // Родитель узнаёт, что в нём появилась свёрнутая нить.
+    let events = &state.centrifuge;
+    events
+        .publish_lifecycle("thread_started", origin.chat_id)
+        .await;
+    events.publish_message(&message).await;
     Ok(Json(StartThreadResponse { chat, message }))
 }
 
@@ -498,10 +497,7 @@ pub(super) async fn post_message_to_parent(
     }
     let posted = state.chat_store.post_to_parent(message_id).await?;
     let message = posted.ok_or(StatusCode::BAD_REQUEST)?;
-    state
-        .centrifuge
-        .publish_message(parent_id, message.id, message.author_id)
-        .await;
+    state.centrifuge.publish_message(&message).await;
     Ok(Json(message))
 }
 

@@ -1,5 +1,6 @@
 import { Centrifuge, UnauthorizedError } from 'centrifuge';
 import { reaction, type IReactionDisposer } from 'mobx';
+import type { ChatMessage } from '@/models/chat';
 import http from './http';
 import me from './me';
 import { wsUrl } from './endpoints';
@@ -8,14 +9,23 @@ import { wsUrl } from './endpoints';
 // chat-websocket-centrifuge). Пока без пер-чатовых каналов.
 const CHANNEL = 'common';
 
-type MessageHandler = (data: any) => void;
+/** Событие общего канала. `chat` — в чате изменилось что-то кроме сообщений.
+ *  `connected` — связь установлена, в том числе заново: пока её не было,
+ *  события пропали. */
+export type PubSubEvent =
+  | { type: 'connected' }
+  | { type: 'chat'; action: string; chat_id: number }
+  /** Слишком длинное сообщение приходит как null. */
+  | { type: 'message'; chat_id: number; message_id: number; message: ChatMessage | null };
+
+type EventHandler = (event: PubSubEvent) => void;
 
 /** Клиент Centrifuge для реального времени: общий канал `common`, токен на
  *  подключение ядро выдаёт на `/connection-jwt/`. Подключается только у
  *  вошедшего (или в локальном режиме без SSO) и отключается при выходе. */
 class PubSub {
   centrifuge: Centrifuge | null = null;
-  private handlers: MessageHandler[] = [];
+  private handlers: EventHandler[] = [];
   private watch: IReactionDisposer | null = null;
 
   private connect(): void {
@@ -41,16 +51,20 @@ class PubSub {
     // («already subscribed», 105), и после рестарта Centrifugo события в чат
     // переставали приходить (пойман e2e: 50-resilience).
     this.centrifuge.on('publication', (ctx: any) => {
-      if (ctx.channel !== CHANNEL) return;
-      for (const handler of this.handlers) {
-        try {
-          handler(ctx.data);
-        } catch (e) {
-          console.error('pub-sub handler failed', e);
-        }
-      }
+      if (ctx.channel === CHANNEL) this.emit(ctx.data);
     });
+    this.centrifuge.on('connected', () => this.emit({ type: 'connected' }));
     this.centrifuge.connect();
+  }
+
+  private emit(event: PubSubEvent): void {
+    for (const handler of this.handlers) {
+      try {
+        handler(event);
+      } catch (e) {
+        console.error('pub-sub handler failed', e);
+      }
+    }
   }
 
   private disconnect(): void {
@@ -59,7 +73,7 @@ class PubSub {
   }
 
   /// Подписка на события общего канала. Возвращает функцию отписки.
-  on_message(handler: MessageHandler): () => void {
+  on_event(handler: EventHandler): () => void {
     this.handlers.push(handler);
     return () => {
       this.handlers = this.handlers.filter((h) => h !== handler);

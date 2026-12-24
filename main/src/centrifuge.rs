@@ -3,10 +3,13 @@
 //! # Каналы и подписчики
 //!
 //! Сообщение публикуется веером в три канала: общий (`common`, имя — в
-//! конфиге), `chat:<chat_id>` и `user:<author_id>`; события чатов, сессий и
-//! прогонов агентов (`lifecycle_payload`) — только в общий. Слушают общий: и
-//! веб-клиент, и агент-рантайм. Каналы чата и пользователя пока никто не
-//! слушает — они публикуются на будущее.
+//! конфиге), `chat:<chat_id>` и `user:<author_id>`; события чатов, сессий,
+//! прикреплённых файлов и прогонов агентов (`publish_lifecycle`) — только в
+//! общий. Слушают общий: и веб-клиент, и агент-рантайм. Каналы чата и
+//! пользователя пока никто не слушает — они публикуются на будущее.
+//!
+//! Событие сообщения несёт его целиком: веб показывает его сразу, не
+//! перечитывая чат. По остальным событиям чат перечитывается.
 //!
 //! Публикация — через HTTP API Centrifugo (`POST /api`, method `publish`),
 //! best-effort: сбой не ломает отправку сообщения, только логируется.
@@ -26,6 +29,7 @@
 use serde_json::json;
 use thiserror::Error;
 
+use crate::chat::Message;
 use crate::config::CentrifugeConfig;
 
 #[derive(Error, Debug)]
@@ -49,17 +53,24 @@ pub fn user_channel(user_id: i64) -> String {
     format!("user:{user_id}")
 }
 
-/// Полезная нагрузка события нового сообщения. По `chat_id` веб-клиент решает,
-/// какой чат перезагрузить (деталь), и всегда обновляет список чатов; рантайму
-/// нужен только `message_id` — остальное он читает из БД.
-pub fn message_payload(chat_id: i64, message_id: i64, author_id: i64) -> serde_json::Value {
-    json!({ "type": "message", "chat_id": chat_id, "message_id": message_id, "author_id": author_id })
-}
+/// Сообщение длиннее в событие не кладём: клиента, у которого в очереди больше
+/// 1 МБ, Centrifugo отключает.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
-/// Событие жизненного цикла чата (создание чата, открытие/закрытие сессии) —
-/// уходит в общий канал; подписчик по `chat_id` обновляет список чатов.
-pub fn lifecycle_payload(action: &str, chat_id: i64) -> serde_json::Value {
-    json!({ "type": "chat", "action": action, "chat_id": chat_id })
+/// Полезная нагрузка события нового сообщения. Слишком длинное — без самого
+/// сообщения (`null`): веб перечитает чат. Рантайму нужен только `message_id`
+/// — остальное он читает из БД.
+fn message_payload(message: &Message) -> serde_json::Value {
+    let mut content = json!(message);
+    if content.to_string().len() > MAX_MESSAGE_BYTES {
+        content.take();
+    }
+    json!({
+        "type": "message",
+        "chat_id": message.chat_id,
+        "message_id": message.id,
+        "message": content,
+    })
 }
 
 /// Продолжительность жизни connection-JWT (Centrifugo проверяет `exp`).
@@ -224,12 +235,20 @@ impl CentrifugeClient {
     /// Публикует событие нового сообщения в три канала: общий (его слушают
     /// веб-клиент и рантайм), канал чата и канал автора (на будущее).
     /// Best-effort, как `publish`.
-    pub async fn publish_message(&self, chat_id: i64, message_id: i64, author_id: i64) {
-        let payload = message_payload(chat_id, message_id, author_id);
-        let channel = self.channel();
-        self.publish(&channel, payload.clone()).await;
-        self.publish(&chat_channel(chat_id), payload.clone()).await;
-        self.publish(&user_channel(author_id), payload).await;
+    pub async fn publish_message(&self, message: &Message) {
+        let payload = message_payload(message);
+        self.publish(&self.channel(), payload.clone()).await;
+        self.publish(&chat_channel(message.chat_id), payload.clone())
+            .await;
+        self.publish(&user_channel(message.author_id), payload)
+            .await;
+    }
+
+    /// Публикует в общий канал, что в чате изменилось что-то кроме сообщений:
+    /// веб перечитывает чат и список чатов. Best-effort, как `publish`.
+    pub async fn publish_lifecycle(&self, action: &str, chat_id: i64) {
+        let payload = json!({ "type": "chat", "action": action, "chat_id": chat_id });
+        self.publish(&self.channel(), payload).await;
     }
 
     /// Имя общего канала из конфига (`common` по умолчанию).
@@ -349,27 +368,36 @@ mod tests {
         assert_eq!(cfg.channel, "common");
     }
 
+    /// Сообщение 7 автора 5 в чате 42.
+    fn message(body: &str) -> Message {
+        serde_json::from_value(json!({
+            "id": 7, "chat_id": 42, "author_id": 5, "created_at": "2026-12-24T10:00:00Z",
+            "body": body, "hidden": "", "origin": "user", "kind": "text",
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn message_payload_carries_chat_id_message_id_and_author() {
-        let payload = message_payload(42, 7, 5);
+    fn message_payload_carries_message_itself() {
+        let payload = message_payload(&message("привет"));
         assert_eq!(payload["type"], "message");
         assert_eq!(payload["chat_id"], 42);
         assert_eq!(payload["message_id"], 7);
-        assert_eq!(payload["author_id"], 5);
+        assert_eq!(payload["message"]["body"], "привет");
+        assert_eq!(payload["message"]["author_id"], 5);
+    }
+
+    #[test]
+    fn too_long_message_is_announced_without_its_text() {
+        let payload = message_payload(&message(&"ы".repeat(MAX_MESSAGE_BYTES)));
+        assert_eq!(payload["message_id"], 7);
+        assert!(payload["message"].is_null());
     }
 
     #[test]
     fn channels_are_named_per_chat_and_per_user() {
         assert_eq!(chat_channel(42), "chat:42");
         assert_eq!(user_channel(5), "user:5");
-    }
-
-    #[test]
-    fn lifecycle_payload_carries_action_and_chat_id() {
-        let payload = lifecycle_payload("chat_created", 42);
-        assert_eq!(payload["type"], "chat");
-        assert_eq!(payload["action"], "chat_created");
-        assert_eq!(payload["chat_id"], 42);
     }
 
     #[tokio::test]
@@ -400,7 +428,7 @@ mod tests {
             secret: "secret".into(),
             channel: "common".into(),
         });
-        client.publish_message(42, 7, 5).await;
+        client.publish_message(&message("привет")).await;
         let channels = recorded.lock().unwrap().clone();
         assert!(channels.contains(&"common".to_string()), "{channels:?}");
         assert!(channels.contains(&"chat:42".to_string()), "{channels:?}");
