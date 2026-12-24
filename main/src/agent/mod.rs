@@ -300,6 +300,7 @@ impl Agent {
         };
         mcp.start_thread = native && self.thread_starter.is_some();
         mcp.stations = native && self.stations.is_some();
+        mcp.external = native && self.stations.as_ref().is_some_and(|s| s.is_admin());
         let tools = if native {
             offered_tools(&mcp)
         } else {

@@ -39,7 +39,9 @@
 //! операцию, токен http(s) — basic-авторизацией. `GET /projects/:id/git` —
 //! ветка по умолчанию и ветки с последним коммитом (любой участник; без git —
 //! 404). Переименовывает проект только админ (`PATCH /projects/:id {name}`;
-//! занято — 409). Инструмента отправки во внешний у агентов нет.
+//! занято — 409). То же — ветки, отправку и подтягивание — для проекта своего
+//! чата делает по просьбе агент-админ (`runtime/external.rs`); обычные агенты о
+//! внешнем репозитории не знают.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -48,6 +50,8 @@ use std::time::Duration;
 use base64::Engine;
 use serde::Serialize;
 use tokio::process::Command;
+
+use crate::platform::Project;
 
 /// Предел времени git-операции ядра с внешним репозиторием: зависший сервер
 /// не должен держать запрос админа бесконечно.
@@ -66,6 +70,42 @@ pub struct GitHost {
 pub struct External<'a> {
     pub url: &'a str,
     pub key: Option<&'a str>,
+}
+
+/// Почему проект не может обменяться веткой с внешним репозиторием.
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum NotReady {
+    #[error("недопустимое имя ветки: {0}")]
+    BadBranch(String),
+    #[error("у проекта нет git-репозитория в ядре")]
+    NoGit,
+    #[error("у проекта не задан адрес внешнего репозитория")]
+    NoExternal,
+}
+
+impl<'a> External<'a> {
+    /// Внешний репозиторий проекта; нет его или git в ядре — причина.
+    pub fn of(project: &'a Project) -> Result<Self, NotReady> {
+        if !project.has_git {
+            return Err(NotReady::NoGit);
+        }
+        Ok(Self {
+            url: project
+                .external_url
+                .as_deref()
+                .ok_or(NotReady::NoExternal)?,
+            key: project.external_key.as_deref(),
+        })
+    }
+}
+
+/// Имя ветки годится для обмена (`valid_branch`), иначе — причина.
+pub fn check_branch(name: &str) -> Result<(), NotReady> {
+    if valid_branch(name) {
+        Ok(())
+    } else {
+        Err(NotReady::BadBranch(name.to_string()))
+    }
 }
 
 /// Сбой операции с внешним репозиторием: причина уходит админу текстом.
@@ -275,8 +315,30 @@ impl GitHost {
         .map(|_| ())
     }
 
-    /// Подтянуть ветку из внешнего репозитория в репозиторий проекта —
-    /// только перемоткой вперёд: разошедшиеся ветки не сливаются, админ видит
+    /// Ветки внешнего репозитория: имя и полный sha последнего коммита.
+    pub async fn external_branches(
+        &self,
+        external: External<'_>,
+    ) -> Result<Vec<(String, String)>, GitError> {
+        let url = external.url.to_string();
+        let out = self
+            .with_external(external, |env| async move {
+                git(&["ls-remote", "--heads", "--", &url], &env, None).await
+            })
+            .await?;
+        Ok(out
+            .lines()
+            .filter_map(|line| {
+                let (sha, name) = line.split_once('\t')?;
+                let name = name.strip_prefix("refs/heads/")?;
+                Some((name.to_string(), sha.to_string()))
+            })
+            .collect())
+    }
+
+    /// Подтянуть ветку `branch` из внешнего репозитория в ветку `into`
+    /// репозитория проекта (обычно ту же; другое имя — чтобы свести
+    /// разошедшиеся ветки на станции) — только перемоткой вперёд: разошедшиеся ветки не сливаются, админ видит
     /// причину. Пустой репозиторий проекта получает ветку целиком, и если
     /// ветки по умолчанию ещё нет, по умолчанию становится она.
     pub async fn pull_external(
@@ -284,6 +346,7 @@ impl GitHost {
         project_id: i64,
         external: External<'_>,
         branch: &str,
+        into: &str,
     ) -> Result<(), GitError> {
         let repo = self.repo_path(project_id);
         let remote_ref = format!("refs/heads/{branch}");
@@ -296,7 +359,7 @@ impl GitHost {
         .await?;
         let fetched = git_in(&repo, &["rev-parse", "FETCH_HEAD"], &[]).await?;
         let fetched = fetched.trim();
-        let local_ref = format!("refs/heads/{branch}");
+        let local_ref = format!("refs/heads/{into}");
         let local = git_in(&repo, &["rev-parse", "--verify", "-q", &local_ref], &[])
             .await
             .ok()
@@ -307,7 +370,7 @@ impl GitHost {
                 git_status_in(&repo, &["merge-base", "--is-ancestor", local, fetched]).await?;
             if !ancestor {
                 return Err(GitError::NotFastForward(format!(
-                    "ветка {branch} разошлась с внешним репозиторием: подтягивание без \
+                    "ветка {into} разошлась с внешним репозиторием: подтягивание без \
                      перемотки вперёд не делается — сведите ветки и повторите"
                 )));
             }

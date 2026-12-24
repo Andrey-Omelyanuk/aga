@@ -29,7 +29,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{merge_secret, ActiveUser, Admin, AppError, AppState, User};
-use crate::git_host::{key_target, public_url, Branch, External, GitError, GitHost};
+use crate::git_host::{
+    check_branch, key_target, public_url, Branch, External, GitError, GitHost, NotReady,
+};
 use crate::platform::{Actor, ProjectAction, ProjectHistoryEntry};
 
 #[derive(Serialize)]
@@ -419,40 +421,21 @@ pub(super) async fn set_project_external(
     Ok(Json(project(&state, id).await?.into()))
 }
 
-/// Проект, готовый к обмену веткой с внешним репозиторием.
-/// Нет git в ядре или внешнего адреса — 409 с причиной; плохая ветка — 400.
-async fn external_ready(
-    state: &AppState,
-    id: i64,
+/// Внешний репозиторий проекта для обмена веткой. Нет git в ядре или
+/// внешнего адреса — 409 с причиной; плохая ветка — 400.
+fn external_ready<'a>(
+    project: &'a crate::platform::Project,
     branch: &str,
-) -> Result<crate::platform::Project, AppError> {
-    let p = project(state, id).await?;
-    if !crate::git_host::valid_branch(branch) {
-        return Err(AppError::Text(
-            StatusCode::BAD_REQUEST,
-            format!("недопустимое имя ветки: {branch}"),
-        ));
-    }
-    if !p.has_git {
-        return Err(AppError::Text(
-            StatusCode::CONFLICT,
-            "у проекта нет git-репозитория в ядре".into(),
-        ));
-    }
-    if p.external_url.is_none() {
-        return Err(AppError::Text(
-            StatusCode::CONFLICT,
-            "у проекта не задан адрес внешнего репозитория".into(),
-        ));
-    }
-    Ok(p)
-}
-
-fn external(p: &crate::platform::Project) -> External<'_> {
-    External {
-        url: p.external_url.as_deref().unwrap_or_default(),
-        key: p.external_key.as_deref(),
-    }
+) -> Result<External<'a>, AppError> {
+    check_branch(branch)
+        .and_then(|()| External::of(project))
+        .map_err(|e| {
+            let status = match e {
+                NotReady::BadBranch(_) => StatusCode::BAD_REQUEST,
+                NotReady::NoGit | NotReady::NoExternal => StatusCode::CONFLICT,
+            };
+            AppError::Text(status, e.to_string())
+        })
 }
 
 /// Отправить ветку репозитория проекта во внешний: только админ. Сбой —
@@ -464,10 +447,11 @@ pub(super) async fn push_project_external(
     Json(payload): Json<BranchRequest>,
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
-    let p = external_ready(&state, id, branch).await?;
+    let p = project(&state, id).await?;
+    let external = external_ready(&p, branch)?;
     state
         .git
-        .push_external(id, external(&p), branch)
+        .push_external(id, external, branch)
         .await
         .map_err(|e| AppError::Text(StatusCode::BAD_GATEWAY, e.to_string()))?;
     log(&state, id, admin, ProjectAction::Pushed, branch).await?;
@@ -483,10 +467,11 @@ pub(super) async fn pull_project_external(
     Json(payload): Json<BranchRequest>,
 ) -> Result<StatusCode, AppError> {
     let branch = payload.branch.trim();
-    let p = external_ready(&state, id, branch).await?;
+    let p = project(&state, id).await?;
+    let external = external_ready(&p, branch)?;
     // Подтягивание меняет репозиторий проекта; отправка — нет, её можно.
     refuse_frozen(&p)?;
-    match state.git.pull_external(id, external(&p), branch).await {
+    match state.git.pull_external(id, external, branch, branch).await {
         Ok(()) => {
             log(&state, id, admin, ProjectAction::Pulled, branch).await?;
             Ok(StatusCode::OK)

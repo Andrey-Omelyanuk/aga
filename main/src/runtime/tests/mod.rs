@@ -8,6 +8,7 @@ use serde_json::json;
 use serde_json::Value;
 
 mod apps;
+mod external;
 mod live;
 mod stations;
 
@@ -23,9 +24,12 @@ async fn empty_runtime() -> (AgentRuntime, PlatformStore, ChatStore) {
     let chat = ChatStore::new(&db).await.unwrap();
     let runtime = AgentRuntime::new(
         LlmClient::new(),
-        platform.clone(),
-        TraceStore::new(&db).await.unwrap(),
-        chat.clone(),
+        Stores {
+            platform: platform.clone(),
+            trace: TraceStore::new(&db).await.unwrap(),
+            chat: chat.clone(),
+            git: crate::git_host::GitHost::new(temp_path("git")),
+        },
         cluster(),
         CentrifugeClient::disabled(),
         zone(),

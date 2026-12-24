@@ -106,6 +106,7 @@ use crate::platform::{AgentDef, PlatformStore};
 use crate::trace::TraceStore;
 
 mod apps;
+mod external;
 mod job;
 mod stations;
 #[cfg(test)]
@@ -204,6 +205,15 @@ struct Job {
     trigger_id: i64,
 }
 
+/// Хранилища, с которыми работает рантайм, — те же, что у HTTP-сервера.
+pub struct Stores {
+    pub platform: PlatformStore,
+    pub trace: TraceStore,
+    pub chat: ChatStore,
+    /// Репозитории проектов в ядре.
+    pub git: crate::git_host::GitHost,
+}
+
 #[derive(Clone)]
 pub struct AgentRuntime {
     llm_client: LlmClient,
@@ -219,29 +229,29 @@ pub struct AgentRuntime {
     station_core_url: Option<String>,
     /// Зона публикаций приложений (`AGA_APPS_URL`).
     apps_zone: crate::apps::Zone,
+    git: crate::git_host::GitHost,
 }
 
 impl AgentRuntime {
     pub fn new(
         llm_client: LlmClient,
-        platform: PlatformStore,
-        trace_store: TraceStore,
-        chat_store: ChatStore,
+        stores: Stores,
         cluster: Cluster,
         centrifuge: CentrifugeClient,
         apps_zone: crate::apps::Zone,
     ) -> Self {
         Self {
             llm_client,
-            platform,
-            trace_store,
-            chat_store,
+            platform: stores.platform,
+            trace_store: stores.trace,
+            chat_store: stores.chat,
             cluster,
             centrifuge,
             state: Arc::new(RuntimeState::default()),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_AGENT_RUNS)),
             station_core_url: None,
             apps_zone,
+            git: stores.git,
         }
     }
 
@@ -606,9 +616,12 @@ pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>>
     tokio::spawn(heartbeat_loop(heartbeat_path()));
     let runtime = AgentRuntime::new(
         LlmClient::new(),
-        platform,
-        trace_store,
-        chat_store,
+        Stores {
+            platform,
+            trace: trace_store,
+            chat: chat_store,
+            git: crate::git_host::GitHost::from_env(db_path),
+        },
         cluster,
         centrifuge,
         crate::apps::Zone::from_env()?,

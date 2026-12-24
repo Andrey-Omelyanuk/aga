@@ -39,7 +39,7 @@ impl AgentRuntime {
         };
 
         let stations = self.stations_for(job.author_id, job.chat_id, job.agent.is_admin);
-        let note = self.note(job.chat_id, &stations).await;
+        let note = self.note(job.chat_id, &stations, native).await;
         let runner = Agent::with_stations(
             role_config,
             // Разговор для провайдера LLM — агент этого пользователя в чате.
@@ -167,8 +167,14 @@ impl AgentRuntime {
     }
 
     /// Заметка агенту на прогон: проект чата и станции с описаниями — чтобы он
-    /// с первого шага знал, где что есть, и не искал сам.
-    async fn note(&self, chat_id: i64, stations: &RuntimeStations) -> Option<String> {
+    /// с первого шага знал, где что есть, и не искал сам. Агенту-админу — ещё и
+    /// внешний репозиторий проекта, если есть чем с ним работать (`native`).
+    async fn note(&self, chat_id: i64, stations: &RuntimeStations, native: bool) -> Option<String> {
+        let external = if native {
+            stations.external_note().await
+        } else {
+            None
+        };
         let list = match stations.list_stations().await {
             Ok(list) => Some(format!("Станции сейчас:\n{list}")),
             Err(e) => {
@@ -180,6 +186,7 @@ impl AgentRuntime {
             .project_note(chat_id)
             .await
             .into_iter()
+            .chain(external)
             .chain(list)
             .collect();
         (!notes.is_empty()).then(|| notes.join("\n"))

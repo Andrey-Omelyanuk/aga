@@ -2,7 +2,7 @@
 
 use super::mcp_session::McpSession;
 use crate::llm::Message;
-use crate::workstation::{station_tool_specs, STATION_TOOLS};
+use crate::workstation::{external_tool_specs, station_tool_specs, EXTERNAL_TOOLS, STATION_TOOLS};
 
 /// Описания нативных инструментов агента (OpenAI-compatible `tools`).
 /// `stations` — агент работает на станциях: `shell` требует станцию.
@@ -96,6 +96,9 @@ pub(super) fn offered_tools(mcp: &McpSession) -> Vec<serde_json::Value> {
     if mcp.stations {
         specs.extend(station_tool_specs());
     }
+    if mcp.external {
+        specs.extend(external_tool_specs());
+    }
     specs.extend(mcp.tools.iter().map(|t| t.spec.clone()));
     specs
 }
@@ -110,7 +113,8 @@ pub(super) enum Action {
         command: String,
         station: Option<String>,
     },
-    /// Инструмент управления станциями (`STATION_TOOLS`).
+    /// Инструмент станций (`STATION_TOOLS`) или внешнего репозитория
+    /// (`EXTERNAL_TOOLS`).
     Station {
         call_id: String,
         name: String,
@@ -174,15 +178,19 @@ pub(super) fn native_actions(reply: &Message, mcp: &McpSession) -> Vec<Action> {
                         error: "Ошибка: у start_thread нужны title и message".to_string(),
                     },
                 },
-                name if mcp.stations && STATION_TOOLS.contains(&name) => Action::Station {
-                    call_id,
-                    name: name.to_string(),
-                    arguments: if args.is_object() {
-                        args.clone()
-                    } else {
-                        serde_json::json!({})
-                    },
-                },
+                name if (mcp.stations && STATION_TOOLS.contains(&name))
+                    || (mcp.external && EXTERNAL_TOOLS.contains(&name)) =>
+                {
+                    Action::Station {
+                        call_id,
+                        name: name.to_string(),
+                        arguments: if args.is_object() {
+                            args.clone()
+                        } else {
+                            serde_json::json!({})
+                        },
+                    }
+                }
                 "ask_human" => match arg("question") {
                     Some(q) => Action::AskHuman(q),
                     None => Action::Invalid {

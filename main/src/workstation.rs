@@ -65,7 +65,11 @@ pub trait Stations: Send + Sync {
     /// Станция для stdio MCP-серверов агента: первая готовая станция, где
     /// агент работает; нет — причина.
     fn mcp_place(&self) -> BoxFuture<Result<Placement, String>>;
-    /// Инструмент управления станциями (`STATION_TOOLS`) → текст для модели.
+    /// Агент-админ: ему, кроме `STATION_TOOLS`, доступны `EXTERNAL_TOOLS`.
+    fn is_admin(&self) -> bool {
+        false
+    }
+    /// Инструмент станций (`STATION_TOOLS`, `EXTERNAL_TOOLS`) → текст для модели.
     fn call(&self, tool: String, args: serde_json::Value) -> BoxFuture<String>;
 }
 
@@ -83,6 +87,10 @@ pub const STATION_TOOLS: &[&str] = &[
     "unpublish_app",
     "published_apps",
 ];
+
+/// Инструменты внешнего репозитория (оригинала) проекта. Только у агента-админа:
+/// обычному агенту они не показываются — о внешнем репозитории он не знает.
+pub const EXTERNAL_TOOLS: &[&str] = &["external_repo", "push_external", "pull_external"];
 
 fn tool(
     name: &str,
@@ -209,6 +217,42 @@ pub fn station_tool_specs() -> Vec<serde_json::Value> {
             "Только агент-админ: опубликованные приложения — ссылка, станция, порт и проект.",
             serde_json::json!({}),
             &[],
+        ),
+    ]
+}
+
+/// Описания `EXTERNAL_TOOLS`.
+pub fn external_tool_specs() -> Vec<serde_json::Value> {
+    vec![
+        tool(
+            "external_repo",
+            "Внешний репозиторий (оригинал, например на GitHub) проекта этого чата: адрес, задан \
+             ли ключ, ветки ядра и оригинала и чем они отличаются.",
+            serde_json::json!({}),
+            &[],
+        ),
+        tool(
+            "push_external",
+            "Отправить ветку из git ядра в ту же ветку оригинала. Только когда об этом просят, и \
+             только названную ветку. Коммиты уже должны быть в ядре (git push со станции). \
+             Принудительной отправки нет: оригинал ушёл вперёд — будет отказ.",
+            serde_json::json!({
+                "branch": {"type": "string", "description": "Ветка ядра"}
+            }),
+            &["branch"],
+        ),
+        tool(
+            "pull_external",
+            "Подтянуть ветку оригинала в git ядра — только перемоткой вперёд. Ветки разошлись — \
+             подтяни в новую ветку ядра (into) и сведи их на станции.",
+            serde_json::json!({
+                "branch": {"type": "string", "description": "Ветка оригинала"},
+                "into": {
+                    "type": "string",
+                    "description": "Ветка ядра, куда подтянуть; не задана — та же"
+                }
+            }),
+            &["branch"],
         ),
     ]
 }

@@ -19,7 +19,8 @@
 //! модели не возвращается), `restart_station` (админ: обновить окружение из
 //! текущих переменных/секретов проекта, убрать удалённые из него и
 //! перезапустить; затёрли значение другого проекта — предупреждает), публикация
-//! приложений (админ, `runtime/apps.rs`). `shell`
+//! приложений (админ, `runtime/apps.rs`), внешний репозиторий проекта (админ,
+//! `runtime/external.rs`). `shell`
 //! требует `station` и работает только при `station_access` (станция `ready`):
 //! админ — root, cwd `/work` (`scope::admin_command`); обычный агент — только в
 //! выданных папках от своего пользователя станции без root/sudo
@@ -40,7 +41,7 @@ use super::AgentRuntime;
 use crate::access::agent_answers;
 use crate::chat::{ChatStore, StationError, Workstation};
 use crate::cluster::Cluster;
-use crate::platform::PlatformStore;
+use crate::platform::{Actor, PlatformStore, ProjectAction};
 use crate::scope::CoreAccess;
 use crate::workstation::{executor_for_workstation, BoxFuture, Placement, Stations, STATION_TOOLS};
 
@@ -60,6 +61,7 @@ impl AgentRuntime {
             chat_id,
             is_admin,
             apps_zone: self.apps_zone.clone(),
+            git: self.git.clone(),
         }
     }
 }
@@ -81,13 +83,15 @@ pub(super) struct RuntimeStations {
     /// Чат, где агент работает: по нему — проект для переменных и секретов.
     chat_id: i64,
     /// Агент-админ: root на любой станции и управление доступом к папкам.
-    is_admin: bool,
+    pub(super) is_admin: bool,
     /// Зона публикаций: из неё ссылки на опубликованные приложения.
     pub(super) apps_zone: crate::apps::Zone,
+    /// Репозитории проектов в ядре: обмен ветками с внешним.
+    pub(super) git: crate::git_host::GitHost,
 }
 
 /// Строковый аргумент инструмента (обрезанный, непустой).
-fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
+pub(super) fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args.get(name)
         .and_then(|v| v.as_str())
         .map(str::trim)
@@ -306,6 +310,26 @@ impl RuntimeStations {
         }
     }
 
+    /// Правка проекта — в его историю, от имени пользователя агента. Сбой
+    /// записи сделанного не отменяет.
+    pub(super) async fn log_project(&self, project: i64, action: ProjectAction, detail: &str) {
+        let name = match self.chat_store.get_user(self.user_id).await {
+            Ok(Some(user)) => user.name,
+            _ => format!("#{}", self.user_id),
+        };
+        let actor = Actor {
+            id: self.user_id,
+            name: &name,
+        };
+        if let Err(e) = self
+            .platform
+            .log_project(project, action, detail, actor)
+            .await
+        {
+            tracing::warn!("история проекта {project}: {e}");
+        }
+    }
+
     async fn placement_for(
         &self,
         ws: &Workstation,
@@ -331,6 +355,9 @@ impl RuntimeStations {
             return self.list_stations().await;
         }
         if let Some(result) = self.app_tool(tool, args).await {
+            return result;
+        }
+        if let Some(result) = self.external_tool(tool, args).await {
             return result;
         }
         let ws = self
@@ -631,6 +658,10 @@ impl Stations for RuntimeStations {
                 this.whom_to_ask().await
             ))
         })
+    }
+
+    fn is_admin(&self) -> bool {
+        self.is_admin
     }
 
     fn call(&self, tool: String, args: Value) -> BoxFuture<String> {

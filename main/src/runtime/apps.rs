@@ -10,7 +10,7 @@
 use serde_json::Value;
 
 use super::stations::{required, station_handle, RuntimeStations};
-use crate::platform::{Actor, Project, ProjectAction, Publication, PublishError, Published};
+use crate::platform::{Project, ProjectAction, Publication, PublishError, Published};
 use crate::workstation::executor_for_workstation;
 
 /// Порт из вызова: число или строка с числом.
@@ -219,23 +219,9 @@ impl RuntimeStations {
         }
     }
 
-    /// История проекта; сбой записи публикацию не отменяет.
+    /// Публикация — в историю проекта.
     async fn log_app(&self, project: i64, action: ProjectAction, app: &Publication) {
-        let name = match self.chat_store.get_user(self.user_id).await {
-            Ok(Some(user)) => user.name,
-            _ => format!("#{}", self.user_id),
-        };
-        let actor = Actor {
-            id: self.user_id,
-            name: &name,
-        };
         let detail = format!("{} ({})", app.name, place(app));
-        if let Err(e) = self
-            .platform
-            .log_project(project, action, &detail, actor)
-            .await
-        {
-            tracing::warn!("история проекта {project}: {e}");
-        }
+        self.log_project(project, action, &detail).await;
     }
 }

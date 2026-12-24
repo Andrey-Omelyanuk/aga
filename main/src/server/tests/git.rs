@@ -501,7 +501,7 @@ async fn participant_does_not_send_to_or_pull_from_external_repo() {
 }
 
 #[test]
-fn agents_have_no_tool_to_send_to_external_repo() {
+fn ordinary_agents_have_no_tool_for_external_repo() {
     let names: Vec<String> = crate::agent::tool_specs(true)
         .into_iter()
         .chain(crate::workstation::station_tool_specs())

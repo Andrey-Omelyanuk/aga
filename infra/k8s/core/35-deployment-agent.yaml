@@ -49,6 +49,10 @@ spec:
               value: /etc/aga/roles.yaml
             - name: AGA_DB_PATH
               value: /var/lib/aga/trace.db
+            # Те же репозитории проектов, что у ядра: агент-админ обменивается
+            # ветками с внешним репозиторием.
+            - name: AGA_GIT_ROOT
+              value: /var/lib/aga/git
             - name: AGA_K8S_NAMESPACE
               value: __NS__
             - name: AGA_K8S_KUBECTL

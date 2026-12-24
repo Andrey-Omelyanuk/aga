@@ -4,7 +4,7 @@ use super::actions::{start_thread_spec, tool_specs};
 use super::output::for_model;
 use super::{Agent, Step, StepSender};
 use crate::mcp::{self, McpClient};
-use crate::workstation::station_tool_specs;
+use crate::workstation::{external_tool_specs, station_tool_specs};
 
 /// MCP-инструмент прогона: клиент сервера, имя у сервера и имя для LLM.
 pub(super) struct McpTool {
@@ -24,6 +24,8 @@ pub(super) struct McpSession {
     pub(super) start_thread: bool,
     /// Доступны ли инструменты станций (агент работает на станциях).
     pub(super) stations: bool,
+    /// Доступны ли инструменты внешнего репозитория (агент-админ).
+    pub(super) external: bool,
 }
 
 impl Agent {
@@ -40,6 +42,7 @@ impl Agent {
             .into_iter()
             .chain(std::iter::once(start_thread_spec()))
             .chain(station_tool_specs())
+            .chain(external_tool_specs())
             .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
             .collect();
         // stdio-серверы агента живут на первой по номеру станции, где у него
