@@ -2,8 +2,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::job::truncate_output;
 use super::*;
+use crate::chat::NewMessage;
 use crate::platform::{Actor, AgentSpec, CapabilityKind, LlmConnectionSpec};
-use crate::testing::{human, llm_spec, mock_llm, mock_llm_with, say, temp_db, temp_path, use_llm};
+use crate::testing::{
+    agent_says, agent_step, human, llm_spec, mock_llm, mock_llm_with, say, start_thread, temp_db,
+    temp_path, use_llm,
+};
 use serde_json::json;
 use serde_json::Value;
 
@@ -130,6 +134,14 @@ async fn other_team_bot(
     bot
 }
 
+/// Ответ `body` на сообщение `question`.
+fn answer_to(question: i64, body: &str) -> NewMessage<'_> {
+    NewMessage {
+        parent_id: Some(question),
+        ..body.into()
+    }
+}
+
 #[tokio::test]
 async fn mention_of_bound_user_triggers_agent_answering_as_that_user() {
     let (runtime, alice, chat_id, _, chat) = fixture("Готово").await;
@@ -143,9 +155,6 @@ async fn mention_of_bound_user_triggers_agent_answering_as_that_user() {
     assert_eq!(reply.author_id, alice);
     assert_eq!(reply.body, "Готово");
     assert_eq!(reply.origin, "agent");
-    // К ответу приложен артефакт, трасса задачи — в общей БД ядра.
-    let artifacts = chat.list_artifacts(reply.id).await.unwrap();
-    assert_eq!(artifacts.len(), 1);
 }
 
 #[tokio::test]
@@ -244,7 +253,7 @@ async fn answer_to_question_resumes_agent_from_any_participant() {
     // Отвечает несвязанный участник — «ответом на сообщение-вопрос».
     let ivan = human(&chat, "ivan").await;
     let answer = chat
-        .send_message(chat_id, ivan, "8080", "", Some(q.id), None)
+        .send_message(chat_id, ivan, answer_to(q.id, "8080"))
         .await
         .unwrap()
         .unwrap();
@@ -282,18 +291,8 @@ async fn thread_started_from_question_is_not_an_answer() {
     let ivan = human(&chat, "ivan").await;
     // Нить от вопроса: её первое сообщение несёт parent_id на вопрос, но
     // живёт в другом чате — ответом это не считается.
-    let (_thread, first) = chat
-        .start_thread(
-            chat_id,
-            q.id,
-            "Обсудим порты",
-            "а какие варианты?",
-            "",
-            ivan,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let (_thread, first) =
+        start_thread(&chat, q.id, ivan, "Обсудим порты", "а какие варианты?").await;
     assert!(!runtime.handle_message(first.id).await);
     assert!(runtime
         .trace_store
@@ -342,19 +341,8 @@ async fn without_served_users_there_is_nothing_to_listen() {
 async fn agent_steps_do_not_trigger() {
     let (runtime, _, chat_id, _, chat) = fixture("Готово").await;
     let bob = user_id(&chat, "bob").await;
-    let call = json!({"name": "shell", "arguments": {"command": "echo @alice"}});
-    let step = chat
-        .send_step(
-            chat_id,
-            bob,
-            "echo @alice",
-            "@alice",
-            &call.to_string(),
-            "agent",
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let call = json!({"command": "echo @alice"});
+    let step = agent_step(&chat, chat_id, bob, call, "@alice").await;
     assert!(!runtime.handle_message(step.id).await);
 }
 
@@ -364,18 +352,8 @@ async fn thread_started_by_served_user_triggers_on_every_message() {
     let bob = user_id(&chat, "bob").await;
     let source = say(&chat, chat_id, bob, "Нужен отчёт").await;
     // Нить начала alice (как её агент инструментом start_thread).
-    let (thread, first) = chat
-        .start_thread(
-            chat_id,
-            source.id,
-            "Отчёт",
-            "@bob за какой период?",
-            "",
-            alice,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let (thread, first) =
+        start_thread(&chat, source.id, alice, "Отчёт", "@bob за какой период?").await;
     // Первое сообщение — её собственное: не вызывает.
     assert!(!runtime.handle_message(first.id).await);
     // Любое чужое сообщение в нити — без упоминания — вызывает её агента.
@@ -384,11 +362,7 @@ async fn thread_started_by_served_user_triggers_on_every_message() {
     let last = chat.list_messages(thread.id).await.unwrap().pop().unwrap();
     assert_eq!((last.author_id, last.body.as_str()), (alice, "Понял"));
     // В нити, начатой не ею, без упоминания — тишина.
-    let (other, _) = chat
-        .start_thread(chat_id, source.id, "Другое", "просто мысль", "", bob)
-        .await
-        .unwrap()
-        .unwrap();
+    let (other, _) = start_thread(&chat, source.id, bob, "Другое", "просто мысль").await;
     let msg = say(&chat, other.id, bob, "ещё мысль").await;
     assert!(!runtime.handle_message(msg.id).await);
 }
@@ -414,11 +388,7 @@ async fn agent_reply_mentioning_other_served_user_triggers_their_agent() {
     assert_eq!(authors.len(), 2);
     assert!(authors.contains(&alice) && authors.contains(&bob));
     // Реплика alice (как её агента) с @bob вызывает агента bob.
-    let from_alice = chat
-        .send_message_with_origin(chat_id, alice, "@bob закоммить", "", None, None, "agent")
-        .await
-        .unwrap()
-        .unwrap();
+    let from_alice = agent_says(&chat, chat_id, alice, "@bob закоммить").await;
     assert!(runtime.handle_message(from_alice.id).await);
     let last = chat.list_messages(chat_id).await.unwrap().pop().unwrap();
     assert_eq!(last.author_id, bob);
@@ -626,10 +596,7 @@ async fn bot_ignores_admin_and_bot_outside_its_teams() {
     let (runtime, _, chat_id, platform, chat) = fixture("Готово").await;
     other_team_bot(&platform, &chat, chat_id, "helper").await;
     let foreign = other_team_bot(&platform, &chat, chat_id, "foreign").await;
-    let root = chat
-        .insert_user("root", "human", true, None, None)
-        .await
-        .unwrap();
+    let root = chat.insert_user("root", "human", true, None).await.unwrap();
     for author in [root, foreign] {
         let msg = say(&chat, chat_id, author, "@helper помоги").await;
         assert!(!runtime.handle_message(msg.id).await, "{author}");
@@ -641,11 +608,7 @@ async fn in_thread_started_by_bot_only_its_team_triggers_it() {
     let (runtime, alice, chat_id, platform, chat) = fixture("Готово").await;
     let bot = other_team_bot(&platform, &chat, chat_id, "helper").await;
     let source = say(&chat, chat_id, alice, "Нужен отчёт").await;
-    let (thread, _) = chat
-        .start_thread(chat_id, source.id, "Отчёт", "за какой период?", "", bot)
-        .await
-        .unwrap()
-        .unwrap();
+    let (thread, _) = start_thread(&chat, source.id, bot, "Отчёт", "за какой период?").await;
     let msg = say(&chat, thread.id, alice, "за сентябрь").await;
     assert!(!runtime.handle_message(msg.id).await);
 }
@@ -666,7 +629,7 @@ async fn question_of_bot_stays_open_until_member_of_its_team_answers() {
     let bob = user_id(&chat, "bob").await;
     for (author, resumes) in [(bob, false), (mate, true)] {
         let answer = chat
-            .send_message(chat_id, author, "8080", "", Some(q.id), None)
+            .send_message(chat_id, author, answer_to(q.id, "8080"))
             .await
             .unwrap()
             .unwrap();
@@ -1044,19 +1007,7 @@ async fn long_agent_chain_without_human_stops_triggering() {
     let limit = crate::chat::max_agent_chain();
     let mut ids = Vec::new();
     for i in 0..=limit {
-        let m = chat
-            .send_message_with_origin(
-                chat_id,
-                bob,
-                &format!("@alice шаг {i}"),
-                "",
-                None,
-                None,
-                "agent",
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let m = agent_says(&chat, chat_id, bob, &format!("@alice шаг {i}")).await;
         ids.push(m.id);
     }
     // limit-е подряд ещё вызывает, limit+1-е — уже нет.
@@ -1064,11 +1015,7 @@ async fn long_agent_chain_without_human_stops_triggering() {
     assert!(runtime.route(ids[limit as usize]).await.is_empty());
     // Человек вмешался — агентские сообщения снова вызывают.
     say(&chat, chat_id, bob, "продолжайте").await;
-    let next = chat
-        .send_message_with_origin(chat_id, bob, "@alice снова", "", None, None, "agent")
-        .await
-        .unwrap()
-        .unwrap();
+    let next = agent_says(&chat, chat_id, bob, "@alice снова").await;
     assert_eq!(runtime.route(next.id).await.len(), 1);
 }
 

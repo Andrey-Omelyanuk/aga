@@ -167,7 +167,7 @@ async fn variable_with_bad_or_reserved_name_is_not_set() {
 async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
     let uid = state
         .chat_store
-        .insert_user(name, "bot", false, None, None)
+        .insert_user(name, "bot", false, None)
         .await
         .unwrap();
     let id = state

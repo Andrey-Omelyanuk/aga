@@ -425,30 +425,6 @@ async fn chat_lifecycle_events_reach_common_channel() {
     );
 }
 
-/// Артефакты сообщений приходят в детали чата (`messages[].artifacts`):
-/// веб-клиенту не нужен запрос на каждое сообщение.
-#[tokio::test]
-async fn chat_detail_embeds_message_artifacts() {
-    let state = test_state(true).await;
-    let alice = alice();
-    let chat_id = create_chat(&alice, &state).await;
-    send_chat_message(chat_id, "с артефактом", &alice, &state).await;
-    send_chat_message(chat_id, "без артефакта", &alice, &state).await;
-    let messages = state.chat_store.list_messages(chat_id).await.unwrap();
-    state
-        .chat_store
-        .add_artifact(messages[0].id, "result", Some("Ответ агента"), "итог")
-        .await
-        .unwrap();
-    let (status, body) = get(&format!("/chats/{chat_id}"), &alice, &state).await;
-    assert_eq!(status, StatusCode::OK);
-    let detail = parse(&body);
-    let msgs = detail["messages"].as_array().unwrap();
-    assert_eq!(msgs[0]["artifacts"][0]["content"], "итог");
-    assert_eq!(msgs[0]["artifacts"][0]["title"], "Ответ агента");
-    assert!(msgs[1].get("artifacts").is_none());
-}
-
 #[tokio::test]
 async fn chat_list_shows_question_work_and_unread_until_read() {
     let state = test_state(true).await;
@@ -531,6 +507,23 @@ async fn closed_chat_is_not_writable_even_for_admin() {
     assert_eq!(status, StatusCode::OK);
     let (_, body) = get(&format!("/chats/{chat_id}"), &bob, &state).await;
     assert_eq!(parse(&body)["can_write"], false);
+}
+
+#[tokio::test]
+async fn end_command_stays_in_chat_and_only_its_owner_closes_it() {
+    let state = test_state(true).await;
+    let (alice, bob) = (alice(), auth_headers("bob", &["participant"]));
+    let team = create_team(&alice, &state).await;
+    let bob_id = user_id(&state, &bob).await;
+    join_team(&state, team, bob_id).await;
+    let chat_id = create_team_chat(&alice, &state, team).await;
+    for (who, state_after) in [(&bob, "OPEN"), (&alice, "CLOSED")] {
+        let (status, body) = send_chat_message(chat_id, "#end", who, &state).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(parse(&body)["message"]["body"], "#end");
+        let chat = state.chat_store.get_chat(chat_id).await.unwrap().unwrap();
+        assert_eq!(chat.state, state_after);
+    }
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@
 //! - `mcp` — каталог MCP-серверов и проверка их инструментов;
 //! - `capabilities` — каталог способностей: скиллы, сокращения, история;
 //! - `sso` — вход веб-клиента через Keycloak (`/auth/*`);
-//! - `chat` — пользователи, чаты, сообщения, нити, шаринг, артефакты;
+//! - `chat` — пользователи, чаты, сообщения, нити;
 //! - `workstations` — станции, содержимое и изменения проекта, трасса;
 //! - `git` — git проектов по smart HTTP для станций (доступ команды агента);
 //! - `files` — файлы проекта, чата и личные: по правам, по адресу с секретом,
@@ -81,9 +81,8 @@ use agents::{
 };
 use chat::{
     close_chat, connection_jwt, create_bot, create_local_user, get_chat, get_user,
-    list_chat_messages, list_chats, list_users, mark_chat_read, me, message_artifacts,
-    open_session, post_message_to_parent, send_message, set_user_active, set_user_password,
-    share_message, start_message_thread,
+    list_chat_messages, list_chats, list_users, mark_chat_read, me, open_session,
+    post_message_to_parent, send_message, set_user_active, set_user_password, start_message_thread,
 };
 use error::AppError;
 use llm::{
@@ -326,10 +325,8 @@ pub fn create_router(state: AppState) -> Router {
             "/chats/:id/messages",
             get(list_chat_messages).post(send_message),
         )
-        .route("/messages/:id/share", post(share_message))
         .route("/messages/:id/thread", post(start_message_thread))
         .route("/messages/:id/to-parent", post(post_message_to_parent))
-        .route("/messages/:id/artifacts", get(message_artifacts))
         .route("/workstations", get(list_workstations))
         // === Просмотр содержимого проекта в воркстейшне ===
         .route("/workstations/:id/tree", get(workstation_tree))
@@ -375,15 +372,8 @@ async fn healthz() -> &'static str {
 
 // === Permission helpers ===
 
-/// Читать чат можно всем: персональной видимости нет, участники видят
-/// все сессии всех проектов.
-async fn can_read(_state: &AppState, _chat_id: i64, _user_id: i64) -> bool {
-    true
-}
-
-/// Писать в чат: суперпользователь — всюду; в чат проекта — член команды
-/// проекта; закрытый — никто (см. `access`). Тем же правилом рантайм решает,
-/// отвечать ли агенту за пользователя.
+/// Писать в чат — см. `access`. Тем же правилом рантайм решает, отвечать ли
+/// агенту за пользователя.
 async fn can_write(state: &AppState, chat_id: i64, user_id: i64) -> bool {
     crate::access::can_write(&state.chat_store, &state.platform, chat_id, user_id).await
 }

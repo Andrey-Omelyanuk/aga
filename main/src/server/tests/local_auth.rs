@@ -143,7 +143,7 @@ async fn aga_without_accounts_offers_creating_first_admin_instead_of_sign_in() {
     // Бот не входит — войти по-прежнему не под кем.
     state
         .chat_store
-        .insert_user("helper", "bot", false, None, None)
+        .insert_user("helper", "bot", false, None)
         .await
         .unwrap();
     assert_eq!(needs_admin(&state).await, true);

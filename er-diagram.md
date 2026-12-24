@@ -16,9 +16,8 @@ erDiagram
     chats ||..o{ chats : "нити (parent_id)"
     chats ||--o{ messages : "сообщения"
     chat_users ||..o{ messages : "автор"
-    messages ||..o{ messages : "ответ, копия, из нити"
+    messages ||..o{ messages : "ответ, из нити"
     messages |o..o{ chats : "начало нити"
-    messages ||--o{ artifacts : "артефакты"
     chats ||--o| sessions : "корневой чат"
     chat_users ||--o{ sessions : "владелец"
     projects ||..o{ sessions : "сессии проекта"
@@ -31,7 +30,6 @@ erDiagram
         text kind "human, bot, anonymous"
         integer is_super_user
         text sso_subject "учётка Keycloak"
-        text role
         integer active "0 — читает, но не пишет"
         text password_hash "локальный вход"
         datetime created_at
@@ -55,7 +53,6 @@ erDiagram
         integer chat_id FK, UK
         integer project_id
         integer owner_id FK
-        integer result_id "сообщение-итог"
         datetime created_at
         datetime closed_at
     }
@@ -70,10 +67,7 @@ erDiagram
         integer chat_id FK
         integer parent_id "ответ на сообщение"
         integer author_id
-        integer shared_by_id "кто поделился"
-        integer share_of_id "оригинал копии"
         datetime created_at
-        integer last_message_id
         text title "заголовок нити, на первом сообщении"
         integer thread_of_id "источник сообщения из нити"
         text body
@@ -81,15 +75,6 @@ erDiagram
         text origin "user, agent"
         text kind "text, step"
         text tool_call "вызов инструмента у шага, JSON"
-    }
-
-    artifacts {
-        integer id PK
-        integer message_id FK
-        text kind
-        text title
-        text content
-        datetime created_at
     }
 
     chat_reads {

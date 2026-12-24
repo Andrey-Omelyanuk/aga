@@ -7,12 +7,11 @@
 //!
 //! # Видимость открытая, запись — по правам
 //!
-//! «все участники видят все проекты и сессии» — `list_chats_for_user` не
-//! фильтрует по участнику, `can_read` всегда true. Писать (сообщение, нить,
-//! отправка в родителя, шаринг): деактивированный пользователь —
-//! никуда (и суперпользователь тоже); суперпользователь — всюду; закрытый чат —
-//! никто; чат проекта (сессия и её нити) — член любой из команд проекта, участники
-//! чата там не важны.
+//! Все участники видят все проекты и сессии. Писать (сообщение, нить,
+//! отправка в родителя): деактивированный пользователь — никуда (и
+//! суперпользователь тоже); закрытый чат и чат замороженного проекта — никто;
+//! остальные чаты — суперпользователь и член любой из команд проекта, участники
+//! чата не важны.
 //! Чатов без проекта нет. Деактивированный не заводит и чатов, сессий, не
 //! закрывает их (`ActiveUser`, 403). Тем же `access::can_write` рантайм
 //! решает, отвечать ли агенту за пользователя.
@@ -28,45 +27,22 @@
 use crate::chat::{ChatStore, USER_BOT};
 use crate::platform::{AgentDef, PlatformStore};
 
-/// Может ли пользователь писать в чат.
-/// - Деактивированный — никуда (и его агент молчит: наследует права).
-/// - Чат замороженного проекта — никто, даже суперпользователь.
-/// - Суперпользователь (глобальный админ, аноним без SSO) — в любой чат.
-/// - Закрытый чат — никто, кроме суперпользователя.
-/// - Чат проекта (сессия и её нити) — член любой из команд проекта;
-///   участники чата здесь не важны: команды решают, кто в проекте работает.
+/// Может ли пользователь писать в чат: чат открыт, его проект не заморожен, а
+/// сам он может писать в проект. Закрытый и замороженный только читают — даже
+/// суперпользователь; участники чата не важны.
 pub async fn can_write(
     chat: &ChatStore,
     platform: &PlatformStore,
     chat_id: i64,
     user_id: i64,
 ) -> bool {
-    if !chat.is_active(user_id).await.unwrap_or(false) {
+    let Ok(Some(target)) = chat.get_chat(chat_id).await else {
         return false;
-    }
-    // Чаты замороженного проекта только читают — даже глобальный админ.
-    if let Ok(Some(project_id)) = chat.project_id_for_chat(chat_id).await {
-        if platform.project_frozen(project_id).await.unwrap_or(false) {
-            return false;
-        }
-    }
-    if chat.is_super_user(user_id).await.unwrap_or(false) {
-        return true;
-    }
-    let is_open = chat
-        .get_chat(chat_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.state == "OPEN")
-        .unwrap_or(false);
-    if !is_open {
-        return false;
-    }
-    match chat.project_id_for_chat(chat_id).await {
-        Ok(Some(project_id)) => in_project_team(platform, project_id, user_id).await,
-        _ => false,
-    }
+    };
+    let frozen = platform.project_frozen(target.project_id).await;
+    target.state == "OPEN"
+        && !frozen.unwrap_or(true)
+        && can_write_project(chat, platform, target.project_id, user_id).await
 }
 
 /// Ответит ли агент в чате, если его пользователя там спросит `asker`: он

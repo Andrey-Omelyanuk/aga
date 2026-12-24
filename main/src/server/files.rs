@@ -47,7 +47,7 @@ use serde::Deserialize;
 
 use super::{can_write_project, AppError, AppState, User};
 use crate::chat::files::{split_path, FileError};
-use crate::chat::{FileArea, FileEntry, Resolved};
+use crate::chat::{FileArea, FileEntry, NewMessage, Resolved};
 
 #[derive(Deserialize)]
 pub struct PathQuery {
@@ -521,16 +521,16 @@ pub(super) async fn station_attach(
     if let Err(e) = split_path(&q.name) {
         return file_error(e).into_response();
     }
+    let body_text = format!("📎 {}", q.name);
     let message = match state
         .chat_store
-        .send_message_with_origin(
+        .send_message(
             chat_id,
             user_id,
-            &format!("📎 {}", q.name),
-            "",
-            None,
-            None,
-            "agent",
+            NewMessage {
+                by_agent: true,
+                ..body_text.as_str().into()
+            },
         )
         .await
     {

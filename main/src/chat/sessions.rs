@@ -1,13 +1,14 @@
 //! # Сессия (Session) — чат проекта (`sessions`)
 //!
 //! Связывает корневой чат (`chat_id`, 1:1), проект (`project_id`) и владельца
-//! (`owner_id`); здесь же `result_id`, `closed_at`. Станции у сессии нет: `POST
+//! (`owner_id`); здесь же `closed_at`. Станции у сессии нет: `POST
 //! /sessions` с `project_id` (член команды проекта или суперпользователь, иначе
 //! 403) создаёт чат и ничего не занимает и не разворачивает — станцию под
 //! работу выбирает агент. Закрытие (`close_session`, только владелец или
 //! суперпользователь локального режима) закрывает чат.
 //! Проект чата — `project_id_for_chat` (корень → `sessions.project_id`).
 
+use super::chats::add_participant;
 use super::*;
 
 impl ChatStore {
@@ -20,7 +21,7 @@ impl ChatStore {
         project_id: i64,
         title: Option<&str>,
         created_by_id: i64,
-    ) -> Result<crate::chat::Chat, sqlx::Error> {
+    ) -> Result<Chat, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "INSERT INTO chats (root_id, parent_id, level, title, created_by_id) VALUES (0, NULL, 0, ?, ?)",
@@ -35,8 +36,7 @@ impl ChatStore {
             .bind(chat_id)
             .execute(&mut *tx)
             .await?;
-        self.add_participant_tx(&mut tx, chat_id, created_by_id)
-            .await?;
+        add_participant(&mut *tx, chat_id, created_by_id).await?;
         sqlx::query("INSERT INTO sessions (chat_id, project_id, owner_id) VALUES (?, ?, ?)")
             .bind(chat_id)
             .bind(project_id)
@@ -64,32 +64,9 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Проект, к которому принадлежит чат: поднимается до корня и берёт
-    /// `sessions.project_id`.
+    /// Проект чата (у нити — проект корневого чата).
     pub async fn project_id_for_chat(&self, chat_id: i64) -> Result<Option<i64>, sqlx::Error> {
-        let mut id = chat_id;
-        let mut seen = 0;
-        loop {
-            let chat: Option<(i64, Option<i64>)> =
-                sqlx::query_as("SELECT root_id, parent_id FROM chats WHERE id = ?")
-                    .bind(id)
-                    .fetch_optional(&self.pool)
-                    .await?;
-            let Some((root_id, parent_id)) = chat else {
-                return Ok(None);
-            };
-            if seen > max_chat_level() {
-                return Ok(None);
-            }
-            seen += 1;
-            if parent_id.is_none() || root_id == id {
-                return sqlx::query_scalar("SELECT project_id FROM sessions WHERE chat_id = ?")
-                    .bind(root_id)
-                    .fetch_optional(&self.pool)
-                    .await;
-            }
-            id = parent_id.unwrap();
-        }
+        Ok(self.get_chat(chat_id).await?.map(|chat| chat.project_id))
     }
 
     /// Чат проекта для уведомлений: первый открытый по id. В закрытом никто

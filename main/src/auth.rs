@@ -180,50 +180,18 @@ pub async fn resolve_user(
         .unwrap_or(false);
     // Отображаемое имя — логин из Keycloak (preferred_username), не UUID sub.
     let name = claims.preferred_username.as_deref().unwrap_or(&claims.sub);
-    if let Some(user) = chat_store
-        .find_user_by_sso(&claims.sub)
+    let failed = |_| StatusCode::INTERNAL_SERVER_ERROR;
+    let id = chat_store
+        .sso_user(&claims.sub, name)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    {
-        // Роль в Keycloak могла измениться — обновляем флаг суперпользователя.
-        let _ = chat_store.set_super_user(user.id, is_admin).await;
-        // Имя тоже могло быть создано из sub (UUID) до появления
-        // preferred_username — приводим к логину.
-        if user.name != name {
-            let _ = chat_store.update_user_name(user.id, name).await;
-        }
-        return Ok(user.id);
-    }
-    // Логин совпал с ботом, заведённым в aga (у бота своей учётки в
-    // Keycloak нет): человек входит под этим ботом — привязываем
-    // учётку. Интерфейс предупреждает, что это пользователь бота.
-    if let Some(bot) = chat_store
-        .find_user_by_name(name)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    {
-        let bound = bot.kind == crate::chat::USER_BOT
-            && chat_store
-                .bind_bot_to_sso(bot.id, &claims.sub)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if !bound {
-            // Имя занято не ботом — имена уникальны, второго не завести.
-            return Err(StatusCode::CONFLICT);
-        }
-        let _ = chat_store.set_super_user(bot.id, is_admin).await;
-        return Ok(bot.id);
-    }
+        .map_err(failed)?
+        .ok_or(StatusCode::CONFLICT)?;
+    // Роль в Keycloak могла измениться — флаг суперпользователя ставит вход.
     chat_store
-        .insert_user(
-            name,
-            crate::chat::USER_HUMAN,
-            is_admin,
-            Some(&claims.sub),
-            None,
-        )
+        .set_super_user(id, is_admin)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(failed)?;
+    Ok(id)
 }
 
 /// Проверка токена без обращения к БД — гейт роутера (`server::require_token`):

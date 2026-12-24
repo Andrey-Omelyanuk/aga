@@ -192,7 +192,8 @@ fn message_size(m: &Message) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{chat_store, human, say};
+    use crate::chat::NewMessage;
+    use crate::testing::{agent_step, chat_store, human, say, start_thread};
     use serde_json::json;
 
     fn roles(ctx: &[Message]) -> Vec<&str> {
@@ -209,11 +210,12 @@ mod tests {
         let send = |author: i64, body: &'static str| {
             let store = store.clone();
             async move {
-                store
-                    .send_message(chat.id, author, body, "заметка", None, None)
-                    .await
-                    .unwrap()
-                    .unwrap()
+                let message = NewMessage {
+                    hidden: "заметка",
+                    ..body.into()
+                };
+                let sent = store.send_message(chat.id, author, message).await;
+                sent.unwrap().unwrap()
             }
         };
         send(alice, "@bob сделай отчёт").await;
@@ -242,32 +244,11 @@ mod tests {
         let bot = human(&store, "bot").await;
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         for i in 0..(STEPS_WITH_OUTPUT + 1) {
-            let call = json!({"name": "shell", "arguments": {"command": format!("ls {i}")}});
-            store
-                .send_step(
-                    chat.id,
-                    bot,
-                    &format!("ls {i}"),
-                    &format!("out {i}"),
-                    &call.to_string(),
-                    "agent",
-                )
-                .await
-                .unwrap();
+            let call = json!({"command": format!("ls {i}")});
+            agent_step(&store, chat.id, bot, call, &format!("out {i}")).await;
         }
         // Чужой шаг — просто сообщение участника, без вывода.
-        let foreign = json!({"name": "shell", "arguments": {"command": "pwd"}});
-        store
-            .send_step(
-                chat.id,
-                alice,
-                "pwd",
-                "/secret",
-                &foreign.to_string(),
-                "agent",
-            )
-            .await
-            .unwrap();
+        agent_step(&store, chat.id, alice, json!({"command": "pwd"}), "/secret").await;
         let trigger = say(&store, chat.id, alice, "@bot дальше").await;
 
         let ctx = build_context(&store, chat.id, bot, trigger.id, true)
@@ -301,18 +282,8 @@ mod tests {
         let bot = human(&store, "bot").await;
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let source = say(&store, chat.id, alice, "Нужен новый API").await;
-        let (thread, first) = store
-            .start_thread(
-                chat.id,
-                source.id,
-                "API заказов",
-                "@alice какие поля?",
-                "",
-                bot,
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let (thread, first) =
+            start_thread(&store, source.id, bot, "API заказов", "@alice какие поля?").await;
         let trigger = say(&store, thread.id, alice, "id и сумма").await;
         let ctx = build_context(&store, thread.id, bot, trigger.id, true)
             .await
@@ -335,10 +306,7 @@ mod tests {
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let big = "x".repeat(BUDGET_CHARS / 3);
         for i in 0..5 {
-            store
-                .send_message(chat.id, alice, &format!("{i}{big}"), "", None, None)
-                .await
-                .unwrap();
+            say(&store, chat.id, alice, &format!("{i}{big}")).await;
         }
         let trigger = say(&store, chat.id, alice, "@bot итог?").await;
         let ctx = build_context(&store, chat.id, bot, trigger.id, true)
@@ -358,11 +326,8 @@ mod tests {
         let alice = human(&store, "alice").await;
         let bot = human(&store, "bot").await;
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
-        let call = json!({"name": "shell", "arguments": {"command": "make", "station": "ws-3"}});
-        store
-            .send_step(chat.id, bot, "ws-3$ make", "ok", &call.to_string(), "agent")
-            .await
-            .unwrap();
+        let call = json!({"command": "make", "station": "ws-3"});
+        agent_step(&store, chat.id, bot, call, "ok").await;
         let trigger = say(&store, chat.id, alice, "@bot дальше").await;
         // Нативный режим: станция — в аргументах вызова.
         let ctx = build_context(&store, chat.id, bot, trigger.id, true)

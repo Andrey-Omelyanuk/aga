@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::chat::{ChatStore, Message};
+use crate::chat::{Chat, ChatStore, Message, NewMessage};
 use crate::platform::{LlmConnectionSpec, PlatformStore};
 
 thread_local! {
@@ -113,17 +113,58 @@ pub async fn use_llm(platform: &PlatformStore, name: &str, api_url: String) {
 
 /// Завести человека; возвращает его id.
 pub async fn human(chat: &ChatStore, name: &str) -> i64 {
-    chat.insert_user(name, "human", false, None, None)
-        .await
-        .unwrap()
+    chat.insert_user(name, "human", false, None).await.unwrap()
 }
 
 /// Сообщение `body` от `author` в чат `chat_id`.
 pub async fn say(chat: &ChatStore, chat_id: i64, author: i64, body: &str) -> Message {
-    chat.send_message(chat_id, author, body, "", None, None)
+    chat.send_message(chat_id, author, body)
         .await
         .unwrap()
         .unwrap()
+}
+
+/// Сообщение `body`, которое агент пользователя `author` пишет от его имени.
+pub async fn agent_says(chat: &ChatStore, chat_id: i64, author: i64, body: &str) -> Message {
+    let message = NewMessage {
+        by_agent: true,
+        ..body.into()
+    };
+    let sent = chat.send_message(chat_id, author, message).await;
+    sent.unwrap().unwrap()
+}
+
+/// Шаг работы агента пользователя `author`: вызов `shell` и его вывод.
+pub async fn agent_step(
+    chat: &ChatStore,
+    chat_id: i64,
+    author: i64,
+    arguments: Value,
+    output: &str,
+) -> Message {
+    let station = arguments["station"].as_str();
+    let command = arguments["command"].as_str().unwrap();
+    let step = NewMessage {
+        body: &station.map_or(command.into(), |ws| format!("{ws}$ {command}")),
+        hidden: output,
+        by_agent: true,
+        tool_call: Some(&json!({"name": "shell", "arguments": arguments}).to_string()),
+        ..Default::default()
+    };
+    let sent = chat.send_message(chat_id, author, step).await;
+    sent.unwrap().unwrap()
+}
+
+/// Нить от сообщения с заголовком `title` и первым сообщением `body`.
+pub async fn start_thread(
+    chat: &ChatStore,
+    message: i64,
+    author: i64,
+    title: &str,
+    body: &str,
+) -> (Chat, Message) {
+    let started = chat.start_thread(message, title, body, "", author).await;
+    started.unwrap().unwrap()
 }
 
 #[test]

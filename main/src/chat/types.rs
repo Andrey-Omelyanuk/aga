@@ -1,4 +1,4 @@
-//! Типы модели чата: пользователи, чаты, сообщения, артефакты, станции,
+//! Типы модели чата: пользователи, чаты, сообщения, станции,
 //! команды чата и ошибки сессий и станций. Поведение (`impl ChatStore`) — в соседних
 //! файлах модуля, по доменам.
 //!
@@ -6,7 +6,7 @@
 //!
 //! `messages.kind` — `text` или `step` (шаг работы агента: тело —
 //! команда/вызов, `hidden` — вывод, `messages.tool_call` — вызов JSON-ом
-//! `{"name","arguments"}`; `ChatStore::send_step`). Шаги никого не вызывают; по
+//! `{"name","arguments"}`). Шаги никого не вызывают; по
 //! ним контекст восстанавливает прошлые вызовы агента.
 
 use chrono::{DateTime, Utc};
@@ -81,18 +81,27 @@ pub struct ChatUser {
     pub kind: String,
     pub is_super_user: bool,
     pub sso_subject: Option<String>,
-    pub role: Option<String>,
     pub active: bool,
     pub created_at: DateTime<Utc>,
 }
 
-/// Отказ в заведении бота.
+/// Отказ в заведении пользователя.
 #[derive(Debug, thiserror::Error)]
 pub enum UserError {
     #[error("имя занято другим пользователем")]
     NameTaken,
     #[error("база данных: {0}")]
-    Db(#[from] sqlx::Error),
+    Db(sqlx::Error),
+}
+
+/// Уникально у пользователя только имя.
+impl From<sqlx::Error> for UserError {
+    fn from(e: sqlx::Error) -> Self {
+        match e.as_database_error() {
+            Some(db) if db.is_unique_violation() => Self::NameTaken,
+            _ => Self::Db(e),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -110,8 +119,7 @@ pub struct Chat {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub state: String,
-    /// Проект корневого чата-сессии (в БД живёт в `sessions`). У нитей
-    /// — 0. Станции у сессии нет: станции под работу занимают агенты.
+    /// Проект чата (в БД — у сессии корневого чата).
     pub project_id: i64,
 }
 
@@ -121,10 +129,7 @@ pub struct Message {
     pub chat_id: i64,
     pub parent_id: Option<i64>,
     pub author_id: i64,
-    pub shared_by_id: Option<i64>,
-    pub share_of_id: Option<i64>,
     pub created_at: DateTime<Utc>,
-    pub last_message_id: Option<i64>,
     /// Заголовок нити: задаётся на первом сообщении нити при её начале.
     /// Обычные сообщения заголовка не несут.
     pub title: Option<String>,
@@ -148,14 +153,31 @@ pub struct Message {
     pub tool_call: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
-pub struct Artifact {
-    pub id: i64,
-    pub message_id: i64,
-    pub kind: String,
-    pub title: Option<String>,
-    pub content: String,
-    pub created_at: DateTime<Utc>,
+/// Сообщение для отправки. Просто текст человека — `"текст".into()`, остальное
+/// задаётся полями поверх `..Default::default()`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewMessage<'a> {
+    pub body: &'a str,
+    pub hidden: &'a str,
+    /// Сообщение, на которое это отвечает.
+    pub parent_id: Option<i64>,
+    /// Пишет агент, а не человек (`origin`).
+    pub by_agent: bool,
+    /// Вызов инструмента JSON-ом: с ним сообщение — шаг работы (`kind`).
+    pub tool_call: Option<&'a str>,
+    /// Заголовок нити — у её первого сообщения.
+    pub title: Option<&'a str>,
+    /// Сообщение, от которого началась нить, — у копии из нити в родителе.
+    pub thread_of_id: Option<i64>,
+}
+
+impl<'a> From<&'a str> for NewMessage<'a> {
+    fn from(body: &'a str) -> Self {
+        Self {
+            body,
+            ..Self::default()
+        }
+    }
 }
 
 /// Станция (воркстейшн): под/контейнер. Держателя и гостей нет; агент-админ

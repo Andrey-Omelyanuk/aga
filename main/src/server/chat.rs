@@ -1,5 +1,5 @@
 //! Модель чата: пользователи (`/users`, `/users/me`), connection-JWT
-//! Centrifugo, чаты, сообщения и команды, нити, шаринг, артефакты.
+//! Centrifugo, чаты, сообщения и команды, нити.
 
 use axum::{
     extract::{Path, State},
@@ -9,9 +9,10 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use super::{can_read, can_write, publish_lifecycle, ActiveUser, Admin, AppError, AppState, User};
+use super::{can_write, publish_lifecycle, ActiveUser, Admin, AppError, AppState, User};
 use crate::chat::{
-    parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, SessionError, UserError,
+    parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, NewMessage, SessionError,
+    UserError,
 };
 
 // === Модель чата ===
@@ -228,7 +229,7 @@ pub(super) async fn list_chats(
     User(user_id): User,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ChatListItem>>, AppError> {
-    let chats = state.chat_store.list_chats_for_user(user_id).await?;
+    let chats = state.chat_store.list_chats().await?;
     let mut last = state.chat_store.last_messages().await?;
     let unread = state.chat_store.unread_counts(user_id).await?;
     let activity = Activity::load(&state).await?;
@@ -314,15 +315,10 @@ pub(super) async fn get_chat(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    if !can_read(&state, id, user_id).await {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
     let activity = Activity::load(&state).await?;
     match chat_detail(&state, &activity, id).await {
         Some(mut detail) => {
-            // Закрытый чат не пишет никто, даже админ (см. `insert_message`).
-            let open = detail["chat"]["state"] == "OPEN";
-            detail["can_write"] = (open && can_write(&state, id, user_id).await).into();
+            detail["can_write"] = can_write(&state, id, user_id).await.into();
             Ok(Json(detail))
         }
         None => Err(StatusCode::NOT_FOUND.into()),
@@ -339,18 +335,6 @@ async fn chat_detail(
 ) -> Option<serde_json::Value> {
     let chat = state.chat_store.get_chat(chat_id).await.ok()?;
     let messages = state.chat_store.list_messages(chat_id).await.ok()?;
-    // Артефакты — в сообщения детали (`messages[].artifacts`), одним запросом
-    // на чат: веб-клиент не запрашивает их по сообщению.
-    let mut artifacts: std::collections::HashMap<i64, Vec<crate::chat::Artifact>> =
-        std::collections::HashMap::new();
-    for art in state
-        .chat_store
-        .list_chat_artifacts(chat_id)
-        .await
-        .unwrap_or_default()
-    {
-        artifacts.entry(art.message_id).or_default().push(art);
-    }
     // Файлы, прикреплённые к сообщениям (`messages[].files`): файлы чата
     // лежат в его корне, нити делят их с корнем.
     let mut files: std::collections::HashMap<i64, Vec<crate::chat::FileEntry>> =
@@ -369,9 +353,6 @@ async fn chat_detail(
         .into_iter()
         .map(|m| {
             let mut v = serde_json::to_value(&m).unwrap_or_default();
-            if let Some(list) = artifacts.remove(&m.id) {
-                v["artifacts"] = serde_json::to_value(list).unwrap_or_default();
-            }
             if let Some(list) = files.remove(&m.id) {
                 v["files"] = serde_json::to_value(list).unwrap_or_default();
             }
@@ -491,47 +472,28 @@ pub(super) async fn send_message(
         return Err(StatusCode::FORBIDDEN.into());
     }
 
-    // Команда — обычное сообщение с дополнительной реакцией.
+    let new = NewMessage {
+        hidden: &hidden_from_shortcuts(&state, &payload.body).await,
+        parent_id: payload.parent_id,
+        ..payload.body.as_str().into()
+    };
+    let sent = state.chat_store.send_message(chat_id, user_id, new).await?;
+    let message = sent.ok_or(StatusCode::BAD_REQUEST)?;
+    // Команда — обычное сообщение с дополнительной реакцией: чужой чат `#end`
+    // не закрывает, но сообщением остаётся.
     if parse_command(&payload.body) == Some(ChatCommand::End) {
-        let is_super = state
-            .chat_store
-            .is_super_user(user_id)
-            .await
-            .unwrap_or(false);
-        let is_owner = state
-            .chat_store
-            .is_owner(chat_id, user_id)
-            .await
-            .unwrap_or(false);
-        if is_super || is_owner {
-            state.chat_store.close_chat(chat_id).await?;
+        match state.chat_store.close_session(chat_id, user_id).await {
+            Ok(()) | Err(SessionError::Forbidden) => {}
+            Err(e) => return Err(AppError::internal(e)),
         }
     }
-
-    let hidden = hidden_from_shortcuts(&state, &payload.body).await;
-    if let Some(message) = state
-        .chat_store
-        .send_message(
-            chat_id,
-            user_id,
-            &payload.body,
-            &hidden,
-            payload.parent_id,
-            None,
-        )
-        .await?
-    {
-        // Чат не знает про агентов: только публикует событие в каналы. Подписчик
-        // (`aga agent`) сам решает, запускать ли агента по привязке к автору.
-        state
-            .centrifuge
-            .publish_message(chat_id, message.id, user_id)
-            .await;
-
-        Ok(Json(SendMessageResponse { message }))
-    } else {
-        Err(StatusCode::BAD_REQUEST.into())
-    }
+    // Чат не знает про агентов: только публикует событие в каналы. Подписчик
+    // (`aga agent`) сам решает, запускать ли агента по привязке к автору.
+    state
+        .centrifuge
+        .publish_message(chat_id, message.id, user_id)
+        .await;
+    Ok(Json(SendMessageResponse { message }))
 }
 
 #[derive(Deserialize)]
@@ -563,14 +525,7 @@ pub(super) async fn start_message_thread(
     let hidden = hidden_from_shortcuts(&state, &payload.body).await;
     let Some((chat, message)) = state
         .chat_store
-        .start_thread(
-            origin.chat_id,
-            message_id,
-            &payload.title,
-            &payload.body,
-            &hidden,
-            user_id,
-        )
+        .start_thread(message_id, &payload.title, &payload.body, &hidden, user_id)
         .await?
     else {
         return Err(StatusCode::BAD_REQUEST.into());
@@ -620,60 +575,11 @@ pub(super) async fn post_message_to_parent(
 }
 
 pub(super) async fn list_chat_messages(
-    User(user_id): User,
+    _: User,
     Path(chat_id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<Message>>, AppError> {
-    if !can_read(&state, chat_id, user_id).await {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
     Ok(Json(state.chat_store.list_messages(chat_id).await?))
-}
-
-#[derive(Deserialize)]
-pub struct ShareRequest {
-    pub target_chat_id: i64,
-}
-
-pub(super) async fn share_message(
-    User(user_id): User,
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-    Json(payload): Json<ShareRequest>,
-) -> Result<Json<Message>, AppError> {
-    // Нужна видимость исходного сообщения.
-    let Some(original) = state.chat_store.get_message(id).await? else {
-        return Err(StatusCode::NOT_FOUND.into());
-    };
-    if !can_read(&state, original.chat_id, user_id).await {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    // Нужен доступ к целевому чату.
-    if !can_write(&state, payload.target_chat_id, user_id).await {
-        return Err(StatusCode::FORBIDDEN.into());
-    }
-    match state
-        .chat_store
-        .share_message(payload.target_chat_id, id, user_id)
-        .await?
-    {
-        Some(msg) => {
-            state
-                .centrifuge
-                .publish_message(msg.chat_id, msg.id, msg.author_id)
-                .await;
-            Ok(Json(msg))
-        }
-        None => Err(StatusCode::BAD_REQUEST.into()),
-    }
-}
-
-pub(super) async fn message_artifacts(
-    _: User,
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-) -> Result<Json<Vec<crate::chat::Artifact>>, AppError> {
-    Ok(Json(state.chat_store.list_artifacts(id).await?))
 }
 
 /// Скрытая часть сообщения из сокращений: каждое слово `/имя` в тексте

@@ -51,10 +51,7 @@ fn last_restart(runtime: &AgentRuntime) -> String {
 /// Бот с агентом-админом в команде проекта чата: он ответит в этом чате.
 pub(super) async fn admin_agent(runtime: &AgentRuntime, chat_id: i64, name: &str) -> i64 {
     let (chat, platform) = (&runtime.chat_store, &runtime.platform);
-    let user = chat
-        .insert_user(name, "bot", false, None, None)
-        .await
-        .unwrap();
+    let user = chat.insert_user(name, "bot", false, None).await.unwrap();
     let agent = platform.create_agent(&spec(user)).await.unwrap();
     platform.set_agent_admin(agent, true).await.unwrap();
     let project = project_of(chat, chat_id).await;
@@ -644,7 +641,7 @@ async fn ordinary_agent_sees_names_of_admin_agents_who_will_answer_in_this_chat(
     let off = platform.agent_for_user(off).await.unwrap().unwrap();
     platform.set_agent_enabled(off.id, false).await.unwrap();
     let stranger = chat
-        .insert_user("stranger", "bot", false, None, None)
+        .insert_user("stranger", "bot", false, None)
         .await
         .unwrap();
     let agent = platform.create_agent(&spec(stranger)).await.unwrap();

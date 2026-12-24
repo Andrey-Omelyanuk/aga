@@ -10,7 +10,6 @@ CREATE TABLE IF NOT EXISTS chat_users (
     kind TEXT NOT NULL DEFAULT 'human',
     is_super_user INTEGER NOT NULL DEFAULT 0,
     sso_subject TEXT,
-    role TEXT,
     -- Деактивированный (0) входит и читает, но никуда не пишет.
     active INTEGER NOT NULL DEFAULT 1,
     -- Локальный вход: хеш пароля (у людей, не у ботов).
@@ -48,7 +47,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id),
     project_id INTEGER NOT NULL,
     owner_id INTEGER NOT NULL REFERENCES chat_users(id),
-    result_id INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     closed_at DATETIME
 );
@@ -64,10 +62,7 @@ CREATE TABLE IF NOT EXISTS messages (
     chat_id INTEGER NOT NULL REFERENCES chats(id),
     parent_id INTEGER,
     author_id INTEGER NOT NULL,
-    shared_by_id INTEGER,
-    share_of_id INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    last_message_id INTEGER,
     -- Заголовок нити — на её первом сообщении.
     title TEXT,
     -- Отправленное из нити в родителя: сообщение-источник.
@@ -81,16 +76,6 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id);
 CREATE INDEX IF NOT EXISTS idx_messages_parent ON messages(parent_id);
-
-CREATE TABLE IF NOT EXISTS artifacts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    message_id INTEGER NOT NULL REFERENCES messages(id),
-    kind TEXT NOT NULL,
-    title TEXT,
-    content TEXT NOT NULL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_artifacts_message ON artifacts(message_id);
 
 -- До какого сообщения корневой чат прочитан пользователем.
 CREATE TABLE IF NOT EXISTS chat_reads (

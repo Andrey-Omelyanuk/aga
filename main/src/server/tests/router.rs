@@ -92,7 +92,7 @@ async fn every_route_except_auth_and_healthz_requires_token() {
     let none = HeaderMap::new();
     for uri in [
         "/trace/some-task",
-        "/messages/1/artifacts",
+        "/chats/1",
         "/projects",
         "/llms",
         "/mcp-servers",
@@ -107,12 +107,10 @@ async fn every_route_except_auth_and_healthz_requires_token() {
     assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
     let (status, _) = get("/no-such-route", &none, &state).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // С токеном трасса и артефакты доступны (здесь — 404: их нет).
+    // С токеном трасса доступна (здесь — 404: её нет).
     let alice = alice();
     let (status, _) = get("/trace/some-task", &alice, &state).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = get("/messages/1/artifacts", &alice, &state).await;
-    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]

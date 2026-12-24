@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::stations::RuntimeStations;
 use super::{resolve_agent, AgentRuntime, Job};
 use crate::agent::{Agent, AgentOutcome, Step, StepSender, ThreadStarter};
+use crate::chat::NewMessage;
 
 impl AgentRuntime {
     /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
@@ -101,10 +102,6 @@ impl AgentRuntime {
         let Some(reply_id) = self.say(job, &text).await else {
             return false;
         };
-        let _ = self
-            .chat_store
-            .add_artifact(reply_id, "result", Some("Ответ агента"), &text)
-            .await;
         self.centrifuge
             .publish_message(job.chat_id, reply_id, job.author_id)
             .await;
@@ -115,8 +112,12 @@ impl AgentRuntime {
     /// чат его не принял. Событие публикует вызывающий — после того, как
     /// запишет связанное с сообщением.
     async fn say(&self, job: &Job, text: &str) -> Option<i64> {
+        let message = NewMessage {
+            by_agent: true,
+            ..text.into()
+        };
         self.chat_store
-            .send_message_with_origin(job.chat_id, job.author_id, text, "", None, None, "agent")
+            .send_message(job.chat_id, job.author_id, message)
             .await
             .ok()
             .flatten()
@@ -135,27 +136,15 @@ impl AgentRuntime {
         let (chat_id, author_id) = (job.chat_id, job.author_id);
         let poster = tokio::spawn(async move {
             while let Some(step) = rx.recv().await {
-                let sent = match &step.tool_call {
-                    Some(call) => {
-                        chat_store
-                            .send_step(
-                                chat_id,
-                                author_id,
-                                &step.body,
-                                &truncate_output(&step.hidden),
-                                &call.to_string(),
-                                "agent",
-                            )
-                            .await
-                    }
-                    None => {
-                        chat_store
-                            .send_message_with_origin(
-                                chat_id, author_id, &step.body, "", None, None, "agent",
-                            )
-                            .await
-                    }
+                let call = step.tool_call.as_ref().map(ToString::to_string);
+                let message = NewMessage {
+                    body: &step.body,
+                    hidden: &truncate_output(&step.hidden),
+                    by_agent: true,
+                    tool_call: call.as_deref(),
+                    ..Default::default()
                 };
+                let sent = chat_store.send_message(chat_id, author_id, message).await;
                 if let Ok(Some(step)) = sent {
                     centrifuge
                         .publish_message(chat_id, step.id, author_id)
@@ -231,7 +220,7 @@ impl AgentRuntime {
             let centrifuge = centrifuge.clone();
             Box::pin(async move {
                 match chat_store
-                    .start_thread(chat_id, trigger_id, &title, &message, "", author_id)
+                    .start_thread(trigger_id, &title, &message, "", author_id)
                     .await
                 {
                     Ok(Some((thread, first))) => {

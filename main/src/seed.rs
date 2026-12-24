@@ -14,8 +14,8 @@
 //! прежние репозитории вместе с БД); агенты на ботах `coder` (скиллы
 //! `git-workflow`/`ui-review`) и `reviewer` (`code-review`) и агент-замена
 //! alice — выключен; станции ws-1 (описание, alice выдана папка
-//! `/work/project`) и ws-2 (ботов команды `opencode`), сессия проекта с тредом
-//! и артефактом, чат проекта mobile с share, выполненная задача с trace-записями +
+//! `/work/project`) и ws-2 (ботов команды `opencode`), сессия проекта с тредом,
+//! чат проекта mobile, выполненная задача с trace-записями +
 //! pending human-запрос). Семантика — полный сброс: все таблицы очищаются
 //! (`db::clear`), счётчики id сбрасываются — ID стабильны между запусками. Seed создаёт и подключения к LLM: дефолтное
 //! `opencode-go` (OpenCode Go, `deepseek-v4.1-flash`; ключ админ вводит на
@@ -31,7 +31,7 @@
 //! `infra/k8s/core/keycloak-realm.json` — при включённом SSO вход через
 //! Keycloak находит именно их; `coder`/`reviewer` — боты aga.
 
-use crate::chat::{ChatStore, USER_HUMAN};
+use crate::chat::{ChatStore, NewMessage, USER_HUMAN};
 use crate::platform::{Actor, AgentSpec, CapabilityKind, PlatformStore};
 use crate::trace::TraceStore;
 
@@ -40,6 +40,10 @@ use crate::trace::TraceStore;
 /// (Settings → Privacy).
 const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go/openai/v1";
 const OPENCODE_GO_MODEL: &str = "deepseek-v4.1-flash";
+
+/// Сообщения сессии backend: задача ревьюеру и его ответ.
+const TASK: &str = "@reviewer проверь пул-реквест #42 в ветке feature/auth /review";
+const REVIEW: &str = "Ревью сделал: конфликт в auth.rs, тесты проваливаются.";
 
 /// Тестовый набор: очищает БД и восстанавливает детерминированную фикстуру
 /// (фиксированные ID) для демо и отладки. Запуск — `aga seed` (см. main.rs),
@@ -66,7 +70,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // infra/k8s/core/keycloak-realm.json) — если включён опциональный SSO, вход
     // через Keycloak находит этих же юзеров. coder/reviewer — боты: их заводит
     // админ прямо в aga, входа у них нет; агента на боте настраивает админ.
-    chat.insert_user("anonymous", "anonymous", true, None, None)
+    chat.insert_user("anonymous", "anonymous", true, None)
         .await?;
     let alice = chat
         .insert_user(
@@ -74,7 +78,6 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             USER_HUMAN,
             false,
             Some("1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a"),
-            Some("participant"),
         )
         .await?;
     let bob = chat
@@ -83,7 +86,6 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             USER_HUMAN,
             true, // admin в Keycloak (realmRoles: admin + participant)
             Some("2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b"),
-            Some("participant"),
         )
         .await?;
     chat.set_user_password(alice, &crate::auth::hash_password("alice-pass"))
@@ -337,39 +339,30 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .send_message(
             session.id,
             alice,
-            "@reviewer проверь пул-реквест #42 в ветке feature/auth /review",
-            &review_note,
-            None,
-            None,
+            NewMessage {
+                hidden: &review_note,
+                ..TASK.into()
+            },
         )
         .await?
         .ok_or("message failed")?;
     // Ответ агента в фикстуре: от имени reviewer (к нему привязан агент),
     // origin='agent' — как это делает рантайм, а не человек.
     let review_msg = chat
-        .send_message_with_origin(
+        .send_message(
             session.id,
             reviewer,
-            "Ревью сделал: конфликт в auth.rs, тесты проваливаются — см. артефакт.",
-            "",
-            Some(task_msg.id),
-            None,
-            "agent",
+            NewMessage {
+                parent_id: Some(task_msg.id),
+                by_agent: true,
+                ..REVIEW.into()
+            },
         )
         .await?
         .ok_or("message failed")?;
-    chat.add_artifact(
-        review_msg.id,
-        "review",
-        Some("review.md"),
-        "# Ревью PR #42\n- конфликт в auth.rs\n- тесты: 2 падают",
-    )
-    .await?;
-
     // Тред в сессии: нить от сообщения ревью, заголовок на первом сообщении.
     let (thread, _first) = chat
         .start_thread(
-            session.id,
             review_msg.id,
             "Обсуждение ревью",
             "Что именно падает в тестах?",
@@ -378,31 +371,16 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
         .ok_or("thread failed")?;
-    chat.send_message(
-        thread.id,
-        bob,
-        "Гоняю run-tests, приложу вывод.",
-        "",
-        None,
-        None,
-    )
-    .await?;
-
-    chat.send_message(session.id, bob, "Отправил фикс в ветку.", "", None, None)
+    chat.send_message(thread.id, bob, "Гоняю run-tests, приложу вывод.")
         .await?;
 
-    // --- Чат второго проекта команды с зашаренным сообщением.
+    chat.send_message(session.id, bob, "Отправил фикс в ветку.")
+        .await?;
+
+    // --- Чат второго проекта команды.
     let mobile = chat.open_session(p2, Some("Мобильный клиент"), bob).await?;
-    chat.send_message(
-        mobile.id,
-        bob,
-        "Привет! Кто возьмёт мобильный клиент?",
-        "",
-        None,
-        None,
-    )
-    .await?;
-    chat.share_message(mobile.id, review_msg.id, bob).await?;
+    chat.send_message(mobile.id, bob, "Привет! Кто возьмёт мобильный клиент?")
+        .await?;
 
     // --- Трассировка: выполненная задача + pending human-запрос.
     trace.create_task("seed-task-001", "dev").await?;

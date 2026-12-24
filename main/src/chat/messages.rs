@@ -3,7 +3,7 @@
 //! `start_thread` создаёт чат-нить с `start_message_id` (сообщение, от которого
 //! началась нить) и первым сообщением с `title` — заголовком нити (у самого
 //! чата-нити `title` не хранится). От одного сообщения можно начать сколько
-//! угодно нитей. `list_chats_for_user` отдаёт только корневые чаты (нити в
+//! угодно нитей. `list_chats` отдаёт только корневые чаты (нити в
 //! список не попадают — они свёрнуты у сообщения в родителе); деталь `GET
 //! /chats/:id` несёт `threads` рекурсивно
 //! (`chat`+`messages`+`participants`+`threads`). `post_to_parent` кладёт в
@@ -18,83 +18,33 @@
 //! → configmap `aga-env` стенда). Корневые чаты не ограничены. Это
 //! предохранитель от бесконечных переписок участников (в том числе агентов).
 
+use super::chats::add_participant;
 use super::*;
 
 impl ChatStore {
+    /// Отправить сообщение: обычное, ответ, шаг агента. Чат закрыт, его нет или
+    /// нить заполнена — None.
     pub async fn send_message(
         &self,
         chat_id: i64,
         author_id: i64,
-        body: &str,
-        hidden: &str,
-        parent_id: Option<i64>,
-        last_message_id: Option<i64>,
+        message: impl Into<NewMessage<'_>>,
     ) -> Result<Option<Message>, sqlx::Error> {
-        self.send_message_with_origin(
-            chat_id,
-            author_id,
-            body,
-            hidden,
-            parent_id,
-            last_message_id,
-            "user",
-        )
-        .await
-    }
-
-    /// Сообщение с указанным источником (`origin`): чат его не интерпретирует —
-    /// пишет как есть. HTTP-путь (набор человеком) идёт с 'user'; ответ
-    /// агент-процесса пишется с 'agent' (см. `runtime.rs`), чтобы подписчик не
-    /// реагировал на нечеловеческие записи.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn send_message_with_origin(
-        &self,
-        chat_id: i64,
-        author_id: i64,
-        body: &str,
-        hidden: &str,
-        parent_id: Option<i64>,
-        last_message_id: Option<i64>,
-        origin: &str,
-    ) -> Result<Option<Message>, sqlx::Error> {
-        self.insert_message(
-            chat_id,
-            author_id,
-            body,
-            hidden,
-            parent_id,
-            last_message_id,
-            origin,
-            KIND_TEXT,
-            None,
-        )
-        .await
-    }
-
-    /// Шаг работы с инструментом: тело — команда, скрытая часть — вывод,
-    /// `tool_call` — вызов JSON-ом (по нему контекст агента восстанавливает
-    /// его прошлые вызовы).
-    pub async fn send_step(
-        &self,
-        chat_id: i64,
-        author_id: i64,
-        body: &str,
-        hidden: &str,
-        tool_call: &str,
-        origin: &str,
-    ) -> Result<Option<Message>, sqlx::Error> {
-        self.insert_message(
-            chat_id,
-            author_id,
-            body,
-            hidden,
-            None,
-            None,
-            origin,
-            KIND_STEP,
-            Some(tool_call),
-        )
-        .await
+        let message = message.into();
+        let Some(chat) = self.get_chat(chat_id).await? else {
+            return Ok(None);
+        };
+        if chat.state != "OPEN" || self.thread_full(&chat).await? {
+            return Ok(None);
+        }
+        let mut db = self.pool.acquire().await?;
+        let id = insert(&mut db, chat_id, author_id, &message).await?;
+        drop(db);
+        self.touch(&chat).await?;
+        if message.tool_call.is_none() {
+            self.title_from_message(&chat, message.body).await?;
+        }
+        self.get_message(id).await
     }
 
     /// Нить заполнена (`max_thread_messages()`) — новые сообщения не принимаются.
@@ -110,62 +60,11 @@ impl ChatStore {
         Ok(count >= max_thread_messages())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn insert_message(
-        &self,
-        chat_id: i64,
-        author_id: i64,
-        body: &str,
-        hidden: &str,
-        parent_id: Option<i64>,
-        last_message_id: Option<i64>,
-        origin: &str,
-        kind: &str,
-        tool_call: Option<&str>,
-    ) -> Result<Option<Message>, sqlx::Error> {
-        let chat = self.get_chat(chat_id).await?;
-        let Some(chat) = chat else { return Ok(None) };
-        if chat.state != "OPEN" || self.thread_full(&chat).await? {
-            return Ok(None);
-        }
-
-        let last: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(id) FROM messages WHERE chat_id = ?")
-                .bind(chat_id)
-                .fetch_one(&self.pool)
-                .await?;
-
-        let result = sqlx::query(
-            "INSERT INTO messages (chat_id, parent_id, author_id, last_message_id, body, hidden, origin, kind, tool_call) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(chat_id)
-        .bind(parent_id)
-        .bind(author_id)
-        .bind(last.or(last_message_id))
-        .bind(body)
-        .bind(hidden)
-        .bind(origin)
-        .bind(kind)
-        .bind(tool_call)
-        .execute(&self.pool)
-        .await?;
-        let msg_id = result.last_insert_rowid();
-
-        self.touch(&chat).await?;
-        if kind != KIND_STEP {
-            self.title_from_message(&chat, body).await?;
-        }
-
-        self.get_message(msg_id).await
-    }
-
     pub async fn get_message(&self, id: i64) -> Result<Option<Message>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, chat_id, parent_id, author_id, shared_by_id, share_of_id, created_at, last_message_id, title, thread_of_id, body, hidden, origin, kind, tool_call FROM messages WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM messages WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// Наибольший id сообщения во всех чатах (0 — сообщений нет). Агент-рантайм
@@ -208,12 +107,10 @@ impl ChatStore {
     }
 
     pub async fn list_messages(&self, chat_id: i64) -> Result<Vec<Message>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, chat_id, parent_id, author_id, shared_by_id, share_of_id, created_at, last_message_id, title, thread_of_id, body, hidden, origin, kind, tool_call FROM messages WHERE chat_id = ? ORDER BY created_at, id",
-        )
-        .bind(chat_id)
-        .fetch_all(&self.pool)
-        .await
+        sqlx::query_as("SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at, id")
+            .bind(chat_id)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Начать нить от сообщения: дочерний чат с привязкой к сообщению
@@ -223,67 +120,48 @@ impl ChatStore {
     /// Первое сообщение нити отвечает на сообщение-источник (`parent_id`).
     pub async fn start_thread(
         &self,
-        parent_chat_id: i64,
         message_id: i64,
         title: &str,
         body: &str,
         hidden: &str,
         author_id: i64,
     ) -> Result<Option<(Chat, Message)>, sqlx::Error> {
-        let parent = self.get_chat(parent_chat_id).await?;
-        let Some(parent) = parent else {
+        let Some(origin) = self.get_message(message_id).await? else {
+            return Ok(None);
+        };
+        let Some(parent) = self.get_chat(origin.chat_id).await? else {
             return Ok(None);
         };
         if parent.state != "OPEN" || parent.level + 1 > max_chat_level() {
             return Ok(None);
         }
-        let origin = self.get_message(message_id).await?;
-        let Some(origin) = origin else {
-            return Ok(None);
-        };
-        if origin.chat_id != parent_chat_id {
-            return Ok(None);
-        }
 
         let mut tx = self.pool.begin().await?;
-        let result = sqlx::query(
-            "INSERT INTO chats (root_id, parent_id, level, title, start_message_id, created_by_id) VALUES (?, ?, ?, NULL, ?, ?)",
+        let thread_id = sqlx::query(
+            "INSERT INTO chats (root_id, parent_id, level, start_message_id, created_by_id) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(parent.root_id)
-        .bind(parent_chat_id)
+        .bind(parent.id)
         .bind(parent.level + 1)
         .bind(message_id)
         .bind(author_id)
         .execute(&mut *tx)
-        .await?;
-        let thread_id = result.last_insert_rowid();
-        self.add_participant_tx(&mut tx, thread_id, author_id)
-            .await?;
-
-        let first = sqlx::query(
-            "INSERT INTO messages (chat_id, parent_id, author_id, title, body, hidden) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(thread_id)
-        .bind(message_id)
-        .bind(author_id)
-        .bind(title)
-        .bind(body)
-        .bind(hidden)
-        .execute(&mut *tx)
-        .await?;
-        let first_id = first.last_insert_rowid();
-
+        .await?
+        .last_insert_rowid();
+        add_participant(&mut *tx, thread_id, author_id).await?;
+        let first = NewMessage {
+            body,
+            hidden,
+            title: Some(title),
+            parent_id: Some(message_id),
+            ..Default::default()
+        };
+        let first_id = insert(&mut tx, thread_id, author_id, &first).await?;
         tx.commit().await?;
         self.touch(&parent).await?;
-        let thread = self
-            .get_chat(thread_id)
-            .await?
-            .ok_or(sqlx::Error::RowNotFound)?;
-        let first_message = self
-            .get_message(first_id)
-            .await?
-            .ok_or(sqlx::Error::RowNotFound)?;
-        Ok(Some((thread, first_message)))
+        let thread = self.get_chat(thread_id).await?;
+        let first = self.get_message(first_id).await?;
+        Ok(thread.zip(first))
     }
 
     /// Отправить сообщение нити в родительский чат: оригинал остаётся в нити,
@@ -293,139 +171,48 @@ impl ChatStore {
         &self,
         thread_message_id: i64,
     ) -> Result<Option<Message>, sqlx::Error> {
-        let original = self.get_message(thread_message_id).await?;
-        let Some(original) = original else {
+        let Some(original) = self.get_message(thread_message_id).await? else {
             return Ok(None);
         };
         let thread = self.get_chat(original.chat_id).await?;
-        let Some(thread) = thread else {
+        let Some((parent_id, origin_id)) = thread.and_then(|t| t.parent_id.zip(t.start_message_id))
+        else {
             return Ok(None);
         };
-        let Some(parent_id) = thread.parent_id else {
-            return Ok(None);
+        let copy = NewMessage {
+            body: &original.body,
+            hidden: &original.hidden,
+            by_agent: original.origin == "agent",
+            title: original.title.as_deref(),
+            thread_of_id: Some(origin_id),
+            ..Default::default()
         };
-        let Some(origin_id) = thread.start_message_id else {
-            return Ok(None);
-        };
-        let parent = self.get_chat(parent_id).await?;
-        let Some(parent) = parent else {
-            return Ok(None);
-        };
-        if parent.state != "OPEN" || self.thread_full(&parent).await? {
-            return Ok(None);
-        }
-
-        let result = sqlx::query(
-            "INSERT INTO messages (chat_id, parent_id, author_id, title, thread_of_id, body, hidden, origin) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(parent_id)
-        .bind(original.author_id)
-        .bind(&original.title)
-        .bind(origin_id)
-        .bind(&original.body)
-        .bind(&original.hidden)
-        .bind(&original.origin)
-        .execute(&self.pool)
-        .await?;
-        let new_id = result.last_insert_rowid();
-
-        self.touch(&parent).await?;
-
-        self.get_message(new_id).await
+        self.send_message(parent_id, original.author_id, copy).await
     }
+}
 
-    /// Зашарить сообщение в целевой чат. Копия несёт тело целиком;
-    /// `share_of_id` всегда указывает на изначальный оригинал.
-    pub async fn share_message(
-        &self,
-        chat_id: i64,
-        message_id: i64,
-        shared_by_id: i64,
-    ) -> Result<Option<Message>, sqlx::Error> {
-        let original = self.get_message(message_id).await?;
-        let Some(original) = original else {
-            return Ok(None);
-        };
-
-        let target = self.get_chat(chat_id).await?;
-        let Some(target) = target else {
-            return Ok(None);
-        };
-        if target.state != "OPEN" || target.id == original.chat_id {
-            return Ok(None);
-        }
-
-        let share_of = original.share_of_id.unwrap_or(original.id);
-        let result = sqlx::query(
-            "INSERT INTO messages (chat_id, parent_id, author_id, shared_by_id, share_of_id, body, hidden, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(chat_id)
-        .bind(original.parent_id)
-        .bind(original.author_id)
-        .bind(shared_by_id)
-        .bind(share_of)
-        .bind(&original.body)
-        .bind(&original.hidden)
-        .bind(&original.origin)
-        .execute(&self.pool)
-        .await?;
-        let new_id = result.last_insert_rowid();
-
-        sqlx::query("UPDATE chats SET updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(chat_id)
-            .execute(&self.pool)
-            .await?;
-
-        self.get_message(new_id).await
-    }
-
-    /// Закрыть чат. Корневой чат каскадно закрывает всё дерево. Если корневой
-    /// чат — сессия воркстейшна, дополнительно освобождаем воркстейшн
-    /// (`current_session_id = NULL`) и отмечаем сессию закрытой (`closed_at`).
-    pub async fn add_artifact(
-        &self,
-        message_id: i64,
-        kind: &str,
-        title: Option<&str>,
-        content: &str,
-    ) -> Result<Artifact, sqlx::Error> {
-        let result = sqlx::query(
-            "INSERT INTO artifacts (message_id, kind, title, content) VALUES (?, ?, ?, ?)",
-        )
-        .bind(message_id)
-        .bind(kind)
-        .bind(title)
-        .bind(content)
-        .execute(&self.pool)
-        .await?;
-        let id = result.last_insert_rowid();
-        sqlx::query_as(
-            "SELECT id, message_id, kind, title, content, created_at FROM artifacts WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-    }
-
-    pub async fn list_artifacts(&self, message_id: i64) -> Result<Vec<Artifact>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, message_id, kind, title, content, created_at FROM artifacts WHERE message_id = ? ORDER BY id",
-        )
-        .bind(message_id)
-        .fetch_all(&self.pool)
-        .await
-    }
-
-    /// Артефакты всех сообщений чата одним запросом (деталь чата вкладывает их
-    /// в сообщения — без запроса на каждое сообщение).
-    pub async fn list_chat_artifacts(&self, chat_id: i64) -> Result<Vec<Artifact>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT a.id, a.message_id, a.kind, a.title, a.content, a.created_at
-             FROM artifacts a JOIN messages m ON m.id = a.message_id
-             WHERE m.chat_id = ? ORDER BY a.id",
-        )
-        .bind(chat_id)
-        .fetch_all(&self.pool)
-        .await
-    }
+/// Записать сообщение; возвращает его id.
+async fn insert(
+    db: &mut sqlx::SqliteConnection,
+    chat_id: i64,
+    author_id: i64,
+    message: &NewMessage<'_>,
+) -> Result<i64, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO messages (chat_id, parent_id, author_id, title, thread_of_id, body, hidden, \
+         origin, kind, tool_call) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(chat_id)
+    .bind(message.parent_id)
+    .bind(author_id)
+    .bind(message.title)
+    .bind(message.thread_of_id)
+    .bind(message.body)
+    .bind(message.hidden)
+    .bind(if message.by_agent { "agent" } else { "user" })
+    .bind(message.tool_call.map_or(KIND_TEXT, |_| KIND_STEP))
+    .bind(message.tool_call)
+    .execute(db)
+    .await?;
+    Ok(result.last_insert_rowid())
 }

@@ -52,6 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use super::projects::{log, refuse_frozen};
 use super::{can_write_project, Admin, AppError, AppState, User};
+use crate::chat::NewMessage;
 use crate::platform::{EnvError, Project, ProjectAction};
 
 #[derive(Deserialize)]
@@ -109,7 +110,7 @@ async fn notify_admin_agents(
     project_id: i64,
     actor: i64,
     what: &str,
-    origin: &str,
+    by_agent: bool,
 ) -> Notice {
     let agents = match state.platform.list_admin_agents().await {
         Ok(agents) if !agents.is_empty() => agents,
@@ -144,11 +145,11 @@ async fn notify_admin_agents(
             "@{name} {what} проекта «{project}» изменились — передай новые значения на станции \
              и перезапусти их (restart_station)."
         );
-        match state
-            .chat_store
-            .send_message_with_origin(chat, actor, &body, "", None, None, origin)
-            .await
-        {
+        let message = NewMessage {
+            by_agent,
+            ..body.as_str().into()
+        };
+        match state.chat_store.send_message(chat, actor, message).await {
             Ok(Some(msg)) => {
                 state.centrifuge.publish_message(chat, msg.id, actor).await;
                 // То же правило, по которому рантайм решает, отвечать ли агенту.
@@ -299,7 +300,7 @@ async fn change(
     value: Option<&str>,
     is_secret: bool,
     actor: i64,
-    origin: &str,
+    by_agent: bool,
 ) -> Result<Notice, AppError> {
     let store = &state.platform;
     let action = match value {
@@ -338,7 +339,7 @@ async fn change(
     } else {
         "переменные"
     };
-    Ok(notify_admin_agents(state, project_id, actor, what, origin).await)
+    Ok(notify_admin_agents(state, project_id, actor, what, by_agent).await)
 }
 
 /// Правка из интерфейса: переменную меняет член команды проекта (иначе 403),
@@ -355,7 +356,7 @@ async fn change_from_web(
     if !is_secret && !can_write_project(state, project_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    let notice = change(state, project_id, name, value, is_secret, user_id, "user").await?;
+    let notice = change(state, project_id, name, value, is_secret, user_id, false).await?;
     Ok(Json(EnvChanged { notice }))
 }
 
@@ -476,7 +477,7 @@ async fn change_from_station(
             "менять переменные проекта может только член его команды".into(),
         ));
     }
-    change(state, project, name, value, false, user_id, "agent").await?;
+    change(state, project, name, value, false, user_id, true).await?;
     Ok(())
 }
 

@@ -1,5 +1,9 @@
 use super::*;
 
+/// Чат с проектом: проект знает только сессия корневого чата.
+const SELECT_CHAT: &str =
+    "SELECT c.*, s.project_id FROM chats c JOIN sessions s ON s.chat_id = c.root_id";
+
 impl ChatStore {
     pub async fn is_owner(&self, chat_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
         let owner: Option<i64> = sqlx::query_scalar("SELECT created_by_id FROM chats WHERE id = ?")
@@ -10,111 +14,76 @@ impl ChatStore {
     }
 
     pub async fn get_chat(&self, id: i64) -> Result<Option<Chat>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
+        sqlx::query_as(&format!("{SELECT_CHAT} WHERE c.id = ?"))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
-    /// Список чатов для пользователя. Все участники видят все сессии
-    /// (персональной видимости нет), поэтому фильтра нет. В списке — только
-    /// корневые чаты: нити (дочерние чаты) живут внутри родителя, свёрнутые
-    /// у сообщения (см. историю message-threads).
-    pub async fn list_chats_for_user(&self, _user_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.root_id = c.id ORDER BY c.updated_at DESC",
-        )
+    /// Список чатов — одинаковый для всех: персональной видимости нет. В нём
+    /// только корневые чаты: нити (дочерние чаты) живут внутри родителя,
+    /// свёрнутые у сообщения.
+    pub async fn list_chats(&self) -> Result<Vec<Chat>, sqlx::Error> {
+        sqlx::query_as(&format!(
+            "{SELECT_CHAT} WHERE c.root_id = c.id ORDER BY c.updated_at DESC"
+        ))
         .fetch_all(&self.pool)
         .await
     }
 
     /// Дочерние чаты-нити, начатые в этом чате (прямые наследники).
     pub async fn list_threads(&self, parent_chat_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT c.id, c.root_id, c.parent_id, c.level, c.title, c.start_message_id, c.created_by_id, c.created_at, c.updated_at, c.state, COALESCE(s.project_id, 0) AS project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.id WHERE c.parent_id = ? ORDER BY c.id",
-        )
+        sqlx::query_as(&format!(
+            "{SELECT_CHAT} WHERE c.parent_id = ? ORDER BY c.id"
+        ))
         .bind(parent_chat_id)
         .fetch_all(&self.pool)
         .await
     }
 
-    pub(super) async fn add_participant_tx(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        chat_id: i64,
-        user_id: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT OR IGNORE INTO chat_participants (chat_id, chat_user_id) VALUES (?, ?)",
-        )
-        .bind(chat_id)
-        .bind(user_id)
-        .execute(&mut **tx)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn add_participant(&self, chat_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
-        let chat = self.get_chat(chat_id).await?;
-        let Some(chat) = chat else { return Ok(false) };
-        if chat.state != "OPEN" {
-            return Ok(false);
-        }
-        sqlx::query(
-            "INSERT OR IGNORE INTO chat_participants (chat_id, chat_user_id) VALUES (?, ?)",
-        )
-        .bind(chat_id)
-        .bind(user_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(true)
-    }
-
     /// Добавить участника, если его ещё нет.
     pub async fn ensure_participant(&self, chat_id: i64, user_id: i64) -> Result<(), sqlx::Error> {
-        self.add_participant(chat_id, user_id).await?;
-        Ok(())
+        add_participant(&self.pool, chat_id, user_id).await
     }
 
     pub async fn list_participants(&self, chat_id: i64) -> Result<Vec<ChatUser>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT u.id, u.name, u.kind, u.is_super_user, u.sso_subject, u.role, u.active, u.created_at \
-             FROM chat_participants p JOIN chat_users u ON u.id = p.chat_user_id WHERE p.chat_id = ? ORDER BY u.id",
+            "SELECT u.* FROM chat_participants p JOIN chat_users u ON u.id = p.chat_user_id \
+             WHERE p.chat_id = ? ORDER BY u.id",
         )
         .bind(chat_id)
         .fetch_all(&self.pool)
         .await
     }
 
-    pub async fn close_chat(&self, chat_id: i64) -> Result<bool, sqlx::Error> {
-        let chat = self.get_chat(chat_id).await?;
-        let Some(chat) = chat else { return Ok(false) };
-        if chat.root_id == chat.id {
-            sqlx::query("UPDATE chats SET state = 'CLOSED' WHERE root_id = ?")
-                .bind(chat.id)
-                .execute(&self.pool)
-                .await?;
-            self.close_session_if_any(chat.id).await?;
-        } else {
-            sqlx::query("UPDATE chats SET state = 'CLOSED' WHERE id = ?")
-                .bind(chat_id)
-                .execute(&self.pool)
-                .await?;
-        }
-        Ok(true)
-    }
-
-    /// Отметить сессию закрытой (если корневой чат — сессия). Вызывается при
-    /// закрытии корневого чата.
-    async fn close_session_if_any(&self, chat_id: i64) -> Result<(), sqlx::Error> {
+    /// Закрыть чат: корневой — вместе с нитями и своей сессией, нить — одну.
+    pub async fn close_chat(&self, chat_id: i64) -> Result<(), sqlx::Error> {
+        // У корневого чата `root_id` — он сам, у нити — чужой.
+        sqlx::query("UPDATE chats SET state = 'CLOSED' WHERE id = ? OR root_id = ?")
+            .bind(chat_id)
+            .bind(chat_id)
+            .execute(&self.pool)
+            .await?;
         sqlx::query(
-            "UPDATE sessions SET closed_at = CURRENT_TIMESTAMP WHERE chat_id = ? AND closed_at IS NULL",
+            "UPDATE sessions SET closed_at = CURRENT_TIMESTAMP \
+             WHERE chat_id = ? AND closed_at IS NULL",
         )
         .bind(chat_id)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
+}
+
+pub(super) async fn add_participant(
+    db: impl sqlx::SqliteExecutor<'_>,
+    chat_id: i64,
+    user_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT OR IGNORE INTO chat_participants (chat_id, chat_user_id) VALUES (?, ?)")
+        .bind(chat_id)
+        .bind(user_id)
+        .execute(db)
+        .await?;
+    Ok(())
 }

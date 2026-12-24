@@ -1,5 +1,6 @@
 use super::*;
-use crate::testing::{chat_store, human, say};
+use crate::testing::{agent_says, agent_step, chat_store, human, say, start_thread};
+use serde_json::json;
 
 #[test]
 fn parses_commands() {
@@ -33,12 +34,11 @@ async fn chatstore_opens_db() {
 #[tokio::test]
 async fn participant_sees_all_sessions() {
     let store = chat_store().await;
-    let participant = human(&store, "bob").await;
     let alice = human(&store, "alice").await;
     let carol = human(&store, "carol").await;
     let c1 = store.open_session(1, Some("s1"), alice).await.unwrap();
     let c2 = store.open_session(1, Some("s2"), carol).await.unwrap();
-    let chats = store.list_chats_for_user(participant).await.unwrap();
+    let chats = store.list_chats().await.unwrap();
     assert!(chats.iter().any(|c| c.id == c1.id));
     assert!(chats.iter().any(|c| c.id == c2.id));
 }
@@ -87,11 +87,7 @@ async fn thread_starts_from_message_with_title_on_first_message() {
     let (store, user) = chat_fixture().await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
     let msg = say(&store, root.id, user, "задача").await;
-    let (thread, first) = store
-        .start_thread(root.id, msg.id, "Обсуждение", "Что падает?", "", user)
-        .await
-        .unwrap()
-        .unwrap();
+    let (thread, first) = start_thread(&store, msg.id, user, "Обсуждение", "Что падает?").await;
     // Нить — дочерний чат, привязанный к сообщению; у самого чата-нити
     // заголовка нет.
     assert_eq!(thread.parent_id, Some(root.id));
@@ -105,63 +101,12 @@ async fn thread_starts_from_message_with_title_on_first_message() {
 }
 
 #[tokio::test]
-async fn one_message_spawns_several_threads() {
-    let (store, user) = chat_fixture().await;
-    let root = store.open_session(1, Some("s"), user).await.unwrap();
-    let msg = say(&store, root.id, user, "задача").await;
-    store
-        .start_thread(root.id, msg.id, "Разбор демо", "Первое.", "", user)
-        .await
-        .unwrap()
-        .unwrap();
-    store
-        .start_thread(root.id, msg.id, "Таймеры", "Второе.", "", user)
-        .await
-        .unwrap()
-        .unwrap();
-    let threads = store.list_threads(root.id).await.unwrap();
-    assert_eq!(threads.len(), 2);
-    assert!(threads.iter().all(|t| t.start_message_id == Some(msg.id)));
-    // Заголовки нитей — по своим первым сообщениям.
-    let mut titles: Vec<String> = Vec::new();
-    for t in &threads {
-        let first = &store.list_messages(t.id).await.unwrap()[0];
-        titles.push(first.title.clone().unwrap());
-    }
-    assert!(titles.contains(&"Разбор демо".to_string()));
-    assert!(titles.contains(&"Таймеры".to_string()));
-}
-
-#[tokio::test]
-async fn threads_not_listed_for_user() {
-    let (store, user) = chat_fixture().await;
-    let root = store.open_session(1, Some("s"), user).await.unwrap();
-    let other = store.open_session(1, Some("g"), user).await.unwrap();
-    let msg = say(&store, root.id, user, "задача").await;
-    store
-        .start_thread(root.id, msg.id, "Обсуждение", "Что падает?", "", user)
-        .await
-        .unwrap()
-        .unwrap();
-    let chats = store.list_chats_for_user(user).await.unwrap();
-    let ids: Vec<i64> = chats.iter().map(|c| c.id).collect();
-    // В списке — только корневые чаты, нитей нет.
-    assert!(ids.contains(&root.id));
-    assert!(ids.contains(&other.id));
-    assert_eq!(ids.len(), 2);
-}
-
-#[tokio::test]
 async fn post_to_parent_puts_copy_with_thread_link() {
     let (store, user) = chat_fixture().await;
     let other = human(&store, "alice").await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
     let msg = say(&store, root.id, user, "задача").await;
-    let (thread, _) = store
-        .start_thread(root.id, msg.id, "Обсуждение", "Что падает?", "", user)
-        .await
-        .unwrap()
-        .unwrap();
+    let (thread, _) = start_thread(&store, msg.id, user, "Обсуждение", "Что падает?").await;
     let reply = say(&store, thread.id, other, "Гоняю run-tests.").await;
     let copy = store.post_to_parent(reply.id).await.unwrap().unwrap();
     // Копия в ленте родителя со ссылкой на сообщение-источник нити;
@@ -179,18 +124,10 @@ async fn nested_thread_spawns_from_message_inside_thread() {
     let (store, user) = chat_fixture().await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
     let msg = say(&store, root.id, user, "задача").await;
-    let (thread, _) = store
-        .start_thread(root.id, msg.id, "Первая", "тело", "", user)
-        .await
-        .unwrap()
-        .unwrap();
+    let (thread, _) = start_thread(&store, msg.id, user, "Первая", "тело").await;
     let tmsg = say(&store, thread.id, user, "внутри").await;
     // Вложенная нить: начинается от сообщения внутри нити, родитель — нить.
-    let (nested, _) = store
-        .start_thread(thread.id, tmsg.id, "Вторая", "глубже", "", user)
-        .await
-        .unwrap()
-        .unwrap();
+    let (nested, _) = start_thread(&store, tmsg.id, user, "Вторая", "глубже").await;
     assert_eq!(nested.parent_id, Some(thread.id));
     assert_eq!(nested.level, 2);
     assert_eq!(nested.start_message_id, Some(tmsg.id));
@@ -201,21 +138,15 @@ async fn nested_thread_spawns_from_message_inside_thread() {
 async fn thread_depth_limited_to_max_level() {
     let (store, user) = chat_fixture().await;
     let root = store.open_session(1, Some("s"), user).await.unwrap();
-    let mut parent = root.clone();
     let mut origin = say(&store, root.id, user, "start").await;
     // Допустимо до max_chat_level() уровней вложенности.
     for _ in 0..crate::chat::max_chat_level() {
-        let (thread, _) = store
-            .start_thread(parent.id, origin.id, "т", "б", "", user)
-            .await
-            .unwrap()
-            .unwrap();
-        parent = thread;
-        origin = say(&store, parent.id, user, "сообщение").await;
+        let (thread, _) = start_thread(&store, origin.id, user, "т", "б").await;
+        origin = say(&store, thread.id, user, "сообщение").await;
     }
     // Следующий уровень за пределом не создаётся.
     assert!(store
-        .start_thread(parent.id, origin.id, "т", "б", "", user)
+        .start_thread(origin.id, "т", "б", "", user)
         .await
         .unwrap()
         .is_none());
@@ -227,27 +158,27 @@ async fn thread_accepts_at_most_max_messages_root_chat_unlimited() {
     let alice = human(&store, "alice").await;
     let chat = store.open_session(1, Some("s"), alice).await.unwrap();
     let source = say(&store, chat.id, alice, "тема").await;
-    let (thread, _) = store
-        .start_thread(chat.id, source.id, "нить", "первое", "", alice)
-        .await
-        .unwrap()
-        .unwrap();
+    let (thread, _) = start_thread(&store, source.id, alice, "нить", "первое").await;
     // Первое сообщение уже есть — дописываем до предела.
-    for i in 1..max_thread_messages() {
+    for _ in 1..max_thread_messages() {
         assert!(store
-            .send_message(thread.id, alice, &format!("m{i}"), "", None, None)
+            .send_message(thread.id, alice, "x")
             .await
             .unwrap()
             .is_some());
     }
     assert!(store
-        .send_message(thread.id, alice, "сверх предела", "", None, None)
+        .send_message(thread.id, alice, "сверх предела")
         .await
         .unwrap()
         .is_none());
     // Шаги работы тоже считаются сообщениями нити.
+    let step = NewMessage {
+        tool_call: Some("{}"),
+        ..Default::default()
+    };
     assert!(store
-        .send_step(thread.id, alice, "ls", "", "{}", "agent")
+        .send_message(thread.id, alice, step)
         .await
         .unwrap()
         .is_none());
@@ -448,16 +379,8 @@ async fn overview_counts_threads_in_the_root_and_skips_steps() {
     let bob = human(&store, "bob").await;
     let chat = store.open_session(1, Some("c"), alice).await.unwrap();
     let first = say(&store, chat.id, bob, "привет").await;
-    let (thread, _) = store
-        .start_thread(chat.id, first.id, "Нить", "в нити", "", bob)
-        .await
-        .unwrap()
-        .unwrap();
-    store
-        .send_step(chat.id, bob, "ls", "вывод", "{}", "agent")
-        .await
-        .unwrap()
-        .unwrap();
+    let (thread, _) = start_thread(&store, first.id, bob, "Нить", "в нити").await;
+    agent_step(&store, chat.id, bob, json!({"command": "ls"}), "вывод").await;
 
     // Последняя реплика — из нити, шаг агента не в счёт.
     assert_eq!(
@@ -482,11 +405,7 @@ async fn overview_counts_threads_in_the_root_and_skips_steps() {
 
     // Своя реплика прочитана, а написанная своим агентом — нет.
     store.mark_read(chat.id, bob, 0).await.unwrap();
-    store
-        .send_message_with_origin(thread.id, bob, "за bob", "", None, None, "agent")
-        .await
-        .unwrap()
-        .unwrap();
+    agent_says(&store, thread.id, bob, "за bob").await;
     assert_eq!(unread(bob).await, 1);
 }
 
@@ -496,11 +415,10 @@ async fn chat_not_opened_by_an_outsider_has_no_unread() {
     let alice = human(&store, "alice").await;
     let ivan = human(&store, "ivan").await;
     let chat = store.open_session(1, Some("c"), alice).await.unwrap();
-    let send = || store.send_message(chat.id, alice, "текст", "", None, None);
-    let seen = send().await.unwrap().unwrap();
+    let seen = say(&store, chat.id, alice, "текст").await;
     assert!(store.unread_counts(ivan).await.unwrap().is_empty());
     // Открыл чат — дальше новое в нём для него непрочитано.
     store.mark_read(chat.id, ivan, seen.id).await.unwrap();
-    send().await.unwrap().unwrap();
+    say(&store, chat.id, alice, "ещё").await;
     assert_eq!(store.unread_counts(ivan).await.unwrap()[&chat.id], 1);
 }

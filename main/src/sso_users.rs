@@ -86,34 +86,9 @@ pub async fn sync(sso: &SsoConfig, chat: &ChatStore) -> Result<usize, String> {
             .map_err(|e| format!("пользователи Keycloak: {e}"))?;
         let n = page.len();
         for user in page {
-            match chat.find_user_by_sso(&user.id).await {
-                Ok(Some(known)) if known.name != user.username => {
-                    let _ = chat.update_user_name(known.id, &user.username).await;
-                }
-                Ok(Some(_)) => {}
-                Ok(None) => match chat.find_user_by_name(&user.username).await {
-                    // Логин бота: учётка realm — это вход под ботом.
-                    Ok(Some(bot)) if bot.kind == crate::chat::USER_BOT => {
-                        let _ = chat.bind_bot_to_sso(bot.id, &user.id).await;
-                    }
-                    // Имя занято не ботом — имена уникальны, пропускаем.
-                    Ok(Some(_)) => {
-                        tracing::warn!("пользователь Keycloak {}: имя занято", user.username);
-                    }
-                    Ok(None) => {
-                        chat.insert_user(
-                            &user.username,
-                            crate::chat::USER_HUMAN,
-                            false,
-                            Some(&user.id),
-                            None,
-                        )
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    }
-                    Err(e) => return Err(e.to_string()),
-                },
-                Err(e) => return Err(e.to_string()),
+            let known = chat.sso_user(&user.id, &user.username).await;
+            if known.map_err(|e| e.to_string())?.is_none() {
+                tracing::warn!("пользователь Keycloak {}: имя занято", user.username);
             }
         }
         total += n;

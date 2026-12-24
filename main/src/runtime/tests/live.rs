@@ -200,7 +200,7 @@ async fn new_bot_runs_commands_in_granted_folder_without_tool_setup() {
     let live = live().await;
     let mut bot = spec(
         live.chat
-            .insert_user("novice", "bot", false, None, None)
+            .insert_user("novice", "bot", false, None)
             .await
             .unwrap(),
     );
