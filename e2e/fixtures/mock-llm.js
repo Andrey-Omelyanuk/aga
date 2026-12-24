@@ -53,9 +53,9 @@ const TOOLS = [
   ['сними магазин', () => call('unpublish_app', { name: 'shop-e2e' })],
   ['создай файл', (st) => shell(st, 'echo e2e-content > /work/project/e2e-created.txt')],
   ['положи файл', (st) => shell(st, 'echo e2e-file > /tmp/e2e.md && aga files put /tmp/e2e.md project:docs/e2e.md')],
-  ['запиши файл', (st) => shell(st, 'echo bob-wrote > /work/project/bob.txt && cat /work/project/bob.txt')],
+  ['забери файл', (st) => shell(st, 'aga files get project:docs/e2e.md - && echo e2e-bob > /tmp/bob.md && aga files put /tmp/bob.md project:docs/bob.md')],
+  ['запиши файл', (st) => shell(st, 'echo bob-wrote > /work/project/bob.txt && cat /work/project/bob.txt && id -un')],
   ['покажи окружение', (st) => shell(st, 'echo "mode=$E2E_MODE token=$E2E_TOKEN"')],
-  ['запусти curl', (st) => shell(st, 'curl -s http://example.com')],
 ];
 
 function answer(body) {

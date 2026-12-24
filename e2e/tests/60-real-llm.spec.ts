@@ -30,7 +30,6 @@ test(`real LLM (${MODEL}): the admin agent creates a file in the station`, async
   const settings = (a: any) => ({
     user_id: a.user_id,
     description: a.description,
-    tools: a.tools,
     max_iterations: a.max_iterations,
     llm_id: a.llm_id,
     skills: a.skills,
@@ -46,7 +45,6 @@ test(`real LLM (${MODEL}): the admin agent creates a file in the station`, async
     description:
       'Ты агент-админ станции ws-1: работаешь от root через инструмент shell. ' +
       'Файл создавай командой echo с перенаправлением. Отвечай кратко.',
-    tools: ['ls', 'cat'],
     max_iterations: 6,
     llm_id: llm.id,
     enabled: true,

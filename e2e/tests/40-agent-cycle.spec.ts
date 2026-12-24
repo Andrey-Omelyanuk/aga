@@ -274,13 +274,6 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
     const details = await openUser(page, agent.user);
     await details.getByLabel('Подключение к LLM').selectOption({ label: conn.name });
     await details.getByLabel('Правила агента').fill(agent.rules);
-    for (const tool of agent.tools) {
-      await details.getByPlaceholder('имя инструмента').fill(tool);
-      await details.getByRole('button', { name: 'Добавить', exact: true }).click();
-      // Чип инструмента: имя и «×» (title «Удалить инструмент»).
-      const chip = page.locator('span', { has: page.locator('button[title="Удалить инструмент"]'), hasText: tool });
-      await expect(chip.first()).toBeVisible();
-    }
     await details.getByRole('button', { name: 'Сохранить агента' }).click();
     await expect(page.getByText('Агент сохранён').last()).toBeVisible();
   }
@@ -298,14 +291,13 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
   await userRow(bob, 'alice').click();
   await expect(userDetails(bob).getByRole('button', { name: 'Сохранить агента' })).toHaveCount(0);
 
-  // После перезагрузки агенты на месте: состояние, инструменты, у alice —
+  // После перезагрузки агенты на месте: состояние, у alice —
   // флаг админа станций.
   await bob.reload();
   for (const agent of agents) {
     await userRow(bob, agent.user).click();
     const details = userDetails(bob);
     await expect(details).toContainText('включён');
-    for (const tool of agent.tools) await expect(details).toContainText(tool);
     if (agent.user === 'alice') await expect(details).toContainText('админ станций');
   }
 });
@@ -497,13 +489,6 @@ nohup setsid nc -lk -p 3001 -e /tmp/shop.sh >/dev/null 2>&1 </dev/null &`,
   await outsider.context().close();
 });
 
-test('work: a command outside the tool list is refused, the agent sees why', async ({ browser }) => {
-  const bob = await as(browser, 'bob');
-  await inSession(bob);
-  await send(bob, '@alice запусти curl');
-  await expect(agentReply(bob, 'Команда отклонена: curl').last()).toBeVisible({ timeout: 2 * 60_000 });
-});
-
 test('folders: the admin agent grants bob’s ordinary agent a folder; revoked, it is refused', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
@@ -514,15 +499,25 @@ test('folders: the admin agent grants bob’s ordinary agent a folder; revoked, 
   });
 
   // alice (человек) просит агента bob (обычный) записать файл — он работает
-  // от пользователя станции aga только в выданной папке.
+  // от своего пользователя станции только в выданной папке.
+  // Настройки инструментов у агента нет: команды и `aga` работают сразу.
   const alice = await as(browser, 'alice');
   await inSession(alice);
   await send(alice, '@bob запиши файл');
-  await expect(agentReply(bob, /Готово \(e2e mock\):\s*bob-wrote/, 'bob').last()).toBeVisible({
+  await expect(agentReply(bob, /Готово \(e2e mock\):\s*bob-wrote\s*agent-\d+/, 'bob').last()).toBeVisible({
     timeout: 2 * 60_000,
   });
   await openChanges(bob);
   await expect(bob.getByText('bob.txt').first()).toBeVisible();
+
+  // CLI `aga` у обычного агента работает так же без настройки: взять файл
+  // проекта и положить свой.
+  await inSession(bob);
+  await inSession(alice);
+  await send(alice, '@bob забери файл');
+  await expect(agentReply(bob, /Готово \(e2e mock\):\s*e2e-file.*записано: docs\/bob\.md/s, 'bob').last()).toBeVisible({
+    timeout: 2 * 60_000,
+  });
 
   // Отзываем доступ — агент bob больше не работает на станции.
   await inSession(bob);
@@ -532,7 +527,7 @@ test('folders: the admin agent grants bob’s ordinary agent a folder; revoked, 
   });
   await inSession(alice);
   await send(alice, '@bob запиши файл ещё раз');
-  await expect(agentReply(bob, /попроси агента-админа/, 'bob').last()).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /попроси агента-админа.*alice/s, 'bob').last()).toBeVisible({ timeout: 2 * 60_000 });
 });
 
 test('agents talk through the chat: alice’s agent asks @bob, bob’s agent answers', async ({ browser }) => {
@@ -564,8 +559,10 @@ test('ask_human: the agent asks in the chat, bob answers, the agent finishes', a
   // bob не привязан к агенту alice, но его ответ на вопрос возобновляет агента.
   await replyTo(bob, question, 'да, катим');
   await expect(agentReply(bob, /Готово \(e2e mock\).*да, катим/s)).toBeVisible({ timeout: 2 * 60_000 });
-  await expect(bob.getByTestId('question')).toHaveCount(0);
-  await expect(waiting).toHaveCount(0);
+  await expect(question.getByTestId('question')).toHaveCount(0);
+  // Настоящая модель (E2E_LLM_MODEL) выше могла задать в этом чате свой вопрос —
+  // тогда чат ждёт ответа и дальше.
+  if ((await bob.getByTestId('question').count()) === 0) await expect(waiting).toHaveCount(0);
   // Агент закончил — «работает» пропало.
   await expect(bob.getByTestId('working')).toHaveCount(0);
 });
