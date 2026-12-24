@@ -15,7 +15,6 @@ export class Agent extends Model {
   /** Имя пользователя агента (только для показа). */
   @field(STRING()) user_name!: string;
   @field(STRING()) description!: string;
-  @field() tools: string[] = [];
   @field(NUMBER()) max_iterations!: number;
   /** Подключение к LLM; нет — дефолтная LLM со страницы «LLM». */
   @field() llm_id: number | null = null;
@@ -32,7 +31,6 @@ export class Agent extends Model {
 export interface AgentPayload {
   user_id: number;
   description: string;
-  tools: string[];
   max_iterations: number;
   llm_id: number | null;
   skills: string[];

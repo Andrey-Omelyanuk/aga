@@ -12,7 +12,6 @@ interface DiagramLabels {
   standIn: string;
   off: string;
   skills: string;
-  tools: string;
   llm: string;
   defaultLlm: string;
 }
@@ -27,7 +26,6 @@ const LABELS: Record<HelpLang, DiagramLabels> = {
     standIn: 'замена, пока человека нет',
     off: 'выключен',
     skills: 'Скиллы',
-    tools: 'Инструменты',
     llm: 'LLM',
     defaultLlm: 'дефолтная',
   },
@@ -40,7 +38,6 @@ const LABELS: Record<HelpLang, DiagramLabels> = {
     standIn: 'stands in while the person is away',
     off: 'off',
     skills: 'Skills',
-    tools: 'Tools',
     llm: 'LLM',
     defaultLlm: 'default',
   },
@@ -52,7 +49,6 @@ interface MemberNode {
   /** Агент, привязанный к пользователю (если есть). */
   agent?: {
     skills: string[];
-    tools: string[];
     /** Имя подключения к LLM или 'default' — дефолтная LLM со страницы «LLM». */
     llm: string;
     standIn?: boolean;
@@ -64,7 +60,7 @@ interface MemberNode {
 const PEOPLE: MemberNode[] = [
   {
     name: 'alice',
-    agent: { skills: [], tools: ['cat', 'grep'], llm: 'default', standIn: true },
+    agent: { skills: [], llm: 'default', standIn: true },
   },
   { name: 'bob' },
 ];
@@ -72,12 +68,12 @@ const BOTS: MemberNode[] = [
   {
     name: 'coder',
     bot: true,
-    agent: { skills: ['git-workflow'], tools: ['git', 'make'], llm: 'ollama-local' },
+    agent: { skills: ['git-workflow'], llm: 'ollama-local' },
   },
   {
     name: 'reviewer',
     bot: true,
-    agent: { skills: ['review'], tools: ['git', 'grep'], llm: 'default' },
+    agent: { skills: ['review'], llm: 'default' },
   },
 ];
 const PROJECTS = ['backend', 'mobile'];
@@ -96,9 +92,6 @@ function MemberBox({ node, labels }: { node: MemberNode; labels: DiagramLabels }
           </div>
           <div>
             {labels.skills}: {node.agent.skills.join(', ') || '—'}
-          </div>
-          <div>
-            {labels.tools}: {node.agent.tools.join(', ')}
           </div>
           <div>
             {labels.llm}: {node.agent.llm === 'default' ? labels.defaultLlm : node.agent.llm}

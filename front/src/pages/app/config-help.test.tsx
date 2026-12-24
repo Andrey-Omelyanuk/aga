@@ -143,8 +143,8 @@ describe('ConfigHelpPage', () => {
     expect(text).not.toContain('· участник');
     expect(text).toContain('боты (без входа, заводит админ)');
     expect(diagram?.querySelectorAll('[data-testid="bot-icon"]').length).toBe(2);
-    // Агент у пользователя: замена человека выключена; свои скиллы,
-    // инструменты и подключение к LLM.
+    // Агент у пользователя: замена человека выключена; свои скиллы
+    // и подключение к LLM.
     expect(text).toContain('замена, пока человека нет, выключен');
     expect(text).toContain('git-workflow');
     expect(text).toContain('ollama-local');

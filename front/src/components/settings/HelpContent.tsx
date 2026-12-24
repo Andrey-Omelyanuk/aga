@@ -24,7 +24,7 @@ const CONTENT: Record<
       'заводит админ прямо в aga и настраивает на нём агента; человек настраивает ' +
       'агента на себе и включает его, пока сам недоступен. Агент наследует права ' +
       'своего пользователя и сверх них имеет свои: правила, скиллы (по имени из ' +
-      'каталога), инструменты, MCP-серверы и подключение к LLM. Деактивированный ' +
+      'каталога), MCP-серверы и подключение к LLM. Деактивированный ' +
       'пользователь читает, но никуда не пишет, — молчит и его агент.',
     configTitle: 'Из чего состоит конфиг',
     configIntro: 'Раздел Config веб-клиента состоит из таких частей:',
@@ -62,7 +62,7 @@ const CONTENT: Record<
       'creates it right in aga and configures its agent; a person configures an ' +
       'agent on themselves and turns it on while they are away. The agent ' +
       'inherits its user\'s rights and has its own on top: rules, skills (by ' +
-      'name from the catalog), tools, MCP servers and an LLM connection. A ' +
+      'name from the catalog), MCP servers and an LLM connection. A ' +
       'deactivated user reads but writes nowhere, and so does their agent.',
     configTitle: 'What the config consists of',
     configIntro: 'The Config section of the web client has these parts:',

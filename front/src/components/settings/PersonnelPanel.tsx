@@ -170,7 +170,6 @@ export interface UserDetailsProps {
 const newBotAgent = (userId: number): AgentPayload => ({
   user_id: userId,
   description: '',
-  tools: [],
   max_iterations: 3,
   llm_id: null,
   skills: [],

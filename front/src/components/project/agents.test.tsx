@@ -17,7 +17,6 @@ agent.id = 1;
 agent.user_id = 2;
 agent.user_name = 'alice';
 agent.description = 'Правила alice';
-agent.tools = ['git', 'make'];
 agent.max_iterations = 5;
 agent.llm_id = null;
 agent.skills = ['review'];
@@ -58,6 +57,29 @@ describe('AgentEditor', () => {
       (viewer.container.querySelector('input[aria-label="skill review"]') as HTMLInputElement).checked,
     ).toBe(true);
     act(() => viewer.root.unmount());
+  });
+
+  it('списка инструментов у агента нет', () => {
+    const editor = render(
+      <AgentEditor
+        agent={agent}
+        users={[owner]}
+        skills={skills}
+        connections={[]}
+        mcpServers={[]}
+        canEdit
+        onSaved={() => {}}
+      />,
+    );
+    // Все поля настроек: LLM, лимит шагов, правила и скиллы каталога.
+    const fields = [...editor.container.querySelectorAll('select, input, textarea')];
+    expect(fields.map((f) => f.getAttribute('aria-label') ?? f.closest('label')?.textContent)).toEqual([
+      'agents.llmConnectionagents.defaultLlm',
+      'agents.maxIterations',
+      'agents.rulesPlaceholder',
+      'skill review',
+    ]);
+    act(() => editor.root.unmount());
   });
 
   it('владельцу/админу бота даёт править настройки; пользователя агента не перевыбрать', () => {

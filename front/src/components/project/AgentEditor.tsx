@@ -33,7 +33,6 @@ export interface AgentEditorProps {
 const payloadOf = (a: Agent): AgentPayload => ({
   user_id: a.user_id,
   description: a.description,
-  tools: [...a.tools],
   max_iterations: a.max_iterations,
   llm_id: a.llm_id ?? null,
   skills: [...a.skills],
@@ -41,15 +40,14 @@ const payloadOf = (a: Agent): AgentPayload => ({
   enabled: a.enabled,
 });
 
-/** Настройки агента: правила, инструменты, скиллы и MCP-серверы каталога по
- *  имени, подключение к LLM (любое из списка админа), лимит шагов.
+/** Настройки агента: правила, скиллы и MCP-серверы каталога по имени,
+ *  подключение к LLM (любое из списка админа), лимит шагов.
  *  Сохраняется целиком; пользователь агента не меняется, удаления нет — агента
  *  выключают. */
 export const AgentEditor = observer((props: AgentEditorProps) => {
   const { t } = useTranslation();
   const { agent, users, skills, connections, mcpServers, canEdit, onSaved } = props;
   const [draft, setDraft] = useState<AgentPayload>(() => payloadOf(agent));
-  const [toolDraft, setToolDraft] = useState('');
   const [saving, setSaving] = useState(false);
 
   const patch = (p: Partial<AgentPayload>) => setDraft((d) => ({ ...d, ...p }));
@@ -57,13 +55,6 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
     on ? [...list.filter((n) => n !== name), name] : list.filter((n) => n !== name);
 
   const owner = users.find((u) => u.id === agent.user_id);
-
-  const addTool = () => {
-    const tool = toolDraft.trim();
-    if (!tool) return;
-    if (!draft.tools.includes(tool)) patch({ tools: [...draft.tools, tool] });
-    setToolDraft('');
-  };
 
   const save = async () => {
     setSaving(true);
@@ -116,50 +107,6 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
           value={draft.description}
           onChange={(e) => patch({ description: e.target.value })}
         />
-        <div>
-          <div className="mb-1 flex items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">{t('agents.tools')}</span>
-            {canEdit && (
-              <>
-                <Input
-                  className="h-7 max-w-60 text-xs md:text-xs"
-                  placeholder={t('agents.toolNamePlaceholder')}
-                  value={toolDraft}
-                  onChange={(e) => setToolDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') addTool();
-                  }}
-                />
-                <Button variant="outline" size="sm" onClick={addTool} disabled={!toolDraft.trim()}>
-                  {t('agents.add')}
-                </Button>
-              </>
-            )}
-          </div>
-          {draft.tools.length === 0 ? (
-            <div className="text-xs text-muted-foreground">{t('agents.noTools')}</div>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {draft.tools.map((tool) => (
-                <span
-                  key={tool}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-input bg-muted/40 px-2 py-0.5 text-xs text-foreground"
-                >
-                  {tool}
-                  {canEdit && (
-                    <button
-                      className="text-muted-foreground hover:text-destructive"
-                      title={t('agents.deleteTool')}
-                      onClick={() => patch({ tools: draft.tools.filter((x) => x !== tool) })}
-                    >
-                      ×
-                    </button>
-                  )}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="space-y-1">
             <div className="text-xs font-medium text-muted-foreground">{t('agents.skills')}</div>

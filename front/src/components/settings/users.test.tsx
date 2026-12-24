@@ -37,7 +37,6 @@ function agent(id: number, userId: number, userName: string, enabled = true): Ag
   a.user_id = userId;
   a.user_name = userName;
   a.description = 'Правила бота';
-  a.tools = ['git'];
   a.max_iterations = 5;
   a.llm_id = null;
   a.skills = ['review'];
@@ -166,7 +165,7 @@ describe('user details', () => {
     act(() => root.unmount());
   });
 
-  it('бот: в деталях настраивается агент (скиллы, описание, инструменты) и выключается', async () => {
+  it('бот: в деталях настраивается агент (скиллы, описание) и выключается', async () => {
     const onChanged = vi.fn();
     const bot = users[1];
     const { container, root } = render(
@@ -222,7 +221,6 @@ describe('user details', () => {
     expect(http.post).toHaveBeenCalledWith('/agents', {
       user_id: 7,
       description: '',
-      tools: [],
       max_iterations: 3,
       llm_id: null,
       skills: [],
@@ -277,7 +275,6 @@ describe('user details', () => {
     expect(http.post).toHaveBeenCalledWith('/agents', {
       user_id: 2,
       description: '',
-      tools: [],
       max_iterations: 3,
       llm_id: null,
       skills: [],

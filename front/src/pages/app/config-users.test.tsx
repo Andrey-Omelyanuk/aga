@@ -19,7 +19,7 @@ const users = [
   mkUser(2, 'alice', 'human'),
   mkUser(4, 'coder', 'bot'),
 ];
-const agents = [{ id: 1, user_id: 4, user_name: 'coder', description: 'Правила бота', tools: [], max_iterations: 5, llm_id: null, skills: ['review'], mcp: [], enabled: true }] as unknown as Agent[];
+const agents = [{ id: 1, user_id: 4, user_name: 'coder', description: 'Правила бота', max_iterations: 5, llm_id: null, skills: ['review'], mcp: [], enabled: true }] as unknown as Agent[];
 const skills = [{ id: 1, name: 'review', content: 'чеклист', deleted: false }] as Skill[];
 const connections = [{ id: 1, name: 'ollama-local' }] as Llm[];
 const mcpServers = [{ id: 1, name: 'gh', transport: 'http' }] as McpServer[];
