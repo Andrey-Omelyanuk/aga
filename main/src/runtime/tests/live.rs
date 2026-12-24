@@ -79,7 +79,12 @@ async fn live() -> Live {
     let bob = agent_spec(stand.bob);
     stand.platform.create_agent(&bob).await.unwrap();
     stand.admin_agent("ops").await;
+    // ops — бот: он отвечает только тем, с кем состоит в одной команде.
     let asker = human(&stand.chat, "asker").await;
+    let project = stand.platform.get_project(stand.project).await.unwrap();
+    let team = project.unwrap().team_ids[0];
+    let joined = stand.platform.add_team_member(team, asker, "asker", by(1));
+    joined.await.unwrap();
 
     // Номер станции — имя её пода: случайный, чтобы не совпасть со станциями
     // стенда и соседними тестами.
@@ -182,8 +187,6 @@ impl Live {
         self.run("ops", &format!("su -s /bin/bash {user} -c {command} 2>&1"))
             .await
     }
-
-    async fn finish(self) {}
 }
 
 /// Фоновый процесс агента, который переживёт его команду.
@@ -216,7 +219,6 @@ async fn new_bot_runs_commands_in_granted_folder_without_tool_setup() {
         .run("novice", "echo привет > hello.txt && pwd && cat hello.txt")
         .await;
     assert_eq!(out, "/work/shop\nпривет");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -238,7 +240,6 @@ async fn admin_agent_installs_package_and_ordinary_agent_runs_any_installed_prog
         )
         .await;
     assert_eq!(out, "42\n42");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -252,7 +253,6 @@ async fn script_with_bash_syntax_runs_on_station() {
     for agent in ["ops", "bob"] {
         assert_eq!(live.run(agent, script).await, "TWO\nsub", "{agent}");
     }
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -271,7 +271,6 @@ async fn commands_of_every_ordinary_agent_run_as_its_own_station_user() {
         live.station_user("bob").await
     );
     assert_eq!(live.run("ops", "id -un").await, "root");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -299,7 +298,6 @@ async fn ordinary_agent_writes_to_granted_folder_created_by_admin_agent() {
         )
         .await;
     assert_eq!(out, "нельзя");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -330,7 +328,6 @@ async fn file_of_one_agent_in_shared_folder_is_changed_by_another_agent_granted_
         );
         assert_eq!(live.run(agent, &commit).await, agent);
     }
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -358,7 +355,6 @@ async fn ordinary_agent_does_not_read_folders_of_another_agent_through_its_proce
     let out = live.as_station_user("bob", &through).await;
     assert_eq!(out.matches("Permission denied").count(), 2, "{out}");
     assert!(!out.contains("тайна"), "{out}");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -413,7 +409,6 @@ async fn ordinary_agent_does_not_stop_processes_of_another_agent() {
     live.as_station_user("bob", &format!("kill -9 {pid} || true"))
         .await;
     assert_eq!(live.run("ops", "pgrep -xf 'sleep 271'").await, pid);
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -443,7 +438,6 @@ async fn after_revoke_station_os_does_not_let_agent_into_folder() {
         .run("alice", "cat mine.txt && echo y >> mine.txt && echo ок")
         .await;
     assert_eq!(other, "мой\nок");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -466,7 +460,6 @@ async fn revoking_folder_stops_processes_agent_left_on_station() {
         "for p in $(pgrep -u {user}); do grep -H '^State:.[^Z]' /proc/$p/status; done; echo конец"
     );
     assert_eq!(live.run("ops", &alive).await, "конец");
-    live.finish().await;
 }
 
 /// До обновления все обычные агенты работали от общего `aga`, а права на
@@ -494,7 +487,6 @@ async fn folder_granted_before_update_stays_available_to_agent() {
         )
         .await;
     assert_eq!(out, "aga\nbob\nroot\nbob\nn");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -518,7 +510,6 @@ async fn people_see_files_created_on_station_by_any_agent() {
         let file = crate::project_files::read(&executor, "/work/project", path).await;
         assert!(file.is_ok(), "{path}: {:?}", file.err());
     }
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -535,7 +526,6 @@ async fn missing_folder_is_not_granted_on_station_and_reason_is_visible() {
     let bob = live.stand.bob;
     let folders = live.stand.chat.station_folders(live.ws, bob).await.unwrap();
     assert!(folders.is_empty(), "{folders:?}");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -571,7 +561,6 @@ async fn folder_replaced_by_link_does_not_open_what_link_points_to() {
     assert!(acl.contains("user::") && !acl.contains("agent-"), "{acl}");
     let out = live.as_station_user("alice", "cat /work/shop/file").await;
     assert!(!out.contains("тайна"), "{out}");
-    live.finish().await;
 }
 
 #[tokio::test]
@@ -589,5 +578,4 @@ async fn granting_again_opens_files_moved_into_folder() {
     assert!(before.contains("Permission denied"), "{before}");
     live.grant("bob", "/work/shop").await;
     assert_eq!(live.run("bob", "cat m.txt").await, "перенесён");
-    live.finish().await;
 }
