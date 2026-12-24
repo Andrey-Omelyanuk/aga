@@ -1,0 +1,27 @@
+# Зона публикаций: любой хост `*.<зона>` — в ядро, а оно по имени находит станцию
+# и порт приложения (main/src/apps.rs). Новая публикация кластер не меняет.
+# Отдельно от 70-ingress.yaml: правила того переключает `make front-dev`, и у
+# приложений свои пределы.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: aga-apps
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: "200m"
+    # WebSocket приложения без сообщений: по умолчанию nginx рвёт его через 60 с.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: "*.__APPS_HOST__"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: aga
+                port:
+                  number: 8080

@@ -4,6 +4,7 @@
 //! - `migrations` — миграции старых БД (`migrate_*`);
 //! - `projects` — проекты: имя, команда, git в ядре, внешний репозиторий;
 //! - `env` — переменные окружения и секреты проекта;
+//! - `publications` — опубликованные приложения: субдомен → станция и порт;
 //! - `teams` — команды: члены, история состава, команда проекта;
 //! - `agents` — агенты, привязанные к пользователям: настройки, промпт и
 //!   LLM-конфиг агента, выключатель;
@@ -23,12 +24,14 @@ mod llm;
 mod mcp;
 mod migrations;
 mod projects;
+mod publications;
 mod teams;
 mod types;
 
 use crate::db::table_has_column;
 pub use env::EnvError;
 use migrations::*;
+pub use publications::{Publication, PublishError, Published};
 pub use teams::Actor;
 pub use types::*;
 
@@ -139,6 +142,20 @@ impl PlatformStore {
         .await?;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_project_history ON project_history(project_id)",
+        )
+        .execute(&pool)
+        .await?;
+        // Опубликованные приложения: имя субдомена (одно на стенд) → станция и
+        // порт, где приложение запущено.
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS publications (
+                name TEXT PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                workstation_id INTEGER NOT NULL,
+                port INTEGER NOT NULL
+            )
+            "#,
         )
         .execute(&pool)
         .await?;
@@ -344,6 +361,7 @@ impl PlatformStore {
         for table in [
             "project_env",
             "project_history",
+            "publications",
             "agent_capabilities",
             "agent_mcp_servers",
             "capability_history",

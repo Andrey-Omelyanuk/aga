@@ -11,6 +11,10 @@ axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.5", features = ["cors", "trace", "fs"] }
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# Прокси опубликованных приложений: запрос и WebSocket — в под станции. Те же
+# версии, что у axum (reqwest 0.11 живёт на http 0.2 и апгрейд axum не поймёт).
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 
 # Сериализация
 serde = { version = "1", features = ["derive"] }

@@ -1,5 +1,6 @@
 mod access;
 mod agent;
+mod apps;
 mod auth;
 mod blobs;
 mod centrifuge;
@@ -239,6 +240,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cluster.namespace
     );
 
+    // Зона публикаций: запросы к её хостам идут в приложения на станциях.
+    let apps_zone = apps::Zone::from_env()?;
+    tracing::info!("Публикации приложений: {}", apps_zone.link("<имя>"));
+
     // Создаём состояние приложения
     // Хранилище файлов: S3 из env или папка рядом с БД. Недоступно —
     // ядро работает, файлы отвечают ошибкой, пока хранилище не поднимется.
@@ -261,6 +266,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         front_url,
         git: git_host::GitHost::from_env(&db_path),
         files,
+        apps_zone,
+        station_host: cluster::Cluster::pod_host,
     };
 
     // Создаём роутер

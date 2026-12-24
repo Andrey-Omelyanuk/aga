@@ -16,7 +16,8 @@
 //! `/etc/aga/env` и `workstation_env`; секрет — только по имени, значение
 //! модели не возвращается), `restart_station` (админ: обновить окружение из
 //! текущих переменных/секретов проекта, убрать удалённые из него и
-//! перезапустить; затёрли значение другого проекта — предупреждает). `shell`
+//! перезапустить; затёрли значение другого проекта — предупреждает), публикация
+//! приложений (админ, `runtime/apps.rs`). `shell`
 //! требует `station` и работает только при `station_access` (станция `ready`):
 //! админ — root, cwd `/work` (`scope::admin_command`); обычный агент — только в
 //! выданных папках от пользователя `aga` без root/sudo
@@ -55,6 +56,7 @@ impl AgentRuntime {
             user_id,
             chat_id,
             is_admin,
+            apps_zone: self.apps_zone.clone(),
         }
     }
 }
@@ -63,20 +65,22 @@ impl AgentRuntime {
 /// в модели чата, команды — `kubectl exec` в под станции.
 #[derive(Clone)]
 pub(super) struct RuntimeStations {
-    chat_store: ChatStore,
-    /// Проекты: их переменные и секреты — окружение станции.
-    platform: PlatformStore,
-    cluster: Cluster,
+    pub(super) chat_store: ChatStore,
+    /// Проекты: их переменные и секреты — окружение станции, публикации.
+    pub(super) platform: PlatformStore,
+    pub(super) cluster: Cluster,
     /// Адрес ядра, как его видят станции (`AGA_STATION_CORE_URL`): с ним
     /// команды агента получают доступ к git проектов в ядре.
     core_url: Option<String>,
     /// Пользователь, которого обслуживает агент: от его имени выдаются и
     /// отзываются папки станции.
-    user_id: i64,
+    pub(super) user_id: i64,
     /// Чат, где агент работает: по нему — проект для переменных и секретов.
     chat_id: i64,
     /// Агент-админ: root на любой станции и управление доступом к папкам.
     is_admin: bool,
+    /// Зона публикаций: из неё ссылки на опубликованные приложения.
+    pub(super) apps_zone: crate::apps::Zone,
 }
 
 /// Строковый аргумент инструмента (обрезанный, непустой).
@@ -88,7 +92,7 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 /// Обязательный аргумент инструмента; `hint` — подсказка о виде значения.
-fn required<'a>(args: &'a Value, name: &str, hint: &str) -> Result<&'a str, String> {
+pub(super) fn required<'a>(args: &'a Value, name: &str, hint: &str) -> Result<&'a str, String> {
     str_arg(args, name).ok_or_else(|| match hint {
         "" => format!("нужен аргумент {name}"),
         hint => format!("нужен аргумент {name} ({hint})"),
@@ -97,7 +101,7 @@ fn required<'a>(args: &'a Value, name: &str, hint: &str) -> Result<&'a str, Stri
 
 /// Имя станции для агентов и чата — `ws-<id>`: его принимает
 /// `find_workstation`.
-fn station_handle(ws_id: i64) -> String {
+pub(super) fn station_handle(ws_id: i64) -> String {
     format!("ws-{ws_id}")
 }
 
@@ -122,7 +126,7 @@ fn station_line(ws: &Workstation, folders: Option<&[String]>) -> String {
 }
 
 impl RuntimeStations {
-    fn admin_only(&self) -> Result<(), String> {
+    pub(super) fn admin_only(&self) -> Result<(), String> {
         if self.is_admin {
             Ok(())
         } else {
@@ -210,7 +214,7 @@ impl RuntimeStations {
     }
 
     /// Станция по имени из вызова или отказ текстом.
-    async fn station(&self, handle: &str) -> Result<Workstation, String> {
+    pub(super) async fn station(&self, handle: &str) -> Result<Workstation, String> {
         match self.chat_store.find_workstation(handle).await {
             Ok(Some(ws)) => Ok(ws),
             Ok(None) => Err(format!(
@@ -286,11 +290,11 @@ impl RuntimeStations {
         note
     }
 
-    /// Проект текущего чата (от него — переменные и секреты для станции).
-    async fn chat_project(&self) -> Result<i64, String> {
+    /// Проект текущего чата; `why` — почему без него нельзя (для отказа).
+    pub(super) async fn chat_project(&self, why: &str) -> Result<i64, String> {
         match self.chat_store.project_id_for_chat(self.chat_id).await {
             Ok(Some(project)) => Ok(project),
-            Ok(None) => Err("у чата нет проекта — переменных и секретов проекта нет".into()),
+            Ok(None) => Err(format!("у чата нет проекта — {why}")),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -318,6 +322,9 @@ impl RuntimeStations {
     pub(super) async fn run_tool(&self, tool: &str, args: &Value) -> Result<String, String> {
         if tool == "stations" {
             return self.list_stations().await;
+        }
+        if let Some(result) = self.app_tool(tool, args).await {
+            return result;
         }
         let ws = self
             .station(required(args, "station", "ws-<номер>")?)
@@ -426,7 +433,9 @@ impl RuntimeStations {
     /// Передать на станцию переменную или секрет проекта чата. Значение
     /// секрета не возвращается модели и не пишется в трассу — только имя.
     async fn apply_var(&self, ws: &Workstation, var: &str, secret: bool) -> Result<String, String> {
-        let project = self.chat_project().await?;
+        let project = self
+            .chat_project("переменных и секретов проекта нет")
+            .await?;
         let found = self
             .platform
             .project_var_value(project, var)

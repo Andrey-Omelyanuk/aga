@@ -181,6 +181,8 @@ pub enum ProjectAction {
     VariableDeleted,
     SecretSet,
     SecretDeleted,
+    AppPublished,
+    AppUnpublished,
 }
 
 impl ProjectAction {
@@ -199,6 +201,8 @@ impl ProjectAction {
             Self::VariableDeleted => "variable_deleted",
             Self::SecretSet => "secret_set",
             Self::SecretDeleted => "secret_deleted",
+            Self::AppPublished => "app_published",
+            Self::AppUnpublished => "app_unpublished",
         }
     }
 }

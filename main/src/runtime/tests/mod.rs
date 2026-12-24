@@ -4,6 +4,7 @@ use super::job::truncate_output;
 use super::*;
 use crate::platform::{Actor, AgentSpec, CapabilityKind};
 
+mod apps;
 mod stations;
 
 /// Актор правок команды в тестах (имя для истории не важно).
@@ -48,6 +49,11 @@ fn cluster() -> Cluster {
         kubectl: fake.to_string_lossy().into_owned(),
         namespace: "default".into(),
     }
+}
+
+/// Зона публикаций стенда без внешнего домена.
+fn zone() -> crate::apps::Zone {
+    crate::apps::Zone::parse("http://app.localhost").unwrap()
 }
 
 /// Мок LLM с последовательностью ответов: каждый запрос получает следующий
@@ -166,6 +172,7 @@ async fn fixture_seq(
         chat.clone(),
         cluster(),
         CentrifugeClient::disabled(),
+        zone(),
     );
     (
         runtime,
@@ -432,6 +439,7 @@ async fn listen_channels_cover_each_bound_user_once() {
         chat,
         cluster(),
         CentrifugeClient::disabled(),
+        zone(),
     );
     // Упоминание может прийти из любого чата и нити — слушаем общий канал.
     let channels = runtime.listen_channels().await.unwrap();
@@ -450,6 +458,7 @@ async fn without_served_users_there_is_nothing_to_listen() {
         chat,
         cluster(),
         CentrifugeClient::disabled(),
+        zone(),
     );
     assert!(runtime.listen_channels().await.unwrap().is_empty());
     cleanup(&file).await;
@@ -1022,6 +1031,7 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
         chat.clone(),
         cluster(),
         CentrifugeClient::disabled(),
+        zone(),
     );
     for (session, owner) in &sessions {
         let msg = say(&chat, *session, *owner, "@coder посмотри").await;
@@ -1177,6 +1187,7 @@ async fn parallel_fixture_with_delay(
         chat.clone(),
         cluster(),
         CentrifugeClient::disabled(),
+        zone(),
     );
     (runtime, users, session.id, chat, file, llm_server, max)
 }
