@@ -82,7 +82,7 @@ const CapabilityDetail = observer(
     return (
       <Card className={cn(detailClass, 'mb-0 max-w-3xl')}>
         <div className="mb-3 flex items-center gap-2">
-          <Input value={name} onChange={(e) => setName(e.target.value)} />
+          <Input className="min-w-0" value={name} onChange={(e) => setName(e.target.value)} />
           <Button
             variant="outline"
             size="sm"

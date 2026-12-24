@@ -86,7 +86,7 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
         {canManage && (
           <div className="mt-3 flex items-center gap-2">
             <Select
-              className="max-w-48"
+              className="min-w-0 max-w-48"
               aria-label={t('teams.newMember')}
               value={newUser}
               onChange={(e) => setNewUser(e.target.value)}

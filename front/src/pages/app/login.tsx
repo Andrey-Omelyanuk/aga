@@ -37,6 +37,7 @@ interface FieldProps {
 
 const Field = ({ label, onChange, type = 'text', ...rest }: FieldProps) => (
   <Input
+    className="flex-none"
     type={type}
     placeholder={label}
     aria-label={label}
