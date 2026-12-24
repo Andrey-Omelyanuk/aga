@@ -38,6 +38,10 @@ check "Centrifugo отвечает" soon answers 200 "http://pub-sub.$DOMAIN$URL
 allows() { web -D- -o /dev/null -H "Origin: $1" "$API_URL/users" | grep -qiF "access-control-allow-origin: $1"; }
 check "CORS пускает SPA стенда" allows "$DEV_URL"
 refuse "CORS не пускает чужой адрес" allows "http://evil.example"
+# Зона публикаций: её хосты ведут в ядро, но API по ним не отвечает.
+no_app() { curl -s -m 10 --resolve "$1:$PORT_ON_HOST:127.0.0.1" "http://$1$URL_PORT$2" | grep -q 'ничего не опубликовано'; }
+check "публикации: неизвестное имя — «ничего не опубликовано»" soon no_app "no-such-app.$APPS_HOST" /
+check "публикации: API ага по их адресу нет" no_app "no-such-app.$APPS_HOST" /healthz
 loopback_only() { ! docker port "$CLUSTER" | grep -v ' -> 127\.0\.0\.1:' | grep -q .; }
 check "порты кластера — только на loopback" loopback_only
 
@@ -64,6 +68,12 @@ probe() { # проверки одной станции: запускаются �
   refuse "$pod: Centrifugo закрыт" in_pod nc -z -w 3 "centrifugo.$NS.svc.cluster.local" 8000
   refuse "$pod: хранилище файлов закрыто" in_pod nc -z -w 3 "s3.$NS.svc.cluster.local" 9000
   refuse "$pod: API кластера закрыт" in_pod nc -z -w 3 kubernetes.default.svc.cluster.local 443
+  # Приложение станции видит только ядро: слушаем порт и стучимся с двух подов.
+  in_pod timeout 20 nc -lk -p 39999 -e true >/dev/null 2>&1 &
+  reach() { k exec "deploy/$1" -- bash -c "exec 3<>/dev/tcp/$pod.ws.$NS.svc.cluster.local/39999" ; }
+  check "$pod: порт приложения открыт ядру" soon reach aga-core
+  refuse "$pod: порт приложения закрыт остальным подам" timeout 5 kubectl -n "$NS" exec deploy/aga-agent -- \
+    bash -c "exec 3<>/dev/tcp/$pod.ws.$NS.svc.cluster.local/39999"
   check "$pod: интернет доступен" in_pod nc -z -w 5 registry-1.docker.io 443
   exit "$FAILED"
 }
