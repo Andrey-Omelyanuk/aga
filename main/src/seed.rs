@@ -859,6 +859,12 @@ mod tests {
         assert!(skill.contains("новую версию пришли новым сообщением"));
     }
 
+    /// Сценарии и планы коммитят боты, а автора git на станции не знает.
+    #[test]
+    fn studio_ops_sets_commit_author_when_installing_project() {
+        assert!(skill("studio-ops").contains("git config user.name studio"));
+    }
+
     /// Файл, забытый в списке, не попал бы в git проекта.
     #[test]
     fn every_project_file_is_embedded() {
