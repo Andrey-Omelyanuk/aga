@@ -186,8 +186,11 @@ main/
   `ChatStore`.
 - Код проекта `tasks` из сида (`seed/tasks/`) должен собираться Rust и Node из Alpine
   станции (`cargo` 1.83): Docker там есть только у агента-админа. Новый файл —
-  в список `SITE` или `TASKS` (`seed.rs`), иначе упадёт тест; правка `backend/src/lib.rs`
+  в список `SITE`, `TASKS` или `BLOG` (`seed.rs`), иначе упадёт тест; правка `backend/src/lib.rs`
   или `App.tsx` — пересобрать `seed/due-date-*.patch`.
+- Программа монтажа проекта `blog` (`seed/blog/montage.py`) живёт в git проекта, а не в
+  образе станции: ffmpeg, Python и шрифт на станцию ставит `studio-ops`. Поля
+  плана — в README проекта, там их читают боты: меняешь поле — правь и его.
 - `aga seed --yes` стирает всю БД и git-репозитории, сохраняя только ключ
   OpenCode Go; id после сида одинаковые.
 
@@ -205,6 +208,8 @@ main/
   ядру, отзыв — `runtime/tests/live.rs`; секреты окружения станции участнику
   закрыты) и S3 — `make test-station` (нужен поднятый стенд). Границу держит ОС
   станции: правишь `scope.rs` — запускай её, `make test` этого не проверит.
+- Монтаж роликов (`seed/blog/`) — `make test-montage`: `make test` его не запускает,
+  нужен ffmpeg станции.
 - `make lint` (clippy `--all-targets -D warnings`) и `make fmt` — без замечаний.
 - **E2E** (стенд, кластер) — `e2e/README.md`.
 - **Критерий готовности:** все unit-тесты проходят; публичные API компилируются без ошибок; сервер отвечает на `/users`, `/chats`, `/chats/:id/messages`.

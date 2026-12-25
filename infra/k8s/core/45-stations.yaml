@@ -1,4 +1,4 @@
-# Станции стенда: поды `ws-1`, `ws-2` — номер пода совпадает с id станции в БД
+# Станции стенда: поды `ws-1`…`ws-3` — номер пода совпадает с id станции в БД
 # ядра (main/src/cluster.rs). Поднимаются пустыми, проект ставит агент-админ.
 # Ядро их не создаёт и не удаляет.
 #
@@ -11,7 +11,7 @@ metadata:
   name: ws
 spec:
   serviceName: ws
-  replicas: 2
+  replicas: 3
   ordinals:
     start: 1
   podManagementPolicy: Parallel

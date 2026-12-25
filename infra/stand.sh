@@ -30,13 +30,13 @@ wait_ready() {
   [ "$rc" = 0 ] || { k get pods; die "стенд '$STAND' не поднялся"; }
 }
 
-# Поместится ли ещё один стенд в лимит inotify (см. lib.sh): 14 контейнеров
+# Поместится ли ещё один стенд в лимит inotify (см. lib.sh): 16 контейнеров
 # стенда поверх уже запущенных и около 48 у Kubernetes и системы.
 check_inotify() {
   [ -z "$(k get pods -o name 2>/dev/null)" ] || return 0
   local running
   running="$(docker exec "$CLUSTER" docker ps -q | wc -l)"
-  [ $((running + 14 + 48)) -le "$(inotify_limit)" ] \
+  [ $((running + 16 + 48)) -le "$(inotify_limit)" ] \
     || die "ещё один стенд не поместится в лимит inotify ($(inotify_limit)): остановите лишний (make stands, make down STAND=…) или $(inotify_help)"
 }
 

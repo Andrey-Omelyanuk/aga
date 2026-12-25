@@ -14,13 +14,19 @@
 //!   работы, `ollama` (те же с `-lite`; `ollama-local`) — проверить, что всё
 //!   работает, в том числе без платной подписки. LLM задана каждому боту явно:
 //!   смена дефолтной команды не уравняет. `ops` и `ops-lite` — агенты-админы.
+//! - **Команда `studio`** (`opencode-go`) — видеоблог: `writer` пишет сценарии,
+//!   люди по ним снимают, `director` собирает из отрезков монтажный план,
+//!   `editor` — ролик; `studio-ops` — агент-админ. Пары на `ollama` у неё нет:
+//!   маленькой модели такая работа не по силам.
 //! - **Проекты**, по одному на команду, код — в git ядра: `site` (ollama) —
 //!   одна страница без сборки, `tasks` (opencode) — список задач на Rust, SQLite
 //!   и React (`seed/site/`, `seed/tasks/`). В `tasks` есть ветка
 //!   `feature/due-date` (`seed/due-date-*.patch`): в ней намеренно не
 //!   проверяется дата — об этом замечание ревьюера в чате проекта. Проект не
 //!   делят команды: на смену его переменных отвечали бы оба агента-админа.
-//! - **Станции:** `ws-2` — команды opencode, `ws-1` — ollama; ботам выдана
+//!   `blog` (studio) — программа монтажа и сценарий, по которому пора снимать
+//!   (`seed/blog/`).
+//! - **Станции:** `ws-2` — команды opencode, `ws-1` — ollama, `ws-3` — studio; ботам выдана
 //!   `/work/project`, но проект и инструменты на станцию ставит агент-админ.
 //! - **Каталог:** скиллы (`seed/skills/`) — по ролям, у `-lite` один `lite`;
 //!   сокращения `review`, `deploy-check`, `bug` — чек-листы людям, агенты их
@@ -55,6 +61,10 @@ const SKILLS: &[(&str, &str)] = &[
     skill!("git-workflow"),
     skill!("code-review"),
     skill!("tasks-ops"),
+    skill!("video-script"),
+    skill!("video-plan"),
+    skill!("video-edit"),
+    skill!("studio-ops"),
     skill!("team-chat"),
     skill!("lite"),
 ];
@@ -116,6 +126,14 @@ const TASKS: &[(&str, &str)] = project_files!["tasks":
     "frontend/src/style.css",
     "frontend/tsconfig.json",
     "frontend/vite.config.ts",
+];
+
+const BLOG: &[(&str, &str)] = project_files!["blog":
+    ".gitignore",
+    "README.md",
+    "montage.py",
+    "test_montage.py",
+    "videos/coffee/script.md",
 ];
 
 /// Ветка `tasks`, о которой переписка в его чате: автор, сообщение, правка.
@@ -210,6 +228,45 @@ const OLLAMA_BOTS: &[Bot] = &[
         description: "Админ станций, станция команды — ws-1. Отвечай коротко.",
         max_iterations: 10,
         skills: &["lite"],
+        is_admin: true,
+    },
+];
+
+const STUDIO_BOTS: &[Bot] = &[
+    Bot {
+        name: "writer",
+        description: "Сценарист видеоблога: предлагает идеи роликов и пишет \
+                      сценарии, по которым люди снимают отрезки. Монтажом не \
+                      занимается — это director и editor.",
+        max_iterations: 20,
+        skills: &["video-script", "team-chat"],
+        is_admin: false,
+    },
+    Bot {
+        name: "director",
+        description: "Режиссёр монтажа: разбирает снятые отрезки, сверяет их со \
+                      сценарием и пишет монтажный план. Ролик по плану собирает \
+                      editor.",
+        max_iterations: 40,
+        skills: &["video-plan", "team-chat"],
+        is_admin: false,
+    },
+    Bot {
+        name: "editor",
+        description: "Монтажёр: собирает ролик по монтажному плану, присылает \
+                      его в чат и правит по замечаниям. План с нуля пишет \
+                      director.",
+        max_iterations: 40,
+        skills: &["video-edit", "team-chat"],
+        is_admin: false,
+    },
+    Bot {
+        name: "studio-ops",
+        description: "Админ станций видеоблога: доступы, инструменты, переменные \
+                      и секреты. Сценарии и планы не пишет. Станция команды — \
+                      ws-3.",
+        max_iterations: 30,
+        skills: &["studio-ops", "team-chat"],
         is_admin: true,
     },
 ];
@@ -327,9 +384,10 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     platform.set_default_llm(opencode).await?;
 
-    // --- Станции: поды ws-1/ws-2 стенда.
+    // --- Станции: поды ws-1…ws-3 стенда.
     let ws1 = chat.create_workstation("ws-1").await?;
     let ws2 = chat.create_workstation("ws-2").await?;
+    let ws3 = chat.create_workstation("ws-3").await?;
     for (ws, description) in [
         (
             &ws1,
@@ -344,6 +402,12 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
              пусто, из git его ставит ops. Запуск: docker compose up -d --build, порт \
              8080.",
         ),
+        (
+            &ws3,
+            "Установлено: git, curl, bash. ffmpeg, Python и шрифт не установлены — их \
+             ставит studio-ops (apk). Проект blog — /work/project; пока там пусто, из \
+             git его ставит studio-ops. Монтаж: python3 montage.py, как — в README.",
+        ),
     ] {
         chat.set_workstation_state(ws.id, "ready").await?;
         chat.describe_workstation(ws.id, description).await?;
@@ -356,6 +420,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     for (team, llm, station, roles) in [
         ("opencode", opencode, ws2.id, OPENCODE_BOTS),
         ("ollama", ollama, ws1.id, OLLAMA_BOTS),
+        ("studio", opencode, ws3.id, STUDIO_BOTS),
     ] {
         let team = platform.create_team(team, by_bob).await?;
         teams.push(team);
@@ -389,7 +454,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|e| format!("команда {team}, {name}: {e:?}"))?;
         }
     }
-    let (opencode_team, ollama_team) = (teams[0], teams[1]);
+    let (opencode_team, ollama_team, studio_team) = (teams[0], teams[1], teams[2]);
 
     // --- Агент alice — её замена, пока её нет: на дефолтной LLM, выключен.
     platform
@@ -409,13 +474,14 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // --- Проекты. Внешний адрес site — пример, без ключа.
     let site = platform.create_project("site", ollama_team).await?;
     let tasks = platform.create_project("tasks", opencode_team).await?;
+    let blog = platform.create_project("blog", studio_team).await?;
     platform
         .set_project_external(site, Some("git@example.com:site.git"), None)
         .await?;
     let git = crate::git_host::GitHost::from_env(db_path);
     // Сид — полный сброс: репозитории прежнего сида уходят вместе с БД.
     let _ = std::fs::remove_dir_all(git.root());
-    for (project, files) in [(site, SITE), (tasks, TASKS)] {
+    for (project, files) in [(site, SITE), (tasks, TASKS), (blog, BLOG)] {
         git.create(project).await?;
         git.seed_files(project, files).await?;
         platform.set_project_git(project).await?;
@@ -510,6 +576,56 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     // --- Чат site пустой: сразу позвать `@frontend-lite`.
     chat.open_session(site, Some("Проверка"), alice).await?;
+
+    // --- Чат blog: сценарий одобрен, дальше — снять отрезки и позвать director.
+    let video = chat.open_session(blog, Some("Кофе в турке"), alice).await?;
+    let mut parent = None;
+    for (author, body) in [
+        (
+            alice,
+            "@writer нужен короткий ролик про кофе дома, без кофемашины. Что предложишь?",
+        ),
+        (
+            bots["writer"],
+            "Три идеи:\n\n\
+             1. **Почему кофе в турке горчит** — начать с вопроса, показать одну ошибку \
+             и как её не сделать.\n\
+             2. **Кофе за минуту** — вся варка без слов, только звуки и подписи.\n\
+             3. **Три турки, один кофе** — сравнить, меняется ли вкус.\n\n\
+             Первую снять проще всего: нужна одна варка. Какую берём?",
+        ),
+        (
+            alice,
+            "Первую. Коротко, секунд на 25, снимать буду телефоном.",
+        ),
+        (
+            bots["writer"],
+            "Сценарий — `videos/coffee/script.md`, семь сцен:\n\n\
+             1. Стакан кофе с пеной — «Кофе в турке горчит? Вы его кипятите»\n\
+             2. Ложка молотого кофе — «Ложка с горкой, помол — как пудра»\n\
+             3. Сахар в турку — «Сахар — сразу, если пьёте сладкий»\n\
+             4. Турка на огне — «Огонь — самый маленький»\n\
+             5. Пена поднимается — «Пена пошла вверх — снимаем»\n\
+             6. Кофе льётся в стакан — «Минуту постоял — разливаем»\n\
+             7. Стакан, медленно — «Не кипятите — и не горчит»\n\n\
+             Снимайте по отрезку на сцену, с запасом в секунду по краям. Отрезки \
+             пришлите сюда, подпишите «сцена 2, дубль 1» и позовите director.",
+        ),
+    ] {
+        let sent = chat
+            .send_message(
+                video.id,
+                author,
+                NewMessage {
+                    parent_id: parent,
+                    by_agent: author != alice,
+                    ..body.into()
+                },
+            )
+            .await?
+            .ok_or("сообщение blog не записано")?;
+        parent = Some(sent.id);
+    }
 
     // --- Трассировка: выполненная задача + pending human-запрос.
     trace.create_task("seed-task-001", "dev").await?;
@@ -625,10 +741,128 @@ mod tests {
         assert!(branches.iter().any(|b| b.name == DUE_DATE_BRANCH));
     }
 
+    fn skill(name: &str) -> &'static str {
+        SKILLS.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    /// Команда studio: сценарист, режиссёр, монтажёр и свой админ станций —
+    /// на OpenCode Go, со своей станцией и проектом.
+    #[tokio::test]
+    async fn studio_team_runs_project_blog_on_its_own_station() {
+        let dir = crate::testing::temp_path("aga-seed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trace.db").display().to_string();
+        seed(&path).await.unwrap();
+        let store = PlatformStore::new(&path).await.unwrap();
+        let chat = ChatStore::new(&path).await.unwrap();
+
+        let teams = store.list_teams().await.unwrap();
+        let studio = teams.iter().find(|t| t.name == "studio").unwrap();
+        let agents = store.list_agents().await.unwrap();
+        let llm = store.default_llm_connection().await.unwrap().unwrap();
+        let stations = chat.list_workstations().await.unwrap();
+        // Номер пода — id станции: станция команды обязана быть третьей.
+        let ws3 = stations.iter().find(|w| w.name == "ws-3").unwrap();
+        assert_eq!(ws3.id, 3);
+
+        let mut bots = Vec::new();
+        for user in &studio.members {
+            let user = chat.get_user(*user).await.unwrap().unwrap();
+            if user.kind != crate::chat::USER_BOT {
+                continue;
+            }
+            let agent = agents.iter().find(|a| a.user_id == user.id).unwrap();
+            assert_eq!(agent.llm_id, Some(llm.id), "{}", user.name);
+            for ws in &stations {
+                let folders = chat.station_folders(ws.id, user.id).await.unwrap();
+                let expected: &[&str] = if ws.id == ws3.id && !agent.is_admin {
+                    &[PROJECT_FOLDER]
+                } else {
+                    &[]
+                };
+                assert_eq!(folders, expected, "{} на {}", user.name, ws.name);
+            }
+            bots.push((user.name, agent.is_admin));
+        }
+        let expected = [
+            ("writer", false),
+            ("director", false),
+            ("editor", false),
+            ("studio-ops", true),
+        ];
+        assert_eq!(
+            bots,
+            expected.map(|(name, admin)| (name.to_string(), admin))
+        );
+
+        let projects = store.get_all_projects().await.unwrap();
+        let blog = projects.iter().find(|p| p.name == "blog").unwrap();
+        assert_eq!(blog.team_ids, [studio.id]);
+        let git = crate::git_host::GitHost::from_env(&path);
+        for file in ["montage.py", "videos/coffee/script.md"] {
+            let shown = std::process::Command::new("git")
+                .arg("-C")
+                .arg(git.repo_path(blog.id))
+                .args(["cat-file", "-e", &format!("main:{file}")])
+                .status()
+                .unwrap();
+            assert!(shown.success(), "{file}");
+        }
+    }
+
+    /// Сценарий в чате — тот же, что в git: по нему снимают и монтируют.
+    #[tokio::test]
+    async fn blog_chat_ends_with_approved_script_that_is_in_its_git() {
+        let dir = crate::testing::temp_path("aga-seed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trace.db").display().to_string();
+        seed(&path).await.unwrap();
+        let pool = crate::db::open(&path).await.unwrap();
+        let (author, body): (String, String) = sqlx::query_as(
+            "SELECT u.name, m.body FROM messages m JOIN chat_users u ON u.id = m.author_id \
+             WHERE m.body LIKE '%videos/coffee/script.md%' ORDER BY m.id DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(author, "writer");
+        let script = BLOG.iter().find(|(p, _)| *p == "videos/coffee/script.md");
+        let script = script.unwrap().1;
+        let lines: Vec<_> = body.split('«').skip(1).take(7).collect();
+        assert_eq!(lines.len(), 7);
+        for line in lines {
+            let line = line.split('»').next().unwrap();
+            assert!(script.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn writer_offers_ideas_first_then_writes_numbered_scenes_and_saves_approved_script() {
+        let skill = skill("video-script");
+        assert!(skill.contains("сначала предложи 3–5 идей"));
+        assert!(skill.contains("Сценарий пиши по выбранной"));
+        assert!(skill.contains("таблица с номерами сцен"));
+        assert!(skill.contains("Сценарий одобрили — сохрани"));
+    }
+
+    #[test]
+    fn director_asks_what_is_in_clip_when_script_and_caption_do_not_tell() {
+        let skill = skill("video-plan");
+        assert!(skill.contains("Картинку ты не видишь"));
+        assert!(skill.contains("спроси через `ask_human`, не угадывай"));
+    }
+
+    #[test]
+    fn editor_changes_plan_on_remark_and_sends_new_version_as_new_message() {
+        let skill = skill("video-edit");
+        assert!(skill.contains("Правь план, а не `montage.py`"));
+        assert!(skill.contains("новую версию пришли новым сообщением"));
+    }
+
     /// Файл, забытый в списке, не попал бы в git проекта.
     #[test]
     fn every_project_file_is_embedded() {
-        for (dir, files) in [("site", SITE), ("tasks", TASKS)] {
+        for (dir, files) in [("site", SITE), ("tasks", TASKS), ("blog", BLOG)] {
             let out = std::process::Command::new("git")
                 .args(["ls-files", "-co", "--exclude-standard"])
                 .current_dir(format!("{}/seed/{dir}", env!("CARGO_MANIFEST_DIR")))

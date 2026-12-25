@@ -127,7 +127,9 @@ aga/
   боты без входа — две одинаковые команды на разных LLM: `opencode` (`backend`,
   `frontend`, `reviewer`, `ops`; проект `tasks` — Rust,
   SQLite и React) и `ollama` (те же с `-lite`; проект `site` — одна страница:
-  быстрые проверки и работа без подписки); код проектов — `main/seed/`; фиксированные `sso_subject` (см.
+  быстрые проверки и работа без подписки). Третья команда — `studio` (`writer`,
+  `director`, `editor`, `studio-ops` на OpenCode Go; проект `blog`): сценарий,
+  монтажный план и ролик из отрезков, снятых людьми. Код проектов — `main/seed/`; фиксированные `sso_subject` (см.
   `infra/k8s/core/keycloak-realm.json`) — вход через Keycloak находит тех же юзеров.
 - Дефолтная LLM сида — OpenCode Go (`opencode-go`, `deepseek-v4.1-flash`): ключ
   админ вводит на странице «LLM» один раз, повторный сид его сохраняет.
@@ -270,7 +272,8 @@ aga/
 
 ## Verification
 - Сборка и линт ядра: `make build`, `make lint` — без ошибок.
-- Тесты ядра: `make test` (cargo test в `main/`).
+- Тесты ядра: `make test` (cargo test в `main/`); монтаж роликов проекта `blog` —
+  `make test-montage` (в Docker).
 - Фронт: `make run-front` — страница грузится без ошибок консоли; Storybook
   и unit-тесты строятся без ошибок.
 - Стенд: `make verify` (отвечает и изолирован), `make e2e` (сценарии в браузере

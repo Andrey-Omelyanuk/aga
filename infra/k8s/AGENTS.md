@@ -23,7 +23,7 @@ infra/k8s/
     ├── 15-kubeconfig.yaml    # kubeconfig подов: tokenFile своего SA
     ├── 20-pvc.yaml           # БД ядра и git проектов (общий том с рантаймом)
     ├── 30-deployment-core.yaml, 35-deployment-agent.yaml, 36-deployment-front.yaml
-    ├── 45-stations.yaml      # станции: StatefulSet ws → поды ws-1, ws-2
+    ├── 45-stations.yaml      # станции: StatefulSet ws → поды ws-1…ws-3
     ├── 46-service-stations.yaml  # сетевые имена станций для ядра (headless)
     ├── 50-, 60- keycloak     # только при SSO=1; realm — keycloak-realm.json
     ├── 52-, 54- centrifugo
