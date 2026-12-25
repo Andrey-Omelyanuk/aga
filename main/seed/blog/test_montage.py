@@ -120,6 +120,15 @@ class Montage(unittest.TestCase):
         for x, y in ((3, 3), (WIDTH - 4, HEIGHT - 4), (WIDTH // 2, 5)):
             self.assertColor(filled(x, y), RED)
 
+    def test_frame_is_exactly_the_planned_size(self):
+        # Неквадратный пиксель плеер растянул бы: 480 строк стали бы 481.
+        source = self.clip("a.mp4", "red", size="302x434")
+        for fill in (True, False):
+            video = self.build({"file": source, "fill": fill})
+            stream = json.loads(montage.run("ffprobe", "-v", "error", "-show_streams", "-of", "json", video).stdout)["streams"][0]
+            self.assertEqual((stream["width"], stream["height"]), (WIDTH, HEIGHT))
+            self.assertIn(stream.get("sample_aspect_ratio", "1:1"), ("1:1", "0:1"), fill)
+
     def test_clip_without_sound_goes_in_silent(self):
         loud, mute = self.clip("a.mp4", "red"), self.clip("b.mp4", "green", sound=None)
         video = self.build({"file": loud}, {"file": mute}, {"file": loud, "mute": True}, {"file": loud})

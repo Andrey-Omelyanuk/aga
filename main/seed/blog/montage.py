@@ -319,7 +319,7 @@ def build_clip(plan, clip, number, folder):
             file.write(subtitles(plan, clip["text"], length))
         video += f",ass={number}.ass"
     # Видео в отрезке бывает короче звука: недостающее — последний кадр.
-    video += ",tpad=stop_mode=clone:stop=-1,format=yuv420p[v]"
+    video += ",tpad=stop_mode=clone:stop=-1,setsar=1,format=yuv420p[v]"
 
     level = loudness(clip["file"], clip["from"], length) if clip["sound"] else None
     source = ["-ss", str(clip["from"]), "-i", os.path.abspath(clip["file"])]
