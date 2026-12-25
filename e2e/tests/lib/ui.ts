@@ -29,7 +29,7 @@ export function messages(page: Page, text?: string | RegExp): Locator {
 
 /** Сообщения агента от имени пользователя (по умолчанию alice). Шаги агента
  *  сюда не попадают — они свёрнуты в блок (`openSteps`). */
-export function agentReply(page: Page, text?: string | RegExp, author: UserName = 'alice'): Locator {
+export function agentReply(page: Page, text?: string | RegExp, author = 'alice'): Locator {
   const rows = page.locator(`[data-testid="message"][data-origin="agent"][data-author="${author}"]`);
   return text ? rows.filter({ hasText: text }) : rows;
 }
@@ -99,7 +99,7 @@ export function chatRow(page: Page, title: string | RegExp): Locator {
   return sidebar(page).getByTestId('chat-row').filter({ hasText: title });
 }
 
-/** Открыть сессию проекта mobx-model-ui (её открывает 40-agent-cycle): это
+/** Открыть сессию проекта site (её открывает 40-agent-cycle): это
  *  последний чат проекта, название у него — из первого сообщения. */
 export async function openSessionChat(page: Page) {
   const project = (await api<any[]>('bob', 'GET', '/projects')).find((p) => p.name === PROJECT);
@@ -110,8 +110,11 @@ export async function openSessionChat(page: Page) {
   await expect(composer(page)).toBeVisible();
 }
 
-/** Чат сида для переписки людей: проект `mobile`, без git и станций. */
-export const PEOPLE_CHAT = { project: 'mobile', title: 'Мобильный клиент' };
+/** Чат сида для переписки людей: агентов в нём никто не зовёт. */
+export const PEOPLE_CHAT = { project: 'tasks', title: 'Идеи' };
+
+/** Первый чат PROJECT в сиде: сюда ядро пишет агентам-админам о переменных. */
+export const NOTICE_CHAT = { project: PROJECT, title: 'Проверка' };
 
 /** Открыть чат проекта из боковой панели. */
 export async function openChat(page: Page, chat: { project: string; title: string }) {

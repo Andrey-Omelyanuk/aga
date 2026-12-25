@@ -4,7 +4,7 @@
 //
 //   последнее — результат инструмента → финал «Готово (e2e mock): <вывод>»;
 //   «выкати прод»          → ask_human «Разрешить деплой на прод?»;
-//   «опиши станцию»        → describe_station «mobx-model-ui в /work/project (e2e)»;
+//   «опиши станцию»        → describe_station «site в /work/project (e2e)»;
 //   «поставь проект»       → shell на станции: клон проекта из git ядра в /work/project;
 //   «выдай доступ bob»     → grant_station_folder: bob — папка /work/project;
 //   «отзови доступ bob»    → revoke_station_folder;
@@ -30,9 +30,9 @@ const http = require('http');
 const CLIP = require('fs').readFileSync(`${__dirname}/clip.webm`).toString('base64');
 
 const QUESTION = 'Разрешить деплой на прод?';
-// git-репозиторий проекта mobx-model-ui в ядре (сид): AGA_URL и доступ к git
+// git-репозиторий проекта site в ядре (сид): AGA_URL и доступ к git
 // ядра команда агента получает от рантайма.
-const PROJECT = '"$AGA_URL/git/3.git"';
+const PROJECT = '"$AGA_URL/git/1.git"';
 
 const text = (m) => (typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? ''));
 const final = (content) => ({ role: 'assistant', content });
@@ -52,7 +52,7 @@ const makeClip = (station, said) => {
 // Порядок важен: проверяется первая совпавшая фраза.
 const TOOLS = [
   ['выкати прод', () => call('ask_human', { question: QUESTION })],
-  ['опиши станцию', (st) => call('describe_station', { station: st, description: 'mobx-model-ui в /work/project (e2e)' })],
+  ['опиши станцию', (st) => call('describe_station', { station: st, description: 'site в /work/project (e2e)' })],
   ['поставь проект', (st) => shell(st, `find /work/project -mindepth 1 -delete && git clone -q ${PROJECT} /work/project && ls /work/project`)],
   ['выдай доступ bob', (st) => call('grant_station_folder', { station: st, agent: 'bob', folder: '/work/project' })],
   ['отзови доступ bob', (st) => call('revoke_station_folder', { station: st, agent: 'bob', folder: '/work/project' })],

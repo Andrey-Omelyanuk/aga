@@ -3,10 +3,12 @@ import { expect, test, type Page } from '@playwright/test';
 import { api, onStation, PROJECT } from './lib/stand';
 import {
   agentReply,
+  NOTICE_CHAT,
   as,
   chatRow,
   composer,
   messages,
+  openChat,
   openProjectChats,
   openProjectFolder,
   openSpace,
@@ -19,11 +21,10 @@ import {
 
 // Рабочий цикл агентов через веб-клиент: alice и bob — два браузера на одном
 // стенде. Шаги идут по очереди и продолжают друг друга: сессия — чат для
-// остальных. Проект ведёт команда ui (bob — глобальный админ — её создал,
-// alice и бот coder — члены; ролей в команде нет); агент alice — её замена,
-// в сиде выключен; coder и reviewer — боты с агентами. Станции ws-1 (с
-// описанием и папкой alice) и ws-2 без держателя и гостей. Описание —
-// e2e/README.md.
+// остальных. Проект ведёт команда ollama (bob — глобальный админ — её создал,
+// alice и боты `*-lite` — члены; ролей в команде нет); агент alice — её замена,
+// в сиде выключен. Станции ws-1 и ws-2 — с описаниями, без держателя и гостей.
+// Описание — e2e/README.md.
 test.describe.configure({ mode: 'serial' });
 
 const WS = 'ws-1';
@@ -72,36 +73,36 @@ async function openChanges(page: Page) {
   await ws1.getByRole('link', { name: 'Изменения' }).click();
 }
 
-test('team: bob, the admin, adds reviewer to team ui — the history shows it; alice only looks', async ({ browser }) => {
+test('team: bob, the admin, adds reviewer-lite to team opencode — the history shows it; alice only looks', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await bob.goto('/config/teams');
-  await teamRow(bob, 'ui').click();
+  await teamRow(bob, 'opencode').click();
   const details = teamDetails(bob);
-  await details.getByLabel('— добавить пользователя —').selectOption({ label: '@reviewer' });
+  await details.getByLabel('— добавить пользователя —').selectOption({ label: '@reviewer-lite' });
   await details.getByRole('button', { name: 'Добавить', exact: true }).click();
   await expect(bob.getByText('Пользователь добавлен')).toBeVisible();
-  // Детали выбранной команды: reviewer добавлен (ролей нет), проект на месте.
-  await expect(details).toContainText('@reviewer');
+  // Детали выбранной команды: reviewer-lite добавлен (ролей нет), проект на месте.
+  await expect(details).toContainText('@reviewer-lite');
   await expect(details).not.toContainText('участник');
-  await expect(details).toContainText(PROJECT);
-  await expect(bob.getByTestId('team-history')).toContainText('@bob добавил @reviewer');
+  await expect(details).toContainText('tasks');
+  await expect(bob.getByTestId('team-history')).toContainText('@bob добавил @reviewer-lite');
 
   // Поиск по участнику и по проекту находит команду.
   const search = bob.getByPlaceholder('Поиск по участнику или проекту');
-  await search.fill('reviewer');
-  await expect(teamRow(bob, 'ui')).toBeVisible();
-  await search.fill(PROJECT);
-  await expect(teamRow(bob, 'ui')).toBeVisible();
+  await search.fill('reviewer-lite');
+  await expect(teamRow(bob, 'opencode')).toBeVisible();
+  await search.fill('tasks');
+  await expect(teamRow(bob, 'opencode')).toBeVisible();
   await search.fill('');
 
   // Участник команды не создаёт команд и не правит состав — только смотрит.
   const alice = await as(browser, 'alice');
   await alice.goto('/config/teams');
   await expect(alice.getByRole('button', { name: 'Создать команду' })).toHaveCount(0);
-  await teamRow(alice, 'ui').click();
+  await teamRow(alice, 'opencode').click();
   const aliceDetails = teamDetails(alice);
   await expect(aliceDetails.getByRole('button', { name: 'Добавить', exact: true })).toHaveCount(0);
-  await expect(alice.getByTestId('team-history')).toContainText('@bob добавил @reviewer');
+  await expect(alice.getByTestId('team-history')).toContainText('@bob добавил @reviewer-lite');
 });
 
 test('users: bob, the admin, creates a bot — marked with the bot icon; alice cannot', async ({ browser }) => {
@@ -112,8 +113,8 @@ test('users: bob, the admin, creates a bot — marked with the bot icon; alice c
   await expect(bob.getByText('Бот заведён')).toBeVisible();
   const bot = bob.getByTestId('user').filter({ hasText: 'e2e-bot' });
   await expect(bot.getByRole('img', { name: 'бот' })).toBeVisible();
-  // Сид: coder — тоже бот, alice — человек.
-  await expect(bob.getByTestId('user').filter({ hasText: 'coder' }).getByRole('img', { name: 'бот' })).toBeVisible();
+  // Сид: backend-lite — тоже бот, alice — человек.
+  await expect(bob.getByTestId('user').filter({ hasText: 'backend-lite' }).getByRole('img', { name: 'бот' })).toBeVisible();
   await expect(bob.getByTestId('user').filter({ hasText: 'alice' }).getByRole('img', { name: 'бот' })).toHaveCount(0);
 
   const alice = await as(browser, 'alice');
@@ -123,7 +124,7 @@ test('users: bob, the admin, creates a bot — marked with the bot icon; alice c
   await expect(alice.getByRole('button', { name: 'Деактивировать' })).toHaveCount(0);
 });
 
-test('users: alice turns on her stand-in agent in her details; she has no switch on the coder bot agent', async ({ browser }) => {
+test('users: alice turns on her stand-in agent in her details; she has no switch on a bot agent', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   const alice = await as(browser, 'alice');
   const details = await openUser(alice, 'alice');
@@ -133,9 +134,9 @@ test('users: alice turns on her stand-in agent in her details; she has no switch
   await details.getByRole('button', { name: 'Включить' }).click();
   await expect(details).toContainText('включён');
 
-  // Чужой агент: у агента coder выключателя для alice нет.
-  await userRow(alice, 'coder').click();
-  await expect(userDetails(alice)).toContainText('coder');
+  // Чужой агент: у агента backend-lite выключателя для alice нет.
+  await userRow(alice, 'backend-lite').click();
+  await expect(userDetails(alice)).toContainText('backend-lite');
   await expect(
     userDetails(alice).getByRole('button', { name: /Включить|Выключить/ }),
   ).toHaveCount(0);
@@ -144,50 +145,57 @@ test('users: alice turns on her stand-in agent in her details; she has no switch
   await expect(bobDetails).toContainText('включён');
 });
 
-test('projects: mobx-model-ui keeps its git in core, mobile has none; only the admin manages git', async ({ browser }) => {
+test('projects: site keeps its git in core, a new project has none; only the admin manages git', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   // Слева список, справа — настройки выбранного по вкладкам.
   await bob.goto('/config/projects');
+  await bob.getByTestId('project-row-1').click();
+  const site = bob.getByTestId('project-1');
+  await expect(site).toContainText(PROJECT);
+  await site.getByRole('button', { name: 'Git', exact: true }).click();
+  await expect(site).toContainText('/git/1.git');
+  await expect(site).toContainText('git@example.com:site.git');
+  // Новый проект — без git, пока админ его не заведёт.
+  await bob.getByLabel('Имя проекта').fill('e2e-notes');
+  await bob.getByLabel('Команда нового проекта').selectOption({ label: 'ollama' });
+  await bob.getByRole('button', { name: 'Добавить проект' }).click();
   await bob.getByTestId('project-row-3').click();
-  const ui = bob.getByTestId('project-3');
-  await expect(ui).toContainText('mobx-model-ui');
-  await ui.getByRole('button', { name: 'Git', exact: true }).click();
-  await expect(ui).toContainText('/git/3.git');
-  await expect(ui).toContainText('git@github.com:Andrey-Omelyanuk/mobx-model-ui.git');
-  await bob.getByTestId('project-row-2').click();
-  await expect(bob.getByTestId('project-2')).toContainText('нет — проект без git');
-  await expect(bob.getByTestId('project-2').getByRole('button', { name: 'Завести git' })).toBeVisible();
+  const notes = bob.getByTestId('project-3');
+  await expect(notes).toContainText('e2e-notes');
+  await notes.getByRole('button', { name: 'Git', exact: true }).click();
+  await expect(notes).toContainText('нет — проект без git');
+  await expect(notes.getByRole('button', { name: 'Завести git' })).toBeVisible();
 
   const alice = await as(browser, 'alice');
-  await alice.goto('/config/projects/3/git');
-  await expect(alice.getByTestId('project-3')).toContainText('/git/3.git');
+  await alice.goto('/config/projects/1/git');
+  await expect(alice.getByTestId('project-1')).toContainText('/git/1.git');
   await expect(alice.getByRole('button', { name: 'Завести git' })).toHaveCount(0);
   await expect(alice.getByRole('button', { name: 'Отправить во внешний' })).toHaveCount(0);
 });
 
-test('freeze: bob freezes mobile — it is marked, no session opens, nothing to delete; then unfreezes', async ({ browser }) => {
+test('freeze: bob freezes tasks — it is marked, no session opens, nothing to delete; then unfreezes', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await bob.goto('/config/projects/2');
-  const mobile = bob.getByTestId('project-2');
-  await expect(mobile).toBeVisible();
+  const tasks = bob.getByTestId('project-2');
+  await expect(tasks).toBeVisible();
   await expect(bob.getByRole('button', { name: /Удалить/ })).toHaveCount(0);
   // Заморозка — с подтверждением.
-  await mobile.getByRole('button', { name: 'Заморозить' }).click();
+  await tasks.getByRole('button', { name: 'Заморозить' }).click();
   await bob.getByRole('dialog').getByRole('button', { name: 'Заморозить' }).click();
-  await expect(mobile).toContainText('заморожен');
+  await expect(tasks).toContainText('заморожен');
 
   const alice = await as(browser, 'alice');
-  await openProjectChats(alice, 'mobile');
+  await openProjectChats(alice, 'tasks');
   const newChat = sidebar(alice).getByRole('button', { name: 'Новый чат', exact: true });
   await expect(newChat).toBeDisabled();
   await expect(newChat).toHaveAttribute('title', 'Проект заморожен — его можно только читать');
 
-  await mobile.getByRole('button', { name: 'Разморозить' }).click();
-  await expect(mobile).not.toContainText('заморожен');
+  await tasks.getByRole('button', { name: 'Разморозить' }).click();
+  await expect(tasks).not.toContainText('заморожен');
   // Обе правки — в истории проекта, с автором.
-  await mobile.getByRole('button', { name: 'История' }).click();
-  await expect(mobile.getByTestId('project-history')).toContainText('@bob: заморозил проект');
-  await expect(mobile.getByTestId('project-history')).toContainText('@bob: разморозил проект');
+  await tasks.getByRole('button', { name: 'История' }).click();
+  await expect(tasks.getByTestId('project-history')).toContainText('@bob: заморозил проект');
+  await expect(tasks.getByTestId('project-history')).toContainText('@bob: разморозил проект');
 });
 
 test('session: alice opens a session by the project — no station to choose', async ({ browser }) => {
@@ -203,7 +211,7 @@ test('session: alice opens a session by the project — no station to choose', a
 test('stations: one read-only list with descriptions; files open from the station', async ({ browser }) => {
   const alice = await as(browser, 'alice');
   const ws1 = await openSpace(alice, WS);
-  await expect(ws1).toContainText('backend');
+  await expect(ws1).toContainText(PROJECT);
   await expect(ws1).not.toContainText('Держатель');
   await expect(ws1).not.toContainText('Гость');
   await expect(ws1.getByRole('button')).toHaveCount(0);
@@ -216,19 +224,15 @@ test('stations: one read-only list with descriptions; files open from the statio
   await expect(alice.getByRole('main').getByText('space-1', { exact: true }).first()).toBeVisible();
 });
 
-test('agent (ollama): bob asks @alice, the agent answers as alice live in the chat', async ({ browser }) => {
+test('agent (ollama): bob asks @frontend-lite, the bot answers live in the chat', async ({ browser }) => {
   test.skip(!process.env.E2E_LLM_MODEL, 'нужна модель кластера: make llm-up, E2E_LLM_MODEL');
-  // Дефолтная LLM сида — OpenCode Go: платная и с ключом. Тест идёт на
-  // локальной модели.
-  const ollama = (await api<any[]>('bob', 'GET', '/llms')).find((c) => c.name === 'ollama-local');
-  await api('bob', 'POST', '/settings/llm-default', { llm_id: ollama.id });
-
+  // Боты команды ollama ходят в локальную модель без всякой настройки.
   const bob = await as(browser, 'bob');
   await inSession(bob);
-  await send(bob, '@alice что за проект?');
+  await send(bob, '@frontend-lite привет! Чем ты занимаешься?');
 
   // Ответ приходит по websocket (Centrifugo) — без перезагрузки страницы.
-  const reply = agentReply(bob).first();
+  const reply = agentReply(bob, undefined, 'frontend-lite').first();
   await expect(reply).toBeVisible({ timeout: 10 * 60_000 });
   await expect(reply).not.toContainText('Ошибка:');
 });
@@ -277,6 +281,11 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
     await details.getByRole('button', { name: 'Сохранить агента' }).click();
     await expect(page.getByText('Агент сохранён').last()).toBeVisible();
   }
+  // Дальше админ станций — агент alice на mock. ops-lite из сида ходит в
+  // настоящую модель и отвечал бы вместе с ним — админ его выключает.
+  const ops = await openUser(bob, 'ops-lite');
+  await ops.getByRole('button', { name: 'Выключить' }).click();
+  await expect(ops).toContainText('выключен');
   // Глобальный админ bob назначает агента alice агентом-админом; у alice
   // кнопки назначения нет.
   let aliceDetails = await openUser(bob, 'alice');
@@ -314,14 +323,14 @@ test('station: alice’s admin agent sets up the project on ws-1 and describes i
   await expect(agentReply(bob, `Описание станции ${WS} записано`)).toBeVisible({ timeout: 2 * 60_000 });
 
   const ws1 = await openSpace(bob, WS);
-  await expect(ws1).toContainText('mobx-model-ui в /work/project (e2e)');
+  await expect(ws1).toContainText('site в /work/project (e2e)');
   await expect(ws1).not.toContainText('Держатель');
 
   // «Файлы» со станции: склонированный проект, README.md открывается.
   await ws1.getByRole('link', { name: 'Файлы' }).click();
   await openProjectFolder(bob);
   await bob.getByRole('button', { name: 'README.md' }).click();
-  await expect(bob.getByText(/mobx-model-ui/i).last()).toBeVisible();
+  await expect(bob.getByText(/Сайт-визитка/).last()).toBeVisible();
 });
 
 test('work: the agent runs a command on its station — the file shows in Files and Changes', async ({ browser }) => {
@@ -356,14 +365,14 @@ test('files: alice’s agent puts a file into project files with aga — bob see
     timeout: 2 * 60_000,
   });
 
-  // «Проекты»: файлы mobx-model-ui → docs → e2e.md, ссылка — адрес с секретом.
-  await bob.goto('/config/projects/3');
-  const project = bob.getByTestId('project-3');
+  // «Проекты»: файлы site → docs → e2e.md, ссылка — адрес с секретом.
+  await bob.goto('/config/projects/1');
+  const project = bob.getByTestId('project-1');
   await project.getByRole('button', { name: /Файлы проекта/ }).click();
   await project.getByRole('button', { name: /docs\// }).click();
   const link = project.getByRole('link', { name: 'e2e.md' });
   const href = await link.getAttribute('href');
-  expect(href).toMatch(/\/f\/p3~[0-9a-f]{32}\/docs~[0-9a-f]{32}\/e2e\.md~[0-9a-f]{32}$/);
+  expect(href).toMatch(/\/f\/p1~[0-9a-f]{32}\/docs~[0-9a-f]{32}\/e2e\.md~[0-9a-f]{32}$/);
 
   // По адресу файл открывается без входа (новый контекст без сессии).
   const anon = await browser.newContext();
@@ -449,8 +458,8 @@ test('media: bob attaches photos — the agent makes a video of them, it plays i
 
 test('env: bob sets a variable and a secret — the admin agent hears of it, passes the secret by name and restarts the station', async ({ browser }) => {
   const bob = await as(browser, 'bob');
-  await bob.goto('/config/projects/3');
-  const project = bob.getByTestId('project-3');
+  await bob.goto('/config/projects/1');
+  const project = bob.getByTestId('project-1');
   await project.getByRole('button', { name: /Переменные и секреты/ }).click();
   await project.getByLabel('Задать переменную: ИМЯ').fill('E2E_MODE');
   await project.getByLabel('Задать переменную: значение').fill('on');
@@ -466,10 +475,11 @@ test('env: bob sets a variable and a secret — the admin agent hears of it, pas
   await secret.getByRole('button', { name: 'Показать' }).click();
   await expect(secret).toContainText('tok-e2e-123');
 
-  // Агенту-админу alice — сообщения с упоминанием в чате проекта.
-  await inSession(bob);
+  // Агенту-админу alice — сообщения с упоминанием в первом чате проекта.
+  await openChat(bob, NOTICE_CHAT);
   await expect(messages(bob, `@alice переменные проекта «${PROJECT}» изменились`)).toBeVisible();
   await expect(messages(bob, `@alice секреты проекта «${PROJECT}» изменились`)).toBeVisible();
+  await inSession(bob);
 
   // Агент-админ передаёт значения на станцию: секрет — по имени, значение
   // модели не возвращается.
@@ -522,11 +532,11 @@ nohup setsid nc -lk -p 3001 -e /tmp/shop.sh >/dev/null 2>&1 </dev/null &`,
 
   // Проект: ссылка видна участнику, публикация — в истории.
   const alice = await as(browser, 'alice');
-  await alice.goto('/config/projects/3/apps');
+  await alice.goto('/config/projects/1/apps');
   const app = alice.getByTestId('project-app').filter({ hasText: 'shop-e2e' });
   await expect(app.getByRole('link')).toHaveAttribute('href', link);
   await expect(app).not.toContainText('не отвечает');
-  await alice.goto('/config/projects/3/history');
+  await alice.goto('/config/projects/1/history');
   await expect(alice.getByTestId('project-history')).toContainText('@alice: опубликовал приложение shop-e2e');
 
   await inSession(bob);

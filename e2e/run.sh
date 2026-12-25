@@ -64,10 +64,9 @@ spec:
 YAML
 } | k apply -f - >/dev/null
 bash "$ROOT/infra/stand.sh" seed >/dev/null
-# Скрипт mock и отметка старта рантайма читаются при запуске пода.
-k rollout restart deploy/llm-mock deploy/aga-agent >/dev/null
+# Скрипт mock читается при запуске пода.
+k rollout restart deploy/llm-mock >/dev/null
 k rollout status deploy/llm-mock --timeout=300s >/dev/null
-k rollout status deploy/aga-agent --timeout=300s >/dev/null
 
 echo "==> playwright ($DEV_URL)"
 rm -rf "${E2E_DIR:?}/.auth/$NS"

@@ -9,12 +9,12 @@ test('stations are read-only: neither participant nor admin gets station control
   // инструментами; человек-админ тоже не управляет станциями из интерфейса.
   const alice = await as(browser, 'alice');
   const ws1 = await openSpace(alice);
-  await expect(ws1).toContainText('backend');
+  await expect(ws1).toContainText('site');
   await expect(ws1.getByRole('button')).toHaveCount(0);
 
   const bob = await as(browser, 'bob');
   const bobWs1 = await openSpace(bob);
-  await expect(bobWs1).toContainText('backend');
+  await expect(bobWs1).toContainText('site');
   await expect(bobWs1.getByRole('button')).toHaveCount(0);
 });
 

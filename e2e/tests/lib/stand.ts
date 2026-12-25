@@ -7,16 +7,16 @@ import { execFileSync } from 'node:child_process';
 export const CORE = process.env.E2E_CORE ?? 'http://api.localhost';
 
 /** Локальные учётки стенда, совпадают с сидом (`aga seed`). Учётки
- *  агентов (coder, reviewer) — без пароля, войти под ними нельзя. */
+ *  ботов — без пароля, войти под ними нельзя. */
 export const USERS = {
   alice: { login: 'alice', password: 'alice-pass' }, // participant
   bob: { login: 'bob', password: 'bob-pass' }, // admin
 } as const;
 export type UserName = keyof typeof USERS;
 
-/** Проект сида, который ведёт команда ui (bob, alice и бот coder): его
- *  git-репозиторий хранит ядро (`/git/3.git`, README в первом коммите). */
-export const PROJECT = 'mobx-model-ui';
+/** Проект сида, который ведёт команда ollama (bob, alice и боты `*-lite`): его
+ *  git-репозиторий хранит ядро (`/git/1.git`, страница в первом коммите). */
+export const PROJECT = 'site';
 
 export const authFile = (user: UserName) => `.auth/${process.env.E2E_NAMESPACE}/${user}.json`;
 
