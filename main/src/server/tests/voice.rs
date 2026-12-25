@@ -1,5 +1,6 @@
 //! Голос: запись, загруженная к будущему сообщению, и её расшифровка — сервисом,
-//! который выбрал админ, или локальным.
+//! который выбрал админ, или локальным; расшифровка файла со станции (`aga
+//! transcribe`) — им же.
 
 use super::attachments::upload;
 use super::*;
@@ -247,4 +248,150 @@ async fn only_admin_chooses_and_clears_speech_connection() {
     admin.post("/settings/llm-speech", again).await;
     admin.delete(format!("/llms/{id}")).await;
     assert!(state.platform.speech_llm().await.unwrap().is_none());
+}
+
+// === Станция: CLI `aga transcribe` ===
+
+/// Чат, где работает агент alice: (alice, чат).
+async fn agent_chat(state: &AppState) -> (i64, i64) {
+    let (_, chat) = project_with_session(state).await;
+    (alice(state).id().await, chat)
+}
+
+/// Команда агента, расшифровывающая файл на станции: (успех, вывод).
+async fn transcribe_on_station(state: &AppState, (user, chat): (i64, i64)) -> (bool, String) {
+    let script = "printf sound-bytes > 'сцена 1.ogg' && aga transcribe 'сцена 1.ogg'";
+    on_station(state, &serve(state).await, user, chat, script).await
+}
+
+#[tokio::test]
+async fn agent_transcribes_station_file_and_gets_time_of_each_word() {
+    let state = test_state(true).await;
+    let agent = agent_chat(&state).await;
+    // Так отвечает Whisper: слово начинается с пробела, «-тренер» — его продолжение.
+    let words = json!([
+        {"start": 0.5, "end": 0.92, "word": " Я", "probability": 0.9},
+        {"start": 0.92, "end": 1.3, "word": " кофе"},
+        {"start": 1.3, "end": 1.714, "word": "-тренер."}
+    ]);
+    let phrases = json!([{"start": 0.5, "end": 1.714, "text": " Я кофе-тренер."}]);
+    let answer = json!({"text": "Я кофе-тренер.", "words": words, "segments": phrases});
+    let (url, heard) = speech_service(StatusCode::OK, answer).await;
+    choose_speech(&state, &url).await;
+
+    let (ok, out) = transcribe_on_station(&state, agent).await;
+    assert!(ok, "{out}");
+    assert_eq!(out, "0.50 0.92 Я\n0.92 1.71 кофе-тренер.\n");
+    let (_, form) = heard.lock().unwrap()[0].clone();
+    assert!(form.contains("sound-bytes"), "{form}");
+    assert!(form.contains("сцена 1.ogg"), "{form}");
+    assert!(form.contains("verbose_json"), "{form}");
+
+    // OpenAI отдаёт слова без пробелов: склеивать их нельзя.
+    let words = json!([{"start": 0, "end": 1, "word": "Я"}, {"start": 1, "end": 2, "word": "тут"}]);
+    let answer = json!({"text": "Я тут", "words": words});
+    let (url, _) = speech_service(StatusCode::OK, answer).await;
+    choose_speech(&state, &url).await;
+    let (_, out) = transcribe_on_station(&state, agent).await;
+    assert_eq!(out, "0.00 1.00 Я\n1.00 2.00 тут\n");
+}
+
+#[tokio::test]
+async fn station_file_is_transcribed_by_same_service_as_voice() {
+    let mut state = test_state(true).await;
+    let agent = agent_chat(&state).await;
+    let said = |word: &str| json!({"text": word, "words": [{"start": 0, "end": 1, "word": word}]});
+    let (url, _) = speech_service(StatusCode::OK, said("локально")).await;
+    state.local_speech = local(url);
+    let (_, out) = transcribe_on_station(&state, agent).await;
+    assert_eq!(out, "0.00 1.00 локально\n");
+
+    let (url, heard) = speech_service(StatusCode::OK, said("подключение")).await;
+    choose_speech(&state, &url).await;
+    let (_, out) = transcribe_on_station(&state, agent).await;
+    assert_eq!(out, "0.00 1.00 подключение\n");
+    assert_eq!(heard.lock().unwrap()[0].0, "Bearer speech-key");
+}
+
+#[tokio::test]
+async fn service_without_word_time_gives_time_of_phrases() {
+    let state = test_state(true).await;
+    let agent = agent_chat(&state).await;
+    let phrases = json!([{"start": 0.5, "end": 1.7, "text": " Варим\nкофе."}]);
+    let answer = json!({"text": "Варим кофе.", "words": null, "segments": phrases});
+    let (url, _) = speech_service(StatusCode::OK, answer).await;
+    choose_speech(&state, &url).await;
+    let (ok, out) = transcribe_on_station(&state, agent).await;
+    assert!(ok, "{out}");
+    assert_eq!(out, "0.50 1.70 Варим кофе.\n");
+}
+
+#[tokio::test]
+async fn agent_sees_why_station_file_is_not_transcribed() {
+    let mut state = test_state(true).await;
+    let agent = agent_chat(&state).await;
+    let (ok, out) = transcribe_on_station(&state, agent).await;
+    assert!(!ok);
+    assert!(out.contains("не настроено: админ выбирает"), "{out}");
+
+    state.local_speech = local("http://127.0.0.1:1/v1".into());
+    let (ok, out) = transcribe_on_station(&state, agent).await;
+    assert!(!ok);
+    assert!(out.contains("make speech-up"), "{out}");
+
+    let refusal = json!({"error": "bad key speech-key"});
+    let (url, _) = speech_service(StatusCode::UNAUTHORIZED, refusal).await;
+    choose_speech(&state, &url).await;
+    let (ok, out) = transcribe_on_station(&state, agent).await;
+    assert!(!ok);
+    assert!(out.contains("отказал: причину админ"), "{out}");
+    assert!(!out.contains("speech-key"), "{out}");
+
+    // Текст есть, а когда что сказано — нет: монтировать по такому нельзя.
+    let (url, _) = speech_service(StatusCode::OK, json!({"text": "Варим"})).await;
+    choose_speech(&state, &url).await;
+    let (ok, out) = transcribe_on_station(&state, agent).await;
+    assert!(!ok);
+    assert!(out.contains("не отдаёт время слов"), "{out}");
+}
+
+#[tokio::test]
+async fn station_file_without_speech_gives_empty_list() {
+    let state = test_state(true).await;
+    let agent = agent_chat(&state).await;
+    let silence = json!({"text": "", "words": [], "segments": []});
+    let (url, _) = speech_service(StatusCode::OK, silence).await;
+    choose_speech(&state, &url).await;
+    assert_eq!(
+        transcribe_on_station(&state, agent).await,
+        (true, String::new())
+    );
+}
+
+#[tokio::test]
+async fn transcription_stops_working_with_the_end_of_agent_command() {
+    let state = test_state(true).await;
+    let (url, heard) = speech_service(StatusCode::OK, json!({"text": ""})).await;
+    choose_speech(&state, &url).await;
+    let (user, chat) = agent_chat(&state).await;
+    let minute = std::time::Duration::from_secs(60);
+    let token = state.chat_store.issue_station_token(user, chat, minute);
+    let token = token.await.unwrap();
+    let uri = format!("{}/station/transcribe?name=a.ogg", serve(&state).await);
+    let ask = || {
+        let request = reqwest::Client::new().post(&uri).bearer_auth(&token);
+        async {
+            request
+                .body("sound")
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(ask().await, 200);
+    state.chat_store.revoke_station_token(&token).await.unwrap();
+    assert_eq!(ask().await, 401);
+    assert_eq!(heard.lock().unwrap().len(), 1);
 }

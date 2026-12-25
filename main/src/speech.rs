@@ -32,11 +32,67 @@ pub enum SpeechError {
     Failed(#[from] reqwest::Error),
     #[error("{0}: {1}")]
     Refused(reqwest::StatusCode, String),
+    #[error("в ответе нет времени слов и фраз")]
+    Untimed,
 }
 
 #[derive(Deserialize)]
 struct Transcription {
     text: String,
+}
+
+/// Слово (у сервиса без времени слов — фраза) и его секунды от начала записи.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Spoken {
+    pub start: f64,
+    pub end: f64,
+    #[serde(alias = "word")]
+    pub text: String,
+}
+
+/// Ответ `verbose_json`: чего сервис не умеет, того поля нет или там `null`.
+#[derive(Deserialize)]
+struct TimedTranscription {
+    #[serde(default)]
+    text: String,
+    words: Option<Vec<Spoken>>,
+    segments: Option<Vec<Spoken>>,
+}
+
+impl TimedTranscription {
+    fn spoken(self) -> Result<Vec<Spoken>, SpeechError> {
+        let words = join_word_parts(self.words.unwrap_or_default());
+        let spoken = match words.is_empty() {
+            true => self.segments.unwrap_or_default(),
+            false => words,
+        };
+        if spoken.is_empty() && !self.text.trim().is_empty() {
+            return Err(SpeechError::Untimed);
+        }
+        let trimmed = spoken.into_iter().map(|s| Spoken {
+            // Слово на строку: перевода строки внутри быть не должно.
+            text: s.text.split_whitespace().collect::<Vec<_>>().join(" "),
+            ..s
+        });
+        Ok(trimmed.filter(|s| !s.text.is_empty()).collect())
+    }
+}
+
+/// Whisper отдаёт «кофе-тренер» частями: « кофе», «-тренер» — новое слово
+/// начинается с пробела. OpenAI пробелов не ставит вовсе: там часть — уже слово.
+fn join_word_parts(parts: Vec<Spoken>) -> Vec<Spoken> {
+    let spaced = parts.iter().any(|p| p.text.starts_with(' '));
+    let mut words: Vec<Spoken> = Vec::new();
+    for part in parts {
+        match words.last_mut() {
+            Some(word) if spaced && !part.text.starts_with(' ') => {
+                word.text += &part.text;
+                word.end = part.end;
+            }
+            _ => words.push(part),
+        }
+    }
+    words
 }
 
 impl From<LlmConnection> for SpeechService {
@@ -63,12 +119,38 @@ impl SpeechService {
     /// Расшифровать запись голоса `name`; тишина — пустая строка. Сбой не
     /// повторяется: человек ждёт у поля ввода и повторит сам.
     pub async fn transcribe(&self, name: &str, audio: Vec<u8>) -> Result<String, SpeechError> {
+        let answer = self.ask(name, audio, multipart::Form::new()).await?;
+        let transcription: Transcription = answer.json().await?;
+        Ok(transcription.text.trim().to_string())
+    }
+
+    /// Расшифровать запись `name` со временем каждого слова; сервис его не
+    /// отдаёт — со временем фраз. Тишина — пустой список.
+    pub async fn transcribe_timed(
+        &self,
+        name: &str,
+        audio: Vec<u8>,
+    ) -> Result<Vec<Spoken>, SpeechError> {
+        let form = multipart::Form::new()
+            .text("response_format", "verbose_json")
+            .text("timestamp_granularities[]", "word")
+            .text("timestamp_granularities[]", "segment");
+        let answer = self.ask(name, audio, form).await?;
+        answer.json::<TimedTranscription>().await?.spoken()
+    }
+
+    async fn ask(
+        &self,
+        name: &str,
+        audio: Vec<u8>,
+        form: multipart::Form,
+    ) -> Result<reqwest::Response, SpeechError> {
         // Формат сервис узнаёт по расширению, и `.weba` среди известных нет.
         let name = match name.strip_suffix(".weba") {
             Some(stem) => format!("{stem}.webm"),
             None => name.to_string(),
         };
-        let form = multipart::Form::new()
+        let form = form
             .text("model", self.model.clone())
             .part("file", multipart::Part::bytes(audio).file_name(name));
         let client = Client::builder()
@@ -90,7 +172,6 @@ impl SpeechService {
             let body = response.text().await.unwrap_or_default();
             return Err(SpeechError::Refused(status, body));
         }
-        let transcription: Transcription = response.json().await?;
-        Ok(transcription.text.trim().to_string())
+        Ok(response)
     }
 }

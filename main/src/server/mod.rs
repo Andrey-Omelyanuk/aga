@@ -174,6 +174,10 @@ pub fn create_router(state: AppState) -> Router {
             "/station/attach",
             post(files::station_attach).layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
+        .route(
+            "/station/transcribe",
+            post(files::station_transcribe).layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
+        )
         // === Вход веб-клиента: локальный (логин/пароль) и опциональный SSO ===
         .route("/auth/config", get(sso::auth_config))
         .route("/auth/first-admin", post(sso::create_first_admin))
