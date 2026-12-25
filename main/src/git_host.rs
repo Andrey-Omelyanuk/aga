@@ -266,6 +266,36 @@ impl GitHost {
         result.map(|_| ())
     }
 
+    /// Завести в репозитории проекта ветку от main с коммитами (сид): автор,
+    /// сообщение и правка в виде `git diff`.
+    pub async fn seed_branch(
+        &self,
+        project_id: i64,
+        branch: &str,
+        commits: &[(&str, &str, &str)],
+    ) -> Result<(), GitError> {
+        let failed = |e: std::io::Error| GitError::Failed(e.to_string());
+        let work = std::env::temp_dir().join(format!("aga-seed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&work).map_err(failed)?;
+        let result = async {
+            let repo = self.repo_path(project_id).to_string_lossy().to_string();
+            git_in(&work, &["clone", "-q", &repo, "."], &[]).await?;
+            git_in(&work, &["checkout", "-q", "-b", branch], &[]).await?;
+            for (author, message, patch) in commits {
+                std::fs::write(work.join(".git/seed.patch"), patch).map_err(failed)?;
+                git_in(&work, &["apply", "--index", ".git/seed.patch"], &[]).await?;
+                let name = format!("user.name={author}");
+                let email = format!("user.email={author}@localhost");
+                let commit = ["-c", &name, "-c", &email, "commit", "-q", "-m", message];
+                git_in(&work, &commit, &[]).await?;
+            }
+            git_in(&work, &["push", "-q", "origin", branch], &[]).await
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&work);
+        result.map(|_| ())
+    }
+
     /// Ветки репозитория проекта, недавние — первыми, и ветка по умолчанию.
     pub async fn branches(&self, project_id: i64) -> Result<(String, Vec<Branch>), GitError> {
         let repo = self.repo_path(project_id);

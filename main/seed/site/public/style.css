@@ -1,0 +1,13 @@
+body {
+  margin: 4rem auto;
+  max-width: 32rem;
+  padding: 0 1rem;
+  font-family: system-ui, sans-serif;
+  background: white;
+  color: black;
+}
+
+body.dark {
+  background: #1e1e1e;
+  color: #eeeeee;
+}

@@ -50,6 +50,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY src/ ./src/
 # Промпты агентов встраиваются в бинарь (include_str! в agent.rs).
 COPY prompts/ ./prompts/
+# Тестовый набор: скиллы и код проектов (include_str! в seed.rs).
+COPY seed/ ./seed/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/target,sharing=locked \

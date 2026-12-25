@@ -1,0 +1,136 @@
+diff --git a/README.md b/README.md
+index e29f4f1..602e928 100644
+--- a/README.md
++++ b/README.md
+@@ -33,12 +33,12 @@ cd frontend && npm ci && npm run typecheck && npm test && npm run build
+ |---|---|---|
+ | GET | `/health` | `ok`, если сервер и БД отвечают |
+ | GET | `/api/tasks` | все задачи, старые первыми |
+-| POST | `/api/tasks` | `{"title"}` → 201 и задача; пустое название — 400 |
+-| PATCH | `/api/tasks/:id` | `{"title"?, "done"?}` → задача; нет такой — 404 |
++| POST | `/api/tasks` | `{"title", "due_date"?}` → 201 и задача; пустое название — 400 |
++| PATCH | `/api/tasks/:id` | `{"title"?, "done"?, "due_date"?}` → задача; нет такой — 404 |
+ | DELETE | `/api/tasks/:id` | 204; нет такой — 404 |
+ 
+-Задача: `{"id": 1, "title": "Купить молоко", "done": false}`. Ошибка:
+-`{"error": "текст"}`.
++Задача: `{"id": 1, "title": "Купить молоко", "done": false, "due_date": "2027-01-15"}`,
++без срока `due_date` — `null`. Ошибка: `{"error": "текст"}`.
+ 
+ Новая миграция — файл `backend/migrations/NNN_имя.sql` и строка в списке
+ `MIGRATIONS` (`backend/src/lib.rs`). Применённые миграции не меняем.
+diff --git a/backend/migrations/002_due_date.sql b/backend/migrations/002_due_date.sql
+new file mode 100644
+index 0000000..569f1c1
+--- /dev/null
++++ b/backend/migrations/002_due_date.sql
+@@ -0,0 +1 @@
++ALTER TABLE tasks ADD COLUMN due_date TEXT;
+diff --git a/backend/src/lib.rs b/backend/src/lib.rs
+index 02a637f..ce9d6aa 100644
+--- a/backend/src/lib.rs
++++ b/backend/src/lib.rs
+@@ -11,24 +11,30 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
+ use serde::{Deserialize, Serialize};
+ 
+ /// Миграции по порядку; номер последней применённой — `user_version` базы.
+-const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_tasks.sql")];
++const MIGRATIONS: &[&str] = &[
++    include_str!("../migrations/001_tasks.sql"),
++    include_str!("../migrations/002_due_date.sql"),
++];
+ 
+ #[derive(Debug, Serialize)]
+ struct Task {
+     id: i64,
+     title: String,
+     done: bool,
++    due_date: Option<String>,
+ }
+ 
+ #[derive(Deserialize)]
+ struct NewTask {
+     title: String,
++    due_date: Option<String>,
+ }
+ 
+ #[derive(Deserialize)]
+ struct TaskPatch {
+     title: Option<String>,
+     done: Option<bool>,
++    due_date: Option<String>,
+ }
+ 
+ enum ApiError {
+@@ -88,13 +94,14 @@ pub fn app(db: Connection) -> Router {
+         .with_state(Db(Arc::new(Mutex::new(db))))
+ }
+ 
+-const COLUMNS: &str = "id, title, done";
++const COLUMNS: &str = "id, title, done, due_date";
+ 
+ fn task(row: &Row) -> rusqlite::Result<Task> {
+     Ok(Task {
+         id: row.get(0)?,
+         title: row.get(1)?,
+         done: row.get(2)?,
++        due_date: row.get(3)?,
+     })
+ }
+ 
+@@ -130,7 +137,10 @@ async fn create(
+ ) -> Result<(StatusCode, Json<Task>), ApiError> {
+     let title = valid_title(&new.title)?;
+     let db = db.lock();
+-    db.execute("INSERT INTO tasks (title) VALUES (?)", [title])?;
++    db.execute(
++        "INSERT INTO tasks (title, due_date) VALUES (?, ?)",
++        params![title, new.due_date],
++    )?;
+     Ok((
+         StatusCode::CREATED,
+         Json(find(&db, db.last_insert_rowid())?),
+@@ -145,8 +155,9 @@ async fn update(
+     let title = change.title.as_deref().map(valid_title).transpose()?;
+     let db = db.lock();
+     db.execute(
+-        "UPDATE tasks SET title = coalesce(?, title), done = coalesce(?, done) WHERE id = ?",
+-        params![title, change.done, id],
++        "UPDATE tasks SET title = coalesce(?, title), done = coalesce(?, done), \
++         due_date = coalesce(?, due_date) WHERE id = ?",
++        params![title, change.done, change.due_date, id],
+     )?;
+     Ok(Json(find(&db, id)?))
+ }
+@@ -189,7 +200,7 @@ mod tests {
+     #[tokio::test]
+     async fn created_task_is_listed() {
+         let app = test_app();
+-        let milk = json!({"id": 1, "title": "Молоко", "done": false});
++        let milk = json!({"id": 1, "title": "Молоко", "done": false, "due_date": null});
+         let created = call(&app, "POST", "/api/tasks", json!({"title": " Молоко "})).await;
+         assert_eq!(created, (201, milk.clone()));
+         let listed = call(&app, "GET", "/api/tasks", Value::Null).await;
+@@ -210,7 +221,21 @@ mod tests {
+         call(&app, "POST", "/api/tasks", json!({"title": "Молоко"})).await;
+         let (status, body) = call(&app, "PATCH", "/api/tasks/1", json!({"done": true})).await;
+         assert_eq!(status, 200);
+-        assert_eq!(body, json!({"id": 1, "title": "Молоко", "done": true}));
++        assert_eq!(
++            body,
++            json!({"id": 1, "title": "Молоко", "done": true, "due_date": null})
++        );
++    }
++
++    #[tokio::test]
++    async fn due_date_is_stored_and_changed() {
++        let app = test_app();
++        let new = json!({"title": "Молоко", "due_date": "2027-01-15"});
++        let (_, body) = call(&app, "POST", "/api/tasks", new).await;
++        assert_eq!(body["due_date"], "2027-01-15");
++        let change = json!({"due_date": "2027-01-20"});
++        let (_, body) = call(&app, "PATCH", "/api/tasks/1", change).await;
++        assert_eq!(body["due_date"], "2027-01-20");
+     }
+ 
+     #[tokio::test]

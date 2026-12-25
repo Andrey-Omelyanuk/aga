@@ -65,8 +65,15 @@ reset() {
   up
 }
 
-# Сид стирает всю БД стенда, --yes — подтверждение для ядра.
-seed() { need_stand; k exec deploy/aga-core -c aga -- /app/aga seed --yes; }
+# Сид стирает всю БД стенда, --yes — подтверждение для ядра. Рантайм отвечает на
+# сообщения новее своей отметки старта — без перезапуска принял бы за них
+# переписку сида.
+seed() {
+  need_stand
+  k exec deploy/aga-core -c aga -- /app/aga seed --yes
+  k rollout restart deploy/aga-agent >/dev/null
+  k rollout status deploy/aga-agent --timeout=300s >/dev/null
+}
 
 list() {
   need_cluster

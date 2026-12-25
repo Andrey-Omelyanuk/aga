@@ -1,0 +1,87 @@
+diff --git a/frontend/src/App.test.tsx b/frontend/src/App.test.tsx
+index ceba043..ba54bdf 100644
+--- a/frontend/src/App.test.tsx
++++ b/frontend/src/App.test.tsx
+@@ -19,16 +19,18 @@ test('пустой список — «Задач нет»', async () => {
+ test('новая задача уходит на сервер, поле очищается', async () => {
+   render(<App />);
+   await screen.findByText('Задач нет');
+-  const milk = { id: 1, title: 'Молоко', done: false };
++  const milk = { id: 1, title: 'Молоко', done: false, due_date: '2027-01-15' };
+   vi.mocked(api.createTask).mockResolvedValue(milk);
+   vi.mocked(api.listTasks).mockResolvedValue([milk]);
+ 
+   const input = screen.getByLabelText<HTMLInputElement>('Новая задача');
+   fireEvent.change(input, { target: { value: 'Молоко' } });
++  fireEvent.change(screen.getByLabelText('Срок'), { target: { value: '2027-01-15' } });
+   fireEvent.click(screen.getByText('Добавить'));
+ 
+   expect(await screen.findByText('Молоко')).toBeTruthy();
+-  expect(api.createTask).toHaveBeenCalledWith({ title: 'Молоко' });
++  expect(screen.getByText(/до 2027-01-15/)).toBeTruthy();
++  expect(api.createTask).toHaveBeenCalledWith({ title: 'Молоко', due_date: '2027-01-15' });
+   expect(input.value).toBe('');
+ });
+ 
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 37fd7ae..2ad94af 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -4,6 +4,7 @@ import { createTask, deleteTask, listTasks, updateTask, type Task } from './api'
+ export function App() {
+   const [tasks, setTasks] = useState<Task[] | null>(null);
+   const [title, setTitle] = useState('');
++  const [dueDate, setDueDate] = useState('');
+   const [error, setError] = useState('');
+ 
+   /** Выполнить запрос и перечитать список; отказ — показать. */
+@@ -25,7 +26,10 @@ export function App() {
+ 
+   async function add(event: FormEvent) {
+     event.preventDefault();
+-    if (await run(() => createTask({ title }))) setTitle('');
++    if (await run(() => createTask({ title, due_date: dueDate || null }))) {
++      setTitle('');
++      setDueDate('');
++    }
+   }
+ 
+   return (
+@@ -33,6 +37,7 @@ export function App() {
+       <h1>Список задач</h1>
+       <form onSubmit={add}>
+         <input aria-label="Новая задача" value={title} onChange={(e) => setTitle(e.target.value)} />
++        <input type="date" aria-label="Срок" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+         <button disabled={!title.trim()}>Добавить</button>
+       </form>
+       {error && <p role="alert">{error}</p>}
+@@ -48,6 +53,7 @@ export function App() {
+                 onChange={() => run(() => updateTask(task.id, { done: !task.done }))}
+               />
+               <span className={task.done ? 'done' : undefined}>{task.title}</span>
++              {task.due_date && <time dateTime={task.due_date}> до {task.due_date}</time>}
+             </label>
+             <button aria-label={`Удалить: ${task.title}`} onClick={() => run(() => deleteTask(task.id))}>
+               ×
+diff --git a/frontend/src/api.ts b/frontend/src/api.ts
+index 61b07ff..18c0b4b 100644
+--- a/frontend/src/api.ts
++++ b/frontend/src/api.ts
+@@ -2,6 +2,8 @@ export interface Task {
+   id: number;
+   title: string;
+   done: boolean;
++  /** Срок, `ГГГГ-ММ-ДД`. */
++  due_date: string | null;
+ }
+ 
+ async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+@@ -18,7 +20,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
+ }
+ 
+ export const listTasks = () => request<Task[]>('GET', '/api/tasks');
+-export const createTask = (task: Pick<Task, 'title'>) => request<Task>('POST', '/api/tasks', task);
++export const createTask = (task: Pick<Task, 'title' | 'due_date'>) => request<Task>('POST', '/api/tasks', task);
+ export const updateTask = (id: number, change: Partial<Omit<Task, 'id'>>) =>
+   request<Task>('PATCH', `/api/tasks/${id}`, change);
+ export const deleteTask = (id: number) => request<void>('DELETE', `/api/tasks/${id}`);

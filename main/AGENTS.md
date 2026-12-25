@@ -183,6 +183,10 @@ main/
 - `CURRENT_TIMESTAMP` пишет время без зоны, это UTC — sqlx так его и читает.
 - `platform` хранит id пользователей без внешнего ключа: создаётся и без
   `ChatStore`.
+- Код проекта `tasks` из сида (`seed/tasks/`) должен собираться Rust и Node из Alpine
+  станции (`cargo` 1.83): Docker там есть только у агента-админа. Новый файл —
+  в список `SITE` или `TASKS` (`seed.rs`), иначе упадёт тест; правка `backend/src/lib.rs`
+  или `App.tsx` — пересобрать `seed/due-date-*.patch`.
 - `aga seed --yes` стирает всю БД и git-репозитории, сохраняя только ключ
   OpenCode Go; id после сида одинаковые.
 

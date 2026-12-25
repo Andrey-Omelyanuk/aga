@@ -71,6 +71,7 @@ aga/
 ├── makefile            # единственный интерфейс команд (см. Development)
 ├── main/               # ядро — Rust-сервис (см. main/AGENTS.md)
 │   ├── src/            # модули ядра
+│   ├── seed/           # тестовый набор: скиллы и код проектов (в бинаре)
 │   ├── prompts/        # общая инструкция агентам и протокол инструментов (в бинаре)
 │   ├── config/         # sso-конфиг (runtime) + config.example.yml
 │   ├── data/           # runtime-данные (trace.db, work/) — в .gitignore
@@ -122,7 +123,10 @@ aga/
 - Тестовый набор в БД (сброс + детерминированная фикстура): `make seed`; локально —
   `cargo run -- seed --yes` в `main/` (см. `main/src/seed.rs`). Пользователи —
   локальные учётки `alice`/`alice-pass` (participant) и `bob`/`bob-pass` (admin),
-  боты `coder`/`reviewer` (без входа); фиксированные `sso_subject` (см.
+  боты без входа — две одинаковые команды на разных LLM: `opencode` (`backend`,
+  `frontend`, `reviewer`, `ops`; проект `tasks` — Rust,
+  SQLite и React) и `ollama` (те же с `-lite`; проект `site` — одна страница:
+  быстрые проверки и работа без подписки); код проектов — `main/seed/`; фиксированные `sso_subject` (см.
   `infra/k8s/core/keycloak-realm.json`) — вход через Keycloak находит тех же юзеров.
 - Дефолтная LLM сида — OpenCode Go (`opencode-go`, `deepseek-v4.1-flash`): ключ
   админ вводит на странице «LLM» один раз, повторный сид его сохраняет.
