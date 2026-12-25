@@ -1,6 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Mic, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
@@ -12,9 +13,11 @@ import {
   type ChatParticipant,
 } from '@/models/chat';
 import { coreFilesApi } from '@/models/files';
+import { formatPlayTime } from '@/utils/dates';
 import { useAction } from '@/utils/useAction';
 import type { FeedUser } from './MessageFeed';
 import type { ReplyNote } from './useReply';
+import { useVoice } from './useVoice';
 
 /** Предел высоты поля: дальше текст прокручивается внутри. */
 const MAX_HEIGHT_PX = 200;
@@ -22,6 +25,9 @@ const MAX_HEIGHT_PX = 200;
 /** Неотправленный текст по чатам: переход в другой чат его не теряет и не
  *  переносит. Живёт до перезагрузки страницы. */
 const drafts = new Map<number, string>();
+
+/** На сенсорном экране фокус в поле поднимает клавиатуру поверх чата. */
+const isTouch = () => window.matchMedia?.('(hover: none)').matches ?? false;
 
 // Пункт подсказки: имя для дополнения и необязательная подсказка (у сокращений
 // — их текст, у участников её нет).
@@ -49,9 +55,10 @@ export interface ComposerProps {
 }
 
 /** Поле ввода чата или нити: растёт с текстом, подсказывает `@имя` и
- *  `/сокращение`, прикрепляет файлы (кнопкой, вставкой, перетаскиванием) и
- *  отвечает на выбранное сообщение (`parent_id`) — так же отвечают на вопрос
- *  агента. Монтировать с `key={chatId}`. */
+ *  `/сокращение`, прикрепляет файлы (кнопкой, вставкой, перетаскиванием),
+ *  записывает голос (запись — файлом, расшифровка — в текст) и отвечает на
+ *  выбранное сообщение (`parent_id`) — так же отвечают на вопрос агента.
+ *  Монтировать с `key={chatId}`. */
 export const Composer = observer((props: ComposerProps) => {
   const { chatId, placeholder, participants, users, shortcuts, replyTo, onCancelReply, onSent } = props;
   const { t } = useTranslation();
@@ -63,6 +70,8 @@ export const Composer = observer((props: ComposerProps) => {
   const [files, setFiles] = useState<File[]>([]);
   // Что загрузилось до отказа: повторная отправка это не загружает.
   const uploaded = useRef(new Map<File, number>());
+  // Записи голоса, которые ещё не расшифрованы.
+  const [unheard, setUnheard] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
 
   const setDraft = (text: string) => {
@@ -73,9 +82,8 @@ export const Composer = observer((props: ComposerProps) => {
 
   const replyId = replyTo?.message.id;
   useEffect(() => {
-    // На сенсорном экране фокус поднял бы клавиатуру поверх чата; при ответе
-    // человек сам шёл печатать.
-    if (replyId === undefined && window.matchMedia?.('(hover: none)').matches) return;
+    // При ответе человек сам шёл печатать — клавиатура нужна.
+    if (replyId === undefined && isTouch()) return;
     inputRef.current?.focus();
   }, [replyId]);
 
@@ -111,19 +119,48 @@ export const Composer = observer((props: ComposerProps) => {
   const { act } = useAction(() => {
     setDraft('');
     setFiles([]);
+    setUnheard([]);
     onCancelReply?.();
     onSent();
   });
   const { act: actOnFiles } = useAction();
+  const uploadOnce = async (file: File): Promise<number> => {
+    const id = uploaded.current.get(file) ?? (await coreFilesApi.upload(chatId, file.name, file));
+    uploaded.current.set(file, id);
+    return id;
+  };
+
+  // Голос загружается сразу: запись уже в ядре, даже если расшифровка не удалась.
+  // Текст не отправляется сам — распознанное человек проверяет.
+  const { act: actOnVoice, busy: transcribing } = useAction();
+  const transcribe = (voice: File) =>
+    actOnVoice(
+      async () => {
+        const text = await coreFilesApi.transcribe(chatId, await uploadOnce(voice));
+        // Черновик — из `drafts`: пока голос расшифровывался, человек мог печатать.
+        const before = (drafts.get(chatId) ?? '').trimEnd();
+        setDraft(before ? `${before} ${text}` : text);
+        setUnheard((now) => now.filter((f) => f !== voice));
+        if (!isTouch()) inputRef.current?.focus();
+      },
+      null,
+      'chat.transcribeFailed',
+    );
+  const { act: actOnMic, busy: askingMic } = useAction();
+  const voice = useVoice((recorded) => {
+    setFiles((now) => [...now, recorded]);
+    setUnheard((now) => [...now, recorded]);
+    void transcribe(recorded);
+  });
+  // Сообщение без записи или её текста ушло бы агенту неполным.
+  const busy = sending || transcribing || voice.recording;
+
   const send = async () => {
     const body = draft.trim() || (files.length > 0 ? filesCaption(files) : '');
-    if (!body || sending) return;
+    if (!body || busy) return;
     setSending(true);
     const upload = async () => {
-      for (const file of files) {
-        if (uploaded.current.has(file)) continue;
-        uploaded.current.set(file, await coreFilesApi.upload(chatId, file.name, file));
-      }
+      for (const file of files) await uploadOnce(file);
     };
     // Файл не загрузился — не уходит и сообщение: агент начал бы работу без него.
     if (await actOnFiles(upload, null, 'files.attachError')) {
@@ -312,10 +349,20 @@ export const Composer = observer((props: ComposerProps) => {
                 className="flex max-w-full items-center rounded-md border border-border pl-2 text-foreground"
               >
                 <span className="truncate">{file.name}</span>
+                {unheard.includes(file) && !transcribing && (
+                  <button
+                    type="button"
+                    className="link shrink-0 pl-2"
+                    disabled={busy}
+                    onClick={() => void transcribe(file)}
+                  >
+                    {t('chat.transcribe')}
+                  </button>
+                )}
                 <button
                   aria-label={`${t('files.detach')}: ${file.name}`}
                   className="px-2 py-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
-                  disabled={sending}
+                  disabled={sending || transcribing}
                   onClick={() => setFiles((now) => now.filter((f) => f !== file))}
                 >
                   ✕
@@ -323,6 +370,7 @@ export const Composer = observer((props: ComposerProps) => {
               </span>
             ))}
             {sending && <span>{t('files.loading')}</span>}
+            {transcribing && <span>{t('chat.transcribing')}</span>}
           </div>
         )}
         <div className="mt-1.5 flex items-center gap-3">
@@ -346,13 +394,38 @@ export const Composer = observer((props: ComposerProps) => {
           >
             {t('files.attach')}
           </Button>
+          {voice.recording ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="gap-1.5 px-1.5 tabular-nums text-destructive hover:text-destructive"
+              aria-label={t('chat.stopVoice')}
+              title={t('chat.stopVoice')}
+              onClick={voice.stop}
+            >
+              <Square className="h-3.5 w-3.5 animate-pulse fill-current" />
+              {formatPlayTime(voice.seconds)}
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="px-1.5 text-muted-foreground"
+              aria-label={t('chat.recordVoice')}
+              title={t('chat.recordVoice')}
+              disabled={busy || askingMic}
+              onClick={() => void actOnMic(voice.start, null, 'chat.micUnavailable')}
+            >
+              <Mic className="h-4 w-4" />
+            </Button>
+          )}
           <span className="flex-1 truncate text-xs text-muted-foreground">
             {props.hint && <span className="hidden sm:inline">{t('chat.inputHint')}</span>}
           </span>
           <Button
             size="sm"
             onClick={() => void send()}
-            disabled={sending || (!draft.trim() && files.length === 0)}
+            disabled={busy || (!draft.trim() && files.length === 0)}
           >
             {t('chat.send')}
           </Button>

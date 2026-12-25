@@ -3,7 +3,7 @@ import { act } from 'react';
 import { keyPatch } from './connection';
 import { LlmList } from './LlmList';
 import { llmApi, type Llm } from '@/models/project';
-import { render } from '@/test/render';
+import { render, type } from '@/test/render';
 
 function renderList(connections: Llm[], canEdit = true) {
   return render(<LlmList connections={connections} onChanged={() => {}} canEdit={canEdit} />);
@@ -72,6 +72,25 @@ describe('LlmList', () => {
     );
     expect(options).toContain('ollama-local');
     expect(options).toContain('config.none');
+  });
+
+  it('admin chooses and clears the connection that transcribes voice', async () => {
+    const setSpeech = vi.spyOn(llmApi, 'setSpeech').mockResolvedValue({} as never);
+    const connections = [
+      { id: 1, name: 'ollama-local', is_default: true, is_speech: false },
+      { id: 2, name: 'whisper', is_default: false, is_speech: true },
+    ] as Llm[];
+    const { container } = renderList(connections);
+    const speech = container.querySelectorAll('select')[1];
+    expect(speech.value).toBe('2');
+    // Без подключения голос расшифровывает локальный Whisper, а не никто.
+    expect(speech.options[0].textContent).toBe('config.speechLocal');
+    expect(container.textContent).toContain('whisperconfig.speech');
+
+    await act(async () => type(speech, '1'));
+    await act(async () => type(speech, ''));
+    expect(setSpeech.mock.calls).toEqual([[1], [null]]);
+    setSpeech.mockRestore();
   });
 
   it('participant sees connections read-only: no form, edit or delete', () => {

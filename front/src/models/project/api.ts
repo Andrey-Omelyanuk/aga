@@ -26,6 +26,8 @@ export const llmApi = {
   remove: (id: number) => http.delete(`/llms/${id}`),
   /** Дефолтная LLM: id подключения или null — снять выбор. */
   setDefault: (llmId: number | null) => http.post('/settings/llm-default', { llm_id: llmId }),
+  /** Подключение, которое расшифровывает голос: id или null — снять выбор. */
+  setSpeech: (llmId: number | null) => http.post('/settings/llm-speech', { llm_id: llmId }),
 };
 
 export interface McpPayload {

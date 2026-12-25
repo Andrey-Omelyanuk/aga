@@ -46,4 +46,7 @@ export const coreFilesApi = {
         headers: { 'Content-Type': 'application/octet-stream' },
       })
     ).data.id,
+  /** Расшифровать голос, загруженный `upload` и ещё не отправленный. */
+  transcribe: async (chatId: number, uploadId: number): Promise<string> =>
+    (await http.post(`/chats/${chatId}/files/${uploadId}/transcript`)).data.text,
 };

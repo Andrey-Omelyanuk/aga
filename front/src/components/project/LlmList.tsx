@@ -102,20 +102,49 @@ const LlmForm = ({ llm, onSaved, onCancel }: LlmFormProps) => {
   );
 };
 
+interface LlmChoiceProps {
+  label: string;
+  tooltip: string;
+  /** Что работает, когда подключение не выбрано. */
+  none: string;
+  connections: Llm[];
+  chosen?: Llm;
+  disabled: boolean;
+  onChoose: (id: number | null) => void;
+}
+
+/** Выбор одного из подключений или никакого. */
+const LlmChoice = ({ label, tooltip, none, connections, chosen, disabled, onChoose }: LlmChoiceProps) => (
+  <label className="flex items-center gap-2 text-sm text-muted-foreground" title={tooltip}>
+    {label}
+    <Select
+      className="max-w-56"
+      disabled={disabled}
+      value={String(chosen?.id ?? '')}
+      onChange={(e) => onChoose(e.target.value ? Number(e.target.value) : null)}
+    >
+      <option value="">{none}</option>
+      {connections.map((c) => (
+        <option key={c.id} value={String(c.id)}>
+          {c.name}
+        </option>
+      ))}
+    </Select>
+  </label>
+);
+
 /** Подключения к LLM: создание, правка (имя/url/ключ/модель/режим), удаление и
- *  выбор дефолтной LLM (одно из подключений; к нему ходят агенты без своего).
+ *  выбор — дефолтной LLM (к ней ходят агенты без своего подключения) и той, что
+ *  расшифровывает голос.
  *  Менять настройки может только админ (`canEdit`), остальные видят список. */
 export const LlmList = observer(({ connections, onChanged, canEdit = false }: LlmListProps) => {
   const { t } = useTranslation();
   const { act } = useAction(onChanged);
-  const defaultId = connections.find((c) => c.is_default)?.id;
 
-  const setDefault = (id: string) =>
-    act(
-      () => llmApi.setDefault(id ? Number(id) : null),
-      'config.defaultLlmUpdated',
-      'config.defaultLlmUpdateFailed',
-    );
+  const setDefault = (id: number | null) =>
+    act(() => llmApi.setDefault(id), 'config.defaultLlmUpdated', 'config.defaultLlmUpdateFailed');
+  const setSpeech = (id: number | null) =>
+    act(() => llmApi.setSpeech(id), 'config.speechLlmUpdated', 'config.speechLlmUpdateFailed');
 
   return (
     <div>
@@ -127,22 +156,25 @@ export const LlmList = observer(({ connections, onChanged, canEdit = false }: Ll
         )}
       </div>
 
-      <div className="mb-4 flex items-center gap-2">
-        <span className="text-sm text-muted-foreground">{t('config.defaultLlm')}</span>
-        <Select
-          className="max-w-56"
+      <div className="mb-4 flex flex-wrap gap-x-6 gap-y-2">
+        <LlmChoice
+          label={t('config.defaultLlm')}
+          tooltip={t('config.defaultLlmTooltip')}
+          none={t('config.none')}
+          connections={connections}
+          chosen={connections.find((c) => c.is_default)}
           disabled={!canEdit}
-          value={String(defaultId ?? '')}
-          onChange={(e) => void setDefault(e.target.value)}
-          title={t('config.defaultLlmTooltip')}
-        >
-          <option value="">{t('config.none')}</option>
-          {connections.map((c) => (
-            <option key={c.id} value={String(c.id)}>
-              {c.name}
-            </option>
-          ))}
-        </Select>
+          onChoose={(id) => void setDefault(id)}
+        />
+        <LlmChoice
+          label={t('config.speechLlm')}
+          tooltip={t('config.speechLlmTooltip')}
+          none={t('config.speechLocal')}
+          connections={connections}
+          chosen={connections.find((c) => c.is_speech)}
+          disabled={!canEdit}
+          onChoose={(id) => void setSpeech(id)}
+        />
       </div>
 
       {connections.length === 0 && <EmptyState>{t('config.noConnections')}</EmptyState>}
@@ -151,11 +183,18 @@ export const LlmList = observer(({ connections, onChanged, canEdit = false }: Ll
           key={c.id}
           name={c.name}
           mark={
-            c.is_default && (
-              <Badge variant="secondary" className="ml-2">
-                {t('config.default')}
-              </Badge>
-            )
+            <>
+              {c.is_default && (
+                <Badge variant="secondary" className="ml-2">
+                  {t('config.default')}
+                </Badge>
+              )}
+              {c.is_speech && (
+                <Badge variant="secondary" className="ml-2">
+                  {t('config.speech')}
+                </Badge>
+              )}
+            </>
           }
           hasKey={c.has_api_key}
           canEdit={canEdit}

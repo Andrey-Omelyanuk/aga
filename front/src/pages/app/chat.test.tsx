@@ -9,7 +9,7 @@ import { loadChatDetail } from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
 import { toaster } from '@/utils/toaster';
-import { click, field, renderLoaded, type } from '@/test/render';
+import { click, field, renderLoaded, type, unmountAll } from '@/test/render';
 
 let eventHandler: ((event: PubSubEvent) => void) | null = null;
 
@@ -594,6 +594,171 @@ describe('файлы сообщений', () => {
       urlOf('clip.mp4'),
       'http://api.test/f/c42~s/m31~s/clip.mp4~v2',
     ]);
+  });
+});
+
+describe('голос', () => {
+  const track = { stop: vi.fn() };
+  const getUserMedia = vi.fn();
+  const transcripts = () =>
+    vi.mocked(http.post).mock.calls.map(([url]) => String(url)).filter((url) => url.endsWith('/transcript'));
+
+  /** Браузер, который пишет `formats`: по `stop` отдаёт записанное. */
+  let formats: string[];
+  class FakeRecorder {
+    static isTypeSupported = (type: string) => formats.includes(type.split(';')[0]);
+    state = 'inactive';
+    ondataavailable = (_: { data: Blob }) => {};
+    onstop = () => {};
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable({ data: new Blob(['голос']) });
+      this.onstop();
+    }
+  }
+
+  /** Расшифровка каждой следующей записи; ошибка — отказ с этой причиной. */
+  function hear(...answers: Array<string | Error>) {
+    vi.mocked(http.post).mockImplementation(async (url) => {
+      if (!String(url).endsWith('/transcript')) return {};
+      const answer = answers.shift();
+      if (answer instanceof Error) throw { response: { data: answer.message } };
+      return { data: { text: answer } };
+    });
+  }
+
+  async function record(container: Element) {
+    await click(button(container, 'chat.recordVoice'));
+    await click(button(container, 'chat.stopVoice'));
+  }
+
+  beforeEach(() => {
+    formats = ['audio/webm', 'audio/mp4'];
+    track.stop.mockReset();
+    getUserMedia.mockReset().mockResolvedValue({ getTracks: () => [track] });
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
+    vi.mocked(toaster.show).mockReset();
+    vi.mocked(http.put).mockReset();
+    let id = 70;
+    vi.mocked(http.put).mockImplementation(async () => ({ data: { id: ++id } }));
+    return () => vi.unstubAllGlobals();
+  });
+
+  it('записанный голос прикрепляется к будущему сообщению файлом звука', async () => {
+    hear('Почини вход');
+    const container = await open();
+    await record(container);
+    const [url, file] = vi.mocked(http.put).mock.calls[0] as [string, File];
+    expect(url).toBe('/chats/42/files');
+    expect(file.name).toMatch(/^voice-\d{4}(-\d\d){5}\.weba$/);
+    expect(await file.text()).toBe('голос');
+    expect(byTestId(container, 'pending-attachment')!.textContent).toContain(file.name);
+    expect(track.stop).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Firefox', ['audio/webm', 'audio/ogg'], 'ogg'],
+    ['Safari', ['audio/mp4'], 'm4a'],
+  ])('%s записывает голос в формате, где у звука есть длительность', async (_, supported, ext) => {
+    formats = supported;
+    const container = await open();
+    await record(container);
+    expect((vi.mocked(http.put).mock.calls[0][1] as File).name).toMatch(new RegExp(`\\.${ext}$`));
+  });
+
+  it('расшифровка голоса появляется в поле ввода, написанное раньше остаётся', async () => {
+    hear('Почини вход', 'И выход');
+    const container = await open();
+    type(chatInput(container), '@coder ');
+    await record(container);
+    expect(chatInput(container).value).toBe('@coder Почини вход');
+    await record(container);
+    expect(chatInput(container).value).toBe('@coder Почини вход И выход');
+    expect(transcripts()).toEqual(['/chats/42/files/71/transcript', '/chats/42/files/72/transcript']);
+  });
+
+  it('сообщение уходит с записью голоса и её расшифровкой', async () => {
+    hear('Почини вход');
+    const container = await open();
+    await record(container);
+    // Само не ушло: расшифровку сначала проверяет человек.
+    expect(sentMessages()).toEqual([]);
+    type(chatInput(container), 'Почини вход!');
+    await click(button(container, 'chat.send'));
+    expect(sentMessages()).toEqual([['/chats/42/messages', { body: 'Почини вход!', files: [71] }]]);
+    expect(http.put).toHaveBeenCalledTimes(1);
+    expect(byTestId(container, 'pending-attachment')).toBeNull();
+  });
+
+  it('пока голос записывается или расшифровывается, сообщение не уходит', async () => {
+    let heard = (_: object) => {};
+    vi.mocked(http.post).mockImplementation((url) =>
+      String(url).endsWith('/transcript') ? new Promise((resolve) => (heard = resolve)) : Promise.resolve({}),
+    );
+    const container = await open();
+    type(chatInput(container), '@coder');
+    await click(button(container, 'chat.recordVoice'));
+    expect(button(container, 'chat.send').disabled).toBe(true);
+    keyDown(chatInput(container), 'Enter');
+    await click(button(container, 'chat.stopVoice'));
+    expect(byTestId(container, 'pending-attachment')!.textContent).toContain('chat.transcribing');
+    keyDown(chatInput(container), 'Enter');
+    // Дописанное за время расшифровки не пропадает.
+    type(chatInput(container), '@coder срочно:');
+    await act(async () => heard({ data: { text: 'почини вход' } }));
+    expect(sentMessages()).toEqual([]);
+    expect(chatInput(container).value).toBe('@coder срочно: почини вход');
+    expect(button(container, 'chat.send').disabled).toBe(false);
+  });
+
+  it('если голос не расшифрован, запись остаётся у сообщения, а причина видна', async () => {
+    hear(new Error('распознавание речи не настроено'));
+    const container = await open();
+    await record(container);
+    expect(toaster.show).toHaveBeenCalledWith({
+      message: 'chat.transcribeFailed: распознавание речи не настроено',
+      intent: 'danger',
+    });
+    type(chatInput(container), 'послушай');
+    await click(button(container, 'chat.send'));
+    expect(sentMessages()[0][1]).toEqual({ body: 'послушай', files: [71] });
+  });
+
+  it('нерасшифрованную запись можно расшифровать ещё раз, не загружая заново', async () => {
+    hear(new Error('сервис не ответил'), 'Почини вход');
+    const container = await open();
+    await record(container);
+    const again = () => button(byTestId(container, 'pending-attachment')!, 'chat.transcribe');
+    await click(again());
+    expect(chatInput(container).value).toBe('Почини вход');
+    expect(http.put).toHaveBeenCalledTimes(1);
+    expect(again()).toBeUndefined();
+  });
+
+  it('если микрофон недоступен, чат говорит об этом', async () => {
+    getUserMedia.mockRejectedValue(new DOMException('', 'NotAllowedError'));
+    const container = await open();
+    await click(button(container, 'chat.recordVoice'));
+    expect(toaster.show).toHaveBeenCalledWith({ message: 'chat.micUnavailable', intent: 'danger' });
+    expect(button(container, 'chat.stopVoice')).toBeUndefined();
+
+    // Адрес без HTTPS: браузер микрофон не даёт вовсе.
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
+    await click(button(container, 'chat.recordVoice'));
+    expect(toaster.show).toHaveBeenCalledTimes(2);
+  });
+
+  it('при уходе из чата микрофон выключается', async () => {
+    const container = await open();
+    await click(button(container, 'chat.recordVoice'));
+    expect(track.stop).not.toHaveBeenCalled();
+    act(unmountAll);
+    expect(track.stop).toHaveBeenCalled();
+    expect(http.put).not.toHaveBeenCalled();
   });
 });
 
