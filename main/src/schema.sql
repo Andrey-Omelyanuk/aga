@@ -287,6 +287,13 @@ CREATE TABLE IF NOT EXISTS llm_connections (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_llm_connections_default
     ON llm_connections(is_default) WHERE is_default = 1;
 
+-- Подключение, которое расшифровывает голос; строка — не больше одной. Таблицей,
+-- а не колонкой подключения: её старая БД получит без сброса стенда.
+CREATE TABLE IF NOT EXISTS speech_llm (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    llm_id INTEGER NOT NULL REFERENCES llm_connections(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,

@@ -1,4 +1,5 @@
-//! Подключения к LLM (страница «LLM») и выбор дефолтной LLM.
+//! Подключения к LLM (страница «LLM»), выбор дефолтной LLM и той, что
+//! расшифровывает голос.
 
 use axum::{
     extract::{Path, State},
@@ -20,6 +21,7 @@ pub struct LlmConnectionView {
     pub has_api_key: bool,
     pub model_name: String,
     pub is_default: bool,
+    pub is_speech: bool,
     pub native_tools: bool,
     pub max_tokens: Option<i64>,
     pub temperature: Option<f64>,
@@ -34,6 +36,7 @@ impl From<crate::platform::LlmConnection> for LlmConnectionView {
             has_api_key: c.api_key.as_deref().is_some_and(|k| !k.is_empty()),
             model_name: c.model_name,
             is_default: c.is_default,
+            is_speech: c.is_speech,
             native_tools: c.native_tools,
             max_tokens: c.max_tokens,
             temperature: c.temperature,
@@ -53,9 +56,10 @@ fn check(spec: &LlmConnectionSpec) -> Result<(), StatusCode> {
     }
 }
 
-/// Выбор дефолтной LLM на странице «LLM»: id подключения или null (снять выбор).
+/// Выбор подключения на странице «LLM» — дефолтного или для голоса: id или null
+/// (снять выбор).
 #[derive(Deserialize)]
-pub struct SetLlmDefaultRequest {
+pub struct ChooseLlmRequest {
     pub llm_id: Option<i64>,
 }
 
@@ -124,7 +128,7 @@ pub(super) async fn update_llm_connection(
 pub(super) async fn set_llm_default(
     _: Admin,
     State(state): State<AppState>,
-    Json(payload): Json<SetLlmDefaultRequest>,
+    Json(payload): Json<ChooseLlmRequest>,
 ) -> Result<Json<Option<LlmConnectionView>>, AppError> {
     let Some(id) = payload.llm_id else {
         state.platform.clear_default_llm().await?;
@@ -132,4 +136,18 @@ pub(super) async fn set_llm_default(
     };
     state.platform.set_default_llm(id).await.found()?;
     Ok(Json(Some(view(&state, id).await?)))
+}
+
+/// Выбрать подключение, которое расшифровывает голос; `null` — снять выбор.
+pub(super) async fn set_speech_llm(
+    _: Admin,
+    State(state): State<AppState>,
+    Json(payload): Json<ChooseLlmRequest>,
+) -> Result<StatusCode, AppError> {
+    state
+        .platform
+        .set_speech_llm(payload.llm_id)
+        .await
+        .found()?;
+    Ok(StatusCode::OK)
 }

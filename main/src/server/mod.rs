@@ -2,7 +2,7 @@
 //! - `projects` — проекты и их команда;
 //! - `teams` — команды: члены, история состава;
 //! - `agents` — агенты пользователей: привязка, настройки, выключатель;
-//! - `llm` — подключения к LLM и дефолтная LLM;
+//! - `llm` — подключения к LLM: дефолтное и для расшифровки голоса;
 //! - `mcp` — каталог MCP-серверов и проверка их инструментов;
 //! - `capabilities` — каталог способностей: скиллы, сокращения, история;
 //! - `sso` — вход веб-клиента через Keycloak (`/auth/*`);
@@ -30,7 +30,7 @@
 //! Настройки платформы — только админ (`Admin`: суперпользователь из БД
 //! / realm-роль `admin` при SSO / аноним-супер, если вход выключен, иначе 403):
 //! создание/правка/удаление `/llms` и `/mcp-servers`, `POST
-//! /settings/llm-default`, заморозка проекта. Участник читает эти списки, но
+//! /settings/llm-default` и `/settings/llm-speech`, заморозка проекта. Участник читает эти списки, но
 //! ключи `api_key` LLM и MCP наружу не отдаются — только признак `has_api_key`
 //! (`LlmConnectionView`/`McpServerView`); в PATCH поле `api_key` без значения
 //! (`null`/нет поля) оставляет ключ, `""` — удаляет.
@@ -100,6 +100,8 @@ pub struct AppState {
     pub git: crate::git_host::GitHost,
     /// Байты файлов ядра (S3 или папка).
     pub files: crate::blobs::Blobs,
+    /// Локальное распознавание речи (Whisper кластера). None — его нет.
+    pub local_speech: Option<crate::speech::SpeechService>,
     /// Зона публикаций: хосты, по которым открываются приложения станций.
     pub apps_zone: crate::apps::Zone,
     /// Сетевой адрес станции (`Cluster::pod_host`); тесты подставляют свой.
@@ -242,6 +244,10 @@ pub fn create_router(state: AppState) -> Router {
             "/chats/:id/files",
             put(files::upload_to_chat).layer(DefaultBodyLimit::max(FILE_MAX_BYTES)),
         )
+        .route(
+            "/chats/:id/files/:upload_id/transcript",
+            post(files::transcribe_upload),
+        )
         // === Команды: члены без ролей, история состава (правит админ) ===
         .route("/teams", get(teams::list_teams).post(teams::create_team))
         .route("/teams/:id", get(teams::get_team).patch(teams::rename_team))
@@ -278,6 +284,7 @@ pub fn create_router(state: AppState) -> Router {
                 .patch(llm::update_llm_connection),
         )
         .route("/settings/llm-default", post(llm::set_llm_default))
+        .route("/settings/llm-speech", post(llm::set_speech_llm))
         // === Каталог MCP-серверов ===
         // http (Streamable HTTP по url) или stdio (команда в воркстейшне
         // агента). Агент набора получает инструменты серверов по имени.

@@ -58,6 +58,7 @@ main/
     │                        #   mcp_session — MCP прогона, output — обрезка и `***`
     ├── context.rs           # контекст агента из чата
     ├── llm.rs, mcp.rs       # клиенты LLM (OpenAI-compatible) и MCP (http, stdio)
+    ├── speech.rs            # распознавание речи: подключение со страницы «LLM» или локальное
     ├── workstation.rs       # место команды на станции (Placement), трейт Stations
     ├── scope.rs             # команда на станции: root админа / песочница папок
     ├── cluster.rs           # станция: под ws-<id> в namespace стенда

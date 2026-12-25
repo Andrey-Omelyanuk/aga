@@ -27,6 +27,7 @@ mod router;
 mod sso;
 mod teams;
 mod users;
+mod voice;
 mod workstations;
 
 use fixtures::*;
@@ -68,6 +69,7 @@ async fn test_state(sso: bool) -> AppState {
         front_url: "http://dev.localhost".into(),
         git: crate::git_host::GitHost::new(crate::testing::temp_path("git")),
         files: crate::blobs::Blobs::Fs(crate::testing::temp_path("files")),
+        local_speech: None,
         apps_zone: crate::apps::Zone::parse("http://app.localhost").unwrap(),
         // Приложения «станции» в тестах слушают на этой машине.
         station_host: |_, _| "127.0.0.1".to_string(),

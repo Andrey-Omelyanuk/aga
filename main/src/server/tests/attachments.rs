@@ -8,7 +8,7 @@ use crate::runtime::{AgentRuntime, Stores};
 use crate::testing::{mock_llm_with, temp_path, use_llm};
 
 /// Загрузить файл к будущему сообщению в чат; возвращает его id.
-async fn upload(client: &Client, chat: i64, name: &str, bytes: &[u8]) -> i64 {
+pub(super) async fn upload(client: &Client, chat: i64, name: &str, bytes: &[u8]) -> i64 {
     let uri = format!("/chats/{chat}/files?name={name}");
     let (status, body) = client.put_bytes(uri, bytes).await;
     assert_eq!(status, StatusCode::OK, "{body}");

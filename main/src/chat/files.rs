@@ -490,6 +490,33 @@ impl ChatStore {
         })
     }
 
+    /// Файл, который `user_id` загрузил в чат с корнем `root_chat_id` и ещё не
+    /// отправил. Чужой, отправленный или неизвестный — None.
+    pub async fn get_upload(
+        &self,
+        root_chat_id: i64,
+        user_id: i64,
+        id: i64,
+    ) -> Result<Option<Upload>, sqlx::Error> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT name, secret FROM chat_uploads WHERE id = ? AND chat_id = ? AND user_id = ?",
+        )
+        .bind(id)
+        .bind(root_chat_id)
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((name, secret)) = row else {
+            return Ok(None);
+        };
+        let area_secret = self.area_secret(FileArea::Chat(root_chat_id)).await?;
+        Ok(Some(Upload {
+            id,
+            name,
+            blob_key: format!("{area_secret}/{secret}"),
+        }))
+    }
+
     /// Файлы чата: всё, что прикреплено к сообщениям корневого чата и его нитей.
     pub async fn chat_files(&self, root_chat_id: i64) -> Result<Vec<FileEntry>, sqlx::Error> {
         self.attached("f.area_id = ?", root_chat_id).await

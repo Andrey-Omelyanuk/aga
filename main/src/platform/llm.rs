@@ -14,12 +14,22 @@
 //! Правка подключения меняет url/ключ/модель сразу у всех агентов, что на него
 //! ссылаются; удаление не ломает агентов — они падают на дефолтную LLM
 //! (каскад `ON DELETE SET NULL`);
-//! удаление дефолтного сбрасывает дефолт. Ключ наружу не отдаётся
-//! (`has_api_key`, write-only). LLM из env не читается вовсе
-//! (LLM_API_URL/LLM_API_KEY/LLM_MODEL и bootstrap нет): подключение на
+//! удаление дефолтного сбрасывает дефолт.
+//!
+//! Голос расшифровывает одно из тех же подключений (`speech_llm`, признак
+//! `is_speech`; `POST /settings/llm-speech`, `null` — снять): его модель —
+//! распознавание речи, сервис — с OpenAI-совместимым `/audio/transcriptions`.
+//! Не выбрано или удалено — голос расшифровывает локальный сервис (`speech.rs`).
+//!
+//! Ключ наружу не отдаётся (`has_api_key`, write-only). LLM из env не читается
+//! вовсе (LLM_API_URL/LLM_API_KEY/LLM_MODEL и bootstrap нет): подключение на
 //! стенде создаёт сид или админ вручную на странице «LLM».
 
 use super::*;
+
+/// Подключения с признаком `is_speech`.
+const CONNECTIONS: &str = "SELECT c.*, EXISTS (SELECT 1 FROM speech_llm s WHERE s.llm_id = c.id) \
+     AS is_speech FROM llm_connections c";
 
 impl PlatformStore {
     // === Методы для управления подключениями к LLM ===
@@ -79,14 +89,14 @@ impl PlatformStore {
     }
 
     pub async fn get_llm_connection(&self, id: i64) -> Result<Option<LlmConnection>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM llm_connections WHERE id = ?")
+        sqlx::query_as(&format!("{CONNECTIONS} WHERE c.id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
     }
 
     pub async fn list_llm_connections(&self) -> Result<Vec<LlmConnection>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM llm_connections ORDER BY id")
+        sqlx::query_as(&format!("{CONNECTIONS} ORDER BY c.id"))
             .fetch_all(&self.pool)
             .await
     }
@@ -117,8 +127,39 @@ impl PlatformStore {
 
     /// Дефолтная LLM (одна). None — дефолт не выбран.
     pub async fn default_llm_connection(&self) -> Result<Option<LlmConnection>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM llm_connections WHERE is_default = 1")
+        sqlx::query_as(&format!("{CONNECTIONS} WHERE c.is_default = 1"))
             .fetch_optional(&self.pool)
             .await
+    }
+
+    /// Выбрать подключение, которое расшифровывает голос (None — снять выбор).
+    /// Возвращает false, если подключения нет: прежний выбор остаётся.
+    pub async fn set_speech_llm(&self, id: Option<i64>) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM speech_llm")
+            .execute(&mut *tx)
+            .await?;
+        if let Some(id) = id {
+            let chosen = sqlx::query(
+                "INSERT INTO speech_llm (id, llm_id) SELECT 1, id FROM llm_connections WHERE id = ?",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            if chosen.rows_affected() == 0 {
+                return Ok(false);
+            }
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Подключение, которое расшифровывает голос. None — не выбрано.
+    pub async fn speech_llm(&self) -> Result<Option<LlmConnection>, sqlx::Error> {
+        sqlx::query_as(&format!(
+            "{CONNECTIONS} JOIN speech_llm chosen ON chosen.llm_id = c.id"
+        ))
+        .fetch_optional(&self.pool)
+        .await
     }
 }

@@ -194,6 +194,8 @@ pub struct LlmConnection {
     #[sqlx(rename = "model")]
     pub model_name: String,
     pub is_default: bool,
+    /// Расшифровывает голос (`speech_llm`).
+    pub is_speech: bool,
     /// Нативный function calling (`tools` в API). false — запасной текстовый
     /// режим: команды в блоках ```bash, вопрос — маркер `[ASK_HUMAN]`.
     pub native_tools: bool,

@@ -167,6 +167,8 @@ pub fn mime_for(path: &str) -> String {
         "ogg" | "opus" => "audio/ogg",
         "m4a" | "aac" => "audio/mp4",
         "flac" => "audio/flac",
+        // Запись голоса из браузера: тот же webm, но без видео.
+        "weba" => "audio/webm",
         // Текстовые — подсветка синтаксиса на фронте по расширению.
         "rs" | "go" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "hpp" | "java" | "kt" | "rb"
         | "php" | "sh" | "bash" | "html" | "htm" | "css" | "scss" | "json" | "yaml" | "yml"
@@ -359,6 +361,7 @@ mod tests {
         assert_eq!(mime_for("pic.PNG"), "image/png");
         assert_eq!(mime_for("movie.mp4"), "video/mp4");
         assert_eq!(mime_for("audio.mp3"), "audio/mpeg");
+        assert_eq!(mime_for("voice.weba"), "audio/webm");
         assert_eq!(mime_for("code.rs"), "text/plain; charset=utf-8");
         assert_eq!(mime_for("blob.bin"), "application/octet-stream");
         assert_eq!(mime_for("noext"), "application/octet-stream");

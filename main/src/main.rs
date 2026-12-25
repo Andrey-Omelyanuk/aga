@@ -20,6 +20,7 @@ mod scope;
 mod seed;
 mod server;
 mod shell;
+mod speech;
 mod sso_users;
 #[cfg(test)]
 mod testing;
@@ -266,6 +267,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         front_url,
         git: git_host::GitHost::from_env(&db_path),
         files,
+        local_speech: speech::SpeechService::local_from_env(),
         apps_zone,
         station_host: cluster::Cluster::pod_host,
     };

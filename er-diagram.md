@@ -175,6 +175,7 @@ erDiagram
 erDiagram
     chat_users ||..o| agents : "отвечает за него"
     llm_connections |o--o{ agents : "модель"
+    llm_connections ||--o| speech_llm : "для голоса"
     agents ||--o{ agent_capabilities : "скиллы"
     capabilities ||--o{ agent_capabilities : "кому даны"
     capabilities ||--o{ capability_history : "история правок"
@@ -201,6 +202,11 @@ erDiagram
         integer native_tools "0 — текстовый режим"
         integer max_tokens
         real temperature
+    }
+
+    speech_llm {
+        integer id PK "всегда 1: строка одна"
+        integer llm_id FK "расшифровывает голос"
     }
 
     capabilities {

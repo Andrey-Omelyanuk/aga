@@ -38,6 +38,13 @@
 //! у самого сообщения — в детали чата и в событии. Прикрепить файл к уже
 //! отправленному нельзя: агент работает и его не увидит.
 //!
+//! Голос — такой же файл к будущему сообщению. `POST
+//! /chats/:id/files/:upload_id/transcript` отдаёт его расшифровку (`text`), её
+//! делает подключение, выбранное на странице «LLM», а пока его нет — локальный
+//! сервис (`speech.rs`); в сообщение её кладёт сам человек. Нет ни того, ни
+//! другого или локальный не запущен — 409, сервис отказал — 502, речи не
+//! слышно — 422, причина — текстом. Чужой или уже отправленный файл — 404.
+//!
 //! Станция: `GET/PUT /station/files/:area?path=` (`project` — проект чата агента,
 //! `chat`, `me`; список — строками без секретов, у `chat` с путём `m<id>/<имя>`;
 //! файл — байтами) и `POST /station/attach?name=` (сообщение пользователя агента
@@ -55,12 +62,14 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Deserialize;
+use futures_util::TryStreamExt;
+use serde::{Deserialize, Serialize};
 
 use super::projects::refuse_frozen;
 use super::{can_write, can_write_project, AppError, AppState, Found, Station, User};
 use crate::chat::files::split_path;
 use crate::chat::{FileArea, FileEntry, NewMessage, Resolved, Upload};
+use crate::speech::{SpeechError, SpeechService};
 
 #[derive(Deserialize)]
 pub struct PathQuery {
@@ -210,6 +219,58 @@ pub(super) async fn upload_to_chat(
     Ok(Json(
         chat_upload(&state, chat_id, &name, body, user_id).await?,
     ))
+}
+
+#[derive(Serialize)]
+pub struct Transcript {
+    pub text: String,
+}
+
+/// Расшифровать голос, загруженный к ещё не отправленному сообщению, — тому,
+/// кто его загрузил.
+pub(super) async fn transcribe_upload(
+    User(user_id): User,
+    State(state): State<AppState>,
+    Path((chat_id, upload_id)): Path<(i64, i64)>,
+) -> Result<Json<Transcript>, AppError> {
+    if !can_write(&state, chat_id, user_id).await {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    let root = state.chat_store.get_chat(chat_id).await.found()?.root_id;
+    let upload = state.chat_store.get_upload(root, user_id, upload_id).await;
+    let upload = upload.found()?;
+    let refused = |code, reason: &str| AppError::Text(code, reason.into());
+    let chosen = state.platform.speech_llm().await?.map(SpeechService::from);
+    let is_local = chosen.is_none();
+    let speech = chosen.or(state.local_speech).ok_or_else(|| {
+        let reason = "распознавание речи не настроено: админ выбирает его на странице «LLM»";
+        refused(StatusCode::CONFLICT, reason)
+    })?;
+    let storage = |e: String| AppError::internal(format!("хранилище файлов: {e}"));
+    let stored = state.files.get(&upload.blob_key, None).await;
+    let audio: Vec<Bytes> = stored
+        .map_err(storage)?
+        .ok_or(StatusCode::NOT_FOUND)?
+        .try_collect()
+        .await
+        .map_err(|e| storage(e.to_string()))?;
+    let transcribed = speech.transcribe(&upload.name, audio.concat()).await;
+    let text = transcribed.map_err(|e| {
+        // Ответ сервиса — только в лог: в нём бывает часть ключа.
+        tracing::error!("распознавание речи ({}): {e}", speech.url);
+        if is_local && matches!(e, SpeechError::Unreachable(_)) {
+            let reason = "локальное распознавание речи не запущено: админ запускает его \
+                 (`make speech-up`) или выбирает сервис на странице «LLM»";
+            return refused(StatusCode::CONFLICT, reason);
+        }
+        let reason = "сервис распознавания речи не ответил или отказал";
+        refused(StatusCode::BAD_GATEWAY, reason)
+    })?;
+    if text.is_empty() {
+        let reason = "речи в записи не слышно";
+        return Err(refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
+    }
+    Ok(Json(Transcript { text }))
 }
 
 /// Имя прикрепляемого файла: одно, без папок.
