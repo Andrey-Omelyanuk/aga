@@ -286,6 +286,22 @@ async fn agent_on_station_downloads_project_file_with_aga() {
     assert!(out.contains("from core"), "{out}");
 }
 
+/// Боты передают друг другу скачанные файлы через общую папку станции.
+#[tokio::test]
+async fn file_downloaded_to_station_by_one_agent_is_readable_by_another() {
+    let state = test_state(true).await;
+    let (project, chat) = project_with_session(&state).await;
+    let alice = alice(&state);
+    alice
+        .put_bytes(format!("/files/project/{project}?path=a.mp4"), b"clip")
+        .await;
+    let core = serve(&state).await;
+    let script = "umask 022; aga files get project:a.mp4 clip.mp4 && stat -c %a clip.mp4";
+    let (ok, out) = on_station(&state, &core, alice.id().await, chat, script).await;
+    assert!(ok, "{out}");
+    assert!(out.contains("644"), "{out}");
+}
+
 #[tokio::test]
 async fn on_station_agent_addresses_files_by_paths_without_secret_part() {
     let state = test_state(true).await;

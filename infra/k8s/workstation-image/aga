@@ -49,7 +49,10 @@ call() {
   fi
   if [ "$code" -ge 200 ] && [ "$code" -lt 300 ]; then
     if [ -n "${4:-}" ] && [ "$4" != "-" ]; then
-      mv "$out" "$4"
+      # Не mv: у файла mktemp права 0600, и в общей папке его не прочитал бы
+      # другой агент.
+      cat "$out" > "$4" || { rm -f "$out"; exit 1; }
+      rm -f "$out"
     else
       cat "$out"
       rm -f "$out"
