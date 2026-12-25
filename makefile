@@ -12,7 +12,7 @@ WITH_LIB = set -e; source infra/lib.sh
 SHELL := /bin/bash
 
 .DEFAULT_GOAL := help
-.PHONY: help init build release test test-station lint fmt fmt-fix run run-agent run-front \
+.PHONY: help init build release test test-station test-montage lint fmt fmt-fix run run-agent run-front \
         front-test front-lint front-typecheck storybook storybook-build \
         cluster-up cluster-stop cluster-delete \
         up down delete reset seed stands ps logs front-dev llm-up llm-down \
@@ -71,6 +71,11 @@ test-station: ## Живые проверки ядра на поде станци
 	$(WITH_LIB); need_stand; \
 	k port-forward service/s3 19000:9000 >/dev/null & pf=$$!; trap "kill $$pf" EXIT; \
 	cd main && AGA_K8S_NAMESPACE="$$NS" AGA_WS_IMAGE="$$(image_ref workstation)" $(CARGO) test -- --ignored live
+# Станция — Alpine с ffmpeg из apk; тесты идут на её же базовом образе.
+test-montage: ## Тесты монтажа роликов из тестового набора (main/seed/blog, нужен Docker)
+	docker run --rm -v "$(CURDIR)/main/seed/blog":/work/project:ro -w /work/project \
+	  -e PYTHONDONTWRITEBYTECODE=1 "$$(sed -n 's/^FROM //p' infra/k8s/workstation-image/Dockerfile)" \
+	  sh -c 'apk add -q --no-cache ffmpeg python3 font-dejavu && python3 -m unittest'
 lint: ## Clippy
 	$(CARGO_IN_MAIN) clippy --all-targets -- -D warnings
 fmt: ## Проверить форматирование
