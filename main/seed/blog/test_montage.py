@@ -3,12 +3,14 @@
     python3 -m unittest
 """
 
+import glob
 import json
 import os
 import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import montage
 
@@ -58,6 +60,27 @@ class Montage(unittest.TestCase):
         raw = ffmpeg("-ss", str(at), "-i", video, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
         self.assertEqual(len(raw), WIDTH * HEIGHT * 3)
         return lambda x, y: tuple(raw[(y * WIDTH + x) * 3 : (y * WIDTH + x) * 3 + 3])
+
+    def hear(self, *lines):
+        """Команда aga, которая на любой звук отвечает `lines`; возвращает длины присланного."""
+        with open(self.path("aga"), "w", encoding="utf-8") as file:
+            file.write(
+                "#!/bin/sh\nset -e\n[ $1 = transcribe ]\n"
+                f"ffprobe -v error -show_entries format=duration -of csv=p=0 \"$2\" >> {self.folder}/heard\n"
+                f"cat <<'EOF'\n{''.join(line + chr(10) for line in lines)}EOF\n"
+            )
+        os.chmod(self.path("aga"), 0o755)
+        path = mock.patch.dict(os.environ, {"PATH": f"{self.folder}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+
+        def heard():
+            if not os.path.exists(self.path("heard")):
+                return []
+            with open(self.path("heard"), encoding="utf-8") as file:
+                return [float(line) for line in file]
+
+        return heard
 
     def assertColor(self, got, expected):
         self.assertTrue(all(abs(a - b) < 30 for a, b in zip(got, expected)), f"{got}, а не {expected}")
@@ -187,6 +210,89 @@ class Montage(unittest.TestCase):
         self.assertTrue(lines[1].startswith("0:02.0–0:04.0  кусок 2, сцена 2: "), lines)
         self.assertTrue(lines[1].endswith("с 0:01.0 до 0:03.0 — «Раз»"), lines)
         self.assertEqual(lines[2], "длина ролика 0:04.0")
+
+    def test_speech_shows_phrases_with_time(self):
+        self.hear("0.54 0.91 Привет,", "0.95 1.32 я", "1.32 1.70 Лена.", "1.72 2.00 Варим", "2.10 2.44 кофе")
+        got = montage.speech(self.clip("a.mp4", "red", length=3)).splitlines()
+        # «Варим» — после точки, хотя паузы нет.
+        self.assertEqual(got[1:], ["  0:00.5–0:01.7  Привет, я Лена.", "  0:01.7–0:02.4  Варим кофе"])
+
+    def test_pause_starts_new_phrase(self):
+        self.hear("0.10 0.50 Берём", "0.60 0.90 турку", "1.40 1.90 нет", "2.00 2.40 джезву")
+        got = montage.speech(self.clip("a.mp4", "red", length=3)).splitlines()
+        self.assertEqual(got[1:], ["  0:00.1–0:00.9  Берём турку", "  0:01.4–0:02.4  нет джезву"])
+
+    def test_long_phrase_is_divided_by_its_widest_gap(self):
+        # Десять слов подряд по секунде; промежуток заметен только перед седьмым.
+        spoken = [[at + (0.2 if at >= 6 else 0), at + 1, f"с{at}"] for at in range(10)]
+        self.assertEqual([text for *_, text in montage.phrases(spoken)], ["с0 с1 с2 с3 с4 с5", "с6 с7 с8 с9"])
+        # Промежутков нет вовсе — пополам, а не по слову с края.
+        even = [[at, at + 1, f"с{at}"] for at in range(10)]
+        self.assertEqual([len(text.split()) for *_, text in montage.phrases(even)], [5, 5])
+
+    def test_clip_is_transcribed_once_until_it_changes(self):
+        heard = self.hear("0.10 0.50 Раз")
+        source = self.clip("a.mp4", "red")
+        first = montage.speech(source)
+        self.assertEqual(montage.speech(source), first)
+        self.assertEqual(len(heard()), 1)
+        # Маска `clips/*` расшифровку за отрезок не примет.
+        self.assertEqual(glob.glob(self.path("a.mp4*")), [source])
+        self.hear("0.10 0.50 Два")
+        self.clip("a.mp4", "green")
+        self.assertIn("Два", montage.speech(source))
+        self.assertEqual(len(heard()), 2)
+
+    def test_clip_without_sound_has_no_speech_and_is_not_sent(self):
+        heard = self.hear("0.10 0.50 Раз")
+        self.assertIn("речи нет", montage.speech(self.clip("a.mp4", "red", sound=None)))
+        self.assertEqual(heard(), [])
+
+    def test_long_clip_is_transcribed_in_parts_with_right_time(self):
+        heard = self.hear("0.20 0.60 Раз")
+        # Тишина — с 2,5 до 3,5 секунды: часть кончается посреди неё.
+        beep = "aevalsrc='if(between(t,2.5,3.5),0,0.3*sin(2764*t))'"
+        source = self.clip("a.mp4", "red", length=7, sound=beep)
+        with mock.patch.object(montage, "MAX_SPEECH", 4):
+            got = montage.speech(source).splitlines()[1:]
+        self.assertEqual(len(heard()), 2)
+        for length, expected in zip(heard(), (3, 4)):
+            self.assertAlmostEqual(length, expected, delta=0.15)
+        self.assertEqual(got[0], "  0:00.2–0:00.6  Раз")
+        self.assertRegex(got[1], r"  0:03\.[12]–0:03\.[67]  Раз")
+
+    def test_refused_transcription_shows_reason(self):
+        self.hear()
+        with open(self.path("aga"), "w", encoding="utf-8") as file:
+            file.write("#!/bin/sh\necho 'aga: распознавание речи не настроено' >&2\nexit 1\n")
+        source = self.clip("a.mp4", "red")
+        with self.assertRaises(montage.PlanError) as failed:
+            montage.speech(source)
+        self.assertEqual(str(failed.exception), "aga: распознавание речи не настроено")
+        # Отказ — не расшифровка: монтаж от него не зависит.
+        self.assertIn("речь не расшифрована", montage.timeline(montage.read_plan(self.plan({"file": source}))))
+
+    def test_timeline_tells_what_is_said_in_each_clip(self):
+        self.hear("0.10 0.50 Берём", "0.60 0.90 турку", "1.40 1.90 джезву")
+        a, b = self.clip("a.mp4", "red", length=3), self.clip("b.mp4", "green", length=3)
+        plan = self.plan({"file": a, "to": 1.2}, {"file": a, "from": 1.2}, {"file": a, "mute": True}, {"file": b})
+        got = montage.timeline(montage.read_plan(plan))
+        self.assertIn(f"речь не расшифрована: python3 montage.py speech {a} {b}", got)
+        montage.speech(a)
+        lines = montage.timeline(montage.read_plan(plan)).splitlines()
+        self.assertEqual(lines[1], "    говорят: Берём турку")
+        self.assertEqual(lines[3], "    говорят: джезву")
+        self.assertEqual(sum("говорят" in line for line in lines), 2)
+        self.assertEqual(lines[-1], f"речь не расшифрована: python3 montage.py speech {b}")
+
+    def test_timeline_names_word_torn_by_clip(self):
+        self.hear("0.10 0.50 Берём", "0.60 1.10 турку", "1.40 1.90 джезву")
+        source = self.clip("a.mp4", "red", length=3)
+        montage.speech(source)
+        # У самого края слова резать можно: распознавание ошибается на столько же.
+        plan = self.plan({"file": source, "from": 0.15, "to": 0.8}, {"file": source, "from": 1.2, "to": 1.85})
+        notes = montage.timeline(montage.read_plan(plan)).split("длина ролика")[1].splitlines()[1:]
+        self.assertEqual(notes, ["кусок 1 обрывает «турку» (0:00.6–0:01.1): сдвинь from или to"])
 
     def test_plan_with_errors_is_not_built_and_shows_all_of_them(self):
         good = self.clip("a.mp4", "red")

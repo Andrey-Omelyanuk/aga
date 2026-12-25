@@ -853,6 +853,14 @@ mod tests {
     }
 
     #[test]
+    fn director_picks_take_by_speech_and_cuts_in_pauses() {
+        let skill = skill("video-plan");
+        assert!(skill.contains("python3 montage.py speech clips/<ролик>/*.mp4"));
+        assert!(skill.contains("из дублей бери тот, где фраза сказана целиком"));
+        assert!(skill.contains("Границу ставь в паузу"));
+    }
+
+    #[test]
     fn editor_changes_plan_on_remark_and_sends_new_version_as_new_message() {
         let skill = skill("video-edit");
         assert!(skill.contains("Правь план, а не `montage.py`"));

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Монтаж ролика из снятых отрезков по плану (формат плана — README.md).
 
-    python3 montage.py info  <отрезок>...        что в отрезке: длина, паузы, смены кадра
-    python3 montage.py check <план.json>         ошибки плана и раскладка ролика по времени
-    python3 montage.py build <план.json> [ролик] собрать; по умолчанию — out/<папка плана>.mp4
+    python3 montage.py info   <отрезок>...        что в отрезке: длина, паузы, смены кадра
+    python3 montage.py speech <отрезок>...        что в отрезке говорят и когда
+    python3 montage.py check  <план.json>         ошибки плана и раскладка ролика по времени
+    python3 montage.py build  <план.json> [ролик] собрать; по умолчанию — out/<папка плана>.mp4
 """
 
+import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -22,6 +25,14 @@ MAX_GAIN = 20
 # потоков, и они съедают её память.
 THREADS = "2"
 MAX_TEXT = 120
+# Пауза, с которой начинается новая фраза, секунды: между словами фразы она короче.
+PHRASE_GAP = 0.35
+# Говорят и без пауз: фразу длиннее, секунды, делим — иначе её не разрезать.
+MAX_PHRASE = 8
+# Ядро ждёт расшифровку пять минут, а локальный Whisper считает минуту речи полминуты.
+MAX_SPEECH = 180
+# На столько распознавание ошибается во времени слова.
+WORD_SLACK = 0.1
 
 PLAN_FIELDS = {"size", "fps", "music", "clips"}
 CLIP_FIELDS = {"scene", "file", "from", "to", "text", "fill", "mute"}
@@ -36,9 +47,11 @@ def run(*args, cwd=None):
     try:
         done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace")
     except FileNotFoundError:
+        if args[0] == "aga":
+            raise PlanError("речь расшифровывает команда aga, она есть только на станции")
         raise PlanError(f"на станции нет {args[0]} — его ставит агент-админ: apk add ffmpeg")
     if done.returncode:
-        raise PlanError(f"{args[0]}: {done.stderr.strip()[-1500:]}")
+        raise PlanError(f"{args[0]}: {done.stderr.strip()[-1500:].removeprefix(args[0] + ': ')}")
     return done
 
 
@@ -89,6 +102,21 @@ def loudness(path, start=0.0, length=None):
     return value if value > -70 else None
 
 
+def pauses(path, level):
+    """Паузы на записи громкости `level`: (начало, конец)."""
+    # Порог — от громкости самой записи: у телефона шумит и тишина.
+    log = ffmpeg("-i", path, "-map", "0:a:0", "-af", f"silencedetect=noise={level - 18}dB:d=0.4", "-f", "null", "-")
+    starts = [float(v) for v in re.findall(r"silence_start: (-?[\d.]+)", log)]
+    ends = [float(v) for v in re.findall(r"silence_end: ([\d.]+)", log)] + [probe(path)["length"]]
+    found = []
+    for start, end in zip(starts, ends):
+        # Щелчок посреди тишины паузу не прерывает.
+        if found and start - found[-1][1] < 0.1:
+            start = found.pop()[0]
+        found.append((max(start, 0), end))
+    return found
+
+
 # --- info
 
 
@@ -111,17 +139,7 @@ def info(path):
         if level is None:
             lines.append("  на записи тишина")
         else:
-            # Порог — от громкости самой записи: у телефона шумит и тишина.
-            log = ffmpeg("-i", path, "-map", "0:a:0", "-af", f"silencedetect=noise={level - 18}dB:d=0.4", "-f", "null", "-")
-            starts = [float(v) for v in re.findall(r"silence_start: (-?[\d.]+)", log)]
-            ends = [float(v) for v in re.findall(r"silence_end: ([\d.]+)", log)] + [about["length"]]
-            pauses = []
-            for start, end in zip(starts, ends):
-                # Щелчок посреди тишины паузу не прерывает.
-                if pauses and start - pauses[-1][1] < 0.1:
-                    start = pauses.pop()[0]
-                pauses.append((max(start, 0), end))
-            shown = ", ".join(f"{clock(start)}–{clock(end)}" for start, end in pauses)
+            shown = ", ".join(f"{clock(start)}–{clock(end)}" for start, end in pauses(path, level))
             lines.append(f"  паузы: {shown or 'нет'}")
     # Второй раз — с растянутым контрастом: в тёмной съёмке смена кадра иначе не видна.
     find = (
@@ -134,6 +152,94 @@ def info(path):
     cuts = [clock(at) for at, before in zip(cuts, [0.0, *cuts]) if at - before > 0.1]
     lines.append(f"  смены кадра: {', '.join(cuts) or 'нет'}")
     return "\n".join(lines)
+
+
+# --- речь
+
+
+def cache_of(path):
+    """Расшифровка лежит рядом с отрезком; с точки — чтобы `clips/*` её не брал."""
+    return os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.speech.json")
+
+
+def digest(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def known_words(path):
+    """Слова отрезка, если его уже расшифровали и с тех пор он не менялся."""
+    try:
+        with open(cache_of(path), encoding="utf-8") as file:
+            saved = json.load(file)
+        return saved["words"] if saved["clip"] == digest(path) else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def speech_parts(path, length):
+    """Границы частей длинной записи — посреди пауз, чтобы не разрезать слово."""
+    edges = [0.0]
+    if length > MAX_SPEECH:
+        level = loudness(path)
+        middles = [(start + end) / 2 for start, end in pauses(path, level)] if level is not None else []
+        while length - edges[-1] > MAX_SPEECH:
+            last = edges[-1] + MAX_SPEECH
+            edges.append(max((at for at in middles if last - MAX_SPEECH / 2 < at <= last), default=last))
+    return list(zip(edges, [*edges[1:], length]))
+
+
+def words(path):
+    """Слова отрезка со временем: (начало, конец, слово)."""
+    if not os.path.isfile(path):
+        raise PlanError(f"нет файла {path}")
+    found = known_words(path)
+    if found is not None:
+        return found
+    found = []
+    about = probe(path)
+    with tempfile.TemporaryDirectory() as folder:
+        sound = os.path.join(folder, "speech.ogg")
+        for start, end in speech_parts(path, about["length"]) if about["audio"] else []:
+            # Звук, начавшийся позже картинки, дополняем тишиной: иначе время слов съедет.
+            ffmpeg(
+                "-ss", str(start), "-t", str(end - start), "-i", path, "-map", "0:a:0",
+                "-af", "aresample=16000:async=1:first_pts=0", "-ac", "1", "-c:a", "libopus", "-b:a", "32k", sound,
+            )
+            for line in run("aga", "transcribe", sound).stdout.splitlines():
+                begin, finish, word = line.split(" ", 2)
+                found.append([round(start + float(begin), 2), round(start + float(finish), 2), word])
+    try:
+        with open(cache_of(path), "w", encoding="utf-8") as file:
+            json.dump({"clip": digest(path), "words": found}, file, ensure_ascii=False)
+    except OSError:
+        pass  # Рядом писать нельзя — в следующий раз расшифруем заново.
+    return found
+
+
+def phrases(found):
+    """Слова — во фразы: новую начинает пауза или конец предложения."""
+    groups = []
+    for word in found:
+        if groups and word[0] - groups[-1][-1][1] < PHRASE_GAP and not groups[-1][-1][2].endswith((".", "?", "!", "…")):
+            groups[-1].append(word)
+        else:
+            groups.append([word])
+    return [(part[0][0], part[-1][1], " ".join(word[2] for word in part)) for group in groups for part in shorter(group)]
+
+
+def shorter(group):
+    """Длинная фраза — частями: по самому большому промежутку, из равных — ближе к середине."""
+    if len(group) < 2 or group[-1][1] - group[0][0] <= MAX_PHRASE:
+        return [group]
+    gap = lambda at: round(group[at][0] - group[at - 1][1], 1)
+    at = max(range(1, len(group)), key=lambda at: (gap(at), -abs(at - len(group) / 2)))
+    return shorter(group[:at]) + shorter(group[at:])
+
+
+def speech(path):
+    lines = [f"  {clock(start)}–{clock(end)}  {text}" for start, end, text in phrases(words(path))]
+    return "\n".join([path, *(lines or ["  речи нет"])])
 
 
 # --- план
@@ -253,9 +359,23 @@ def read_music(music, known):
     return errors
 
 
+def said(clip, found):
+    """Что говорят в куске: (текст, слова, которые он обрывает)."""
+    begin, finish = clip["from"], clip["from"] + clip["length"]
+    # Слово попало в кусок, если в нём его середина.
+    inside = [word for start, end, word in found if begin <= (start + end) / 2 < finish]
+    torn = [
+        f"«{word}» ({clock(start)}–{clock(end)})"
+        for start, end, word in found
+        if any(start + WORD_SLACK < edge < end - WORD_SLACK for edge in (begin, finish))
+    ]
+    return " ".join(inside), torn
+
+
 def timeline(plan):
     """Что и когда идёт в ролике: по времени из замечания находят кусок плана."""
-    lines, start = [], 0.0
+    lines, notes, start = [], [], 0.0
+    heard = {clip["file"]: known_words(clip["file"]) for clip in plan["clips"] if clip["sound"]}
     for number, clip in enumerate(plan["clips"], 1):
         end = start + clip["length"]
         scene = f", сцена {clip['scene']}" if clip["scene"] is not None else ""
@@ -264,8 +384,16 @@ def timeline(plan):
             f"{clock(start)}–{clock(end)}  кусок {number}{scene}: {clip['file']} "
             f"с {clock(clip['from'])} до {clock(clip['from'] + clip['length'])}{text}"
         )
+        if clip["sound"] and heard[clip["file"]]:
+            talk, torn = said(clip, heard[clip["file"]])
+            if talk:
+                lines.append(f"    говорят: {talk}")
+            notes += [f"кусок {number} обрывает {word}: сдвинь from или to" for word in torn]
         start = end
-    return "\n".join(lines + [f"длина ролика {clock(start)}"])
+    unheard = [name for name, found in heard.items() if found is None]
+    if unheard:
+        notes.append(f"речь не расшифрована: python3 montage.py speech {' '.join(map(shlex.quote, unheard))}")
+    return "\n".join([*lines, f"длина ролика {clock(start)}", *notes])
 
 
 # --- сборка
@@ -378,6 +506,10 @@ def main(args):
     if len(args) >= 2 and args[0] == "info":
         with ThreadPoolExecutor(2) as pool:
             print("\n".join(pool.map(info, args[1:])))
+    elif len(args) >= 2 and args[0] == "speech":
+        # По одному и сразу на экран: оборвётся на лимите команды — готовое не пропадёт.
+        for path in args[1:]:
+            print(speech(path), flush=True)
     elif len(args) == 2 and args[0] == "check":
         print(timeline(read_plan(args[1])))
     elif len(args) in (2, 3) and args[0] == "build":
