@@ -159,8 +159,10 @@ test('projects: site keeps its git in core, a new project has none; only the adm
   await bob.getByLabel('Имя проекта').fill('e2e-notes');
   await bob.getByLabel('Команда нового проекта').selectOption({ label: 'ollama' });
   await bob.getByRole('button', { name: 'Добавить проект' }).click();
-  await bob.getByTestId('project-row-3').click();
-  const notes = bob.getByTestId('project-3');
+  // id нового проекта зависит от того, сколько их в сиде: ищем по имени.
+  const row = bob.locator('[data-testid^="project-row-"]').filter({ hasText: 'e2e-notes' });
+  await row.click();
+  const notes = bob.getByTestId((await row.getAttribute('data-testid'))!.replace('project-row-', 'project-'));
   await expect(notes).toContainText('e2e-notes');
   await notes.getByRole('button', { name: 'Git', exact: true }).click();
   await expect(notes).toContainText('нет — проект без git');

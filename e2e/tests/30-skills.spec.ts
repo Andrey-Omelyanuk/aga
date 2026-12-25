@@ -12,6 +12,11 @@ function row(page: Page, name: string): Locator {
   return page.getByRole('button', { name, exact: true }).locator('..');
 }
 
+/** Имя открытого справа скилла — поле рядом с «Сохранить» (без placeholder). */
+function nameField(page: Page): Locator {
+  return page.getByRole('button', { name: 'Сохранить', exact: true }).locator('xpath=preceding-sibling::input');
+}
+
 async function save(page: Page) {
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
   await expect(page.getByText('Изменения сохранены')).toBeVisible();
@@ -30,6 +35,8 @@ test('skill: create, edit, rename, delete — history shows who did what', async
   // bob пишет содержимое.
   await bob.goto('/config/skills');
   await bob.getByRole('button', { name: NAME, exact: true }).click();
+  // Справа ещё миг открыт прежний скилл: текст ушёл бы в его поле и пропал.
+  await expect(nameField(bob)).toHaveValue(NAME);
   await bob.getByPlaceholder('Содержимое скилла (markdown; агент берёт его всегда)').fill('Проверяй тесты (e2e).');
   await save(bob);
 
@@ -39,8 +46,7 @@ test('skill: create, edit, rename, delete — history shows who did what', async
   await expect(alice.getByPlaceholder('Содержимое скилла (markdown; агент берёт его всегда)')).toHaveValue(
     'Проверяй тесты (e2e).',
   );
-  // Поле имени — рядом с «Сохранить» (без placeholder).
-  await alice.getByRole('button', { name: 'Сохранить', exact: true }).locator('xpath=preceding-sibling::input').fill(RENAMED);
+  await nameField(alice).fill(RENAMED);
   await save(alice);
 
   // bob удаляет — с подтверждением; скилл уходит в «Удалённые».
