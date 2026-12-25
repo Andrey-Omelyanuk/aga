@@ -13,6 +13,8 @@
 #   front-dev   vite с хоста вместо собранного фронта на адресе стенда (Ctrl+C —
 #               вернуть обратно)
 #   llm-up      маленькая LLM (ollama), одна на все стенды; llm-down — остановить
+#   speech-up   распознавание речи (Whisper), одно на все стенды; speech-down —
+#               остановить
 #   prune       удалить из узла образы aga, которыми не пользуется ни один под
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -141,6 +143,14 @@ llm_up() {
 }
 llm_down() { need_cluster; kubectl -n ollama scale --replicas=0 deploy/ollama; }
 
+speech_up() {
+  need_cluster
+  kubectl apply -f "$ROOT/infra/k8s/llm/whisper.yaml"
+  echo "==> образ и модель скачиваются при первом старте (~2,3 ГБ)"
+  kubectl -n whisper rollout status deploy/whisper --timeout=1800s
+}
+speech_down() { need_cluster; kubectl -n whisper scale --replicas=0 deploy/whisper; }
+
 prune() {
   need_cluster
   local used image
@@ -155,6 +165,6 @@ prune() {
 cmd="${1:-}"
 case "$cmd" in
   up | down | delete | reset | seed | list | ps | logs | prune) "$cmd" ;;
-  front-dev | llm-up | llm-down) "${cmd//-/_}" ;;
+  front-dev | llm-up | llm-down | speech-up | speech-down) "${cmd//-/_}" ;;
   *) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

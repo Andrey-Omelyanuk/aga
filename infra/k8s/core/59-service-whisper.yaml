@@ -1,0 +1,10 @@
+# Имя `whisper` внутри стенда ведёт на общее распознавание речи кластера
+# (make speech-up): к нему ходит ядро (AGA_SPEECH_URL), пока админ не выбрал для
+# голоса подключение на странице «LLM».
+apiVersion: v1
+kind: Service
+metadata:
+  name: whisper
+spec:
+  type: ExternalName
+  externalName: whisper.whisper.svc.cluster.local

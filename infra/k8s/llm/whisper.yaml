@@ -1,0 +1,103 @@
+# Локальное распознавание речи — одно на кластер, для всех стендов
+# (make speech-up). Ядро идёт сюда, пока админ не выбрал для голоса подключение на
+# странице «LLM». Считает на CPU: короткая запись — около 15 секунд, полминуты
+# речи — столько же. Модель — large-v3-turbo: `small` втрое быстрее, но в русской
+# речи путает слова и дописывает титры («Редактор субтитров…»). Её имя — и в
+# AGA_SPEECH_MODEL ядра (core/30-deployment-core.yaml).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: whisper
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: whisper
+  namespace: whisper
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whisper
+  namespace: whisper
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: whisper
+  template:
+    metadata:
+      labels:
+        app: whisper
+    spec:
+      initContainers:
+        # Модель (~1,6 ГБ) скачивается один раз и остаётся на томе; без сети
+        # берётся с него.
+        - name: model
+          image: ghcr.io/speaches-ai/speaches:0.8.3-cpu
+          command: ["huggingface-cli", "download", "deepdml/faster-whisper-large-v3-turbo-ct2"]
+          volumeMounts:
+            - name: models
+              mountPath: /home/ubuntu/.cache/huggingface/hub
+      containers:
+        - name: whisper
+          image: ghcr.io/speaches-ai/speaches:0.8.3-cpu
+          env:
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: WHISPER__COMPUTE_TYPE
+              value: int8
+            # Больше потоков не быстрее: медленные ядра ноутбука тормозят
+            # остальные.
+            - name: WHISPER__CPU_THREADS
+              value: "4"
+            # Без записей модель выгружается из памяти через 5 минут.
+            - name: WHISPER__TTL
+              value: "300"
+            - name: ENABLE_UI
+              value: "false"
+            - name: LOG_LEVEL
+              value: info
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              memory: 2Gi
+            limits:
+              # Сверх предела — OOM пода, а не всего узла (загрузка модели — до
+              # 2,5 ГБ).
+              memory: 3Gi
+          volumeMounts:
+            - name: models
+              mountPath: /home/ubuntu/.cache/huggingface/hub
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: whisper
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: whisper
+  namespace: whisper
+spec:
+  selector:
+    app: whisper
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

@@ -15,7 +15,8 @@ SHELL := /bin/bash
 .PHONY: help init build release test test-station lint fmt fmt-fix run run-agent run-front \
         front-test front-lint front-typecheck storybook storybook-build \
         cluster-up cluster-stop cluster-delete \
-        up down delete reset seed stands ps logs front-dev llm-up llm-down prune \
+        up down delete reset seed stands ps logs front-dev llm-up llm-down \
+        speech-up speech-down prune \
         verify e2e
 
 help: ## Список команд
@@ -52,6 +53,10 @@ llm-up: ## Маленькая LLM (ollama), одна на все стенды
 	$(STAND_SH) llm-up
 llm-down: ## Остановить её; модель остаётся на томе
 	$(STAND_SH) llm-down
+speech-up: ## Локальное распознавание речи (Whisper), одно на все стенды
+	$(STAND_SH) speech-up
+speech-down: ## Остановить его; модель остаётся на томе
+	$(STAND_SH) speech-down
 prune: ## Удалить из кластера образы, которыми никто не пользуется
 	$(STAND_SH) prune
 

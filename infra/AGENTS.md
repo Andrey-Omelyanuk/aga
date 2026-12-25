@@ -17,7 +17,7 @@ infra/
 ├── lib.sh            # параметры стенда и кластера, .env, kubeconfig, теги образов
 ├── cluster.sh        # minikube: up / stop / delete (make cluster-*)
 ├── build.sh          # образы core, front, workstation — в Docker узла
-├── stand.sh          # стенд: up, down, delete, seed, list, front-dev, llm-up, …
+├── stand.sh          # стенд: up, down, delete, seed, list, front-dev, llm-up, speech-up, …
 ├── stand-roles.sh    # roles.yaml ядра: main/config/roles.yaml + стендовые блоки
 ├── env-secrets.sh    # недостающие секреты стенда в .env (make init)
 ├── .env.example      # шаблон корневого .env
@@ -80,6 +80,11 @@ infra/
   `make reset` и `make delete` стирают. `ollama-local` (команда `ollama`) — модель кластера
   (`make llm-up`), одна на все стенды; считает на CPU, видеокарта в узел не
   проброшена.
+- **Локальное распознавание речи** (`make speech-up`) — Whisper кластера, тоже один
+  на все стенды. Его адрес и модель — в env ядра (`AGA_SPEECH_*`), а не в БД: он
+  часть стенда, как S3, и работает без настройки, пока админ не выбрал для голоса
+  подключение. Пределы памяти его и `make llm-up` — в сумме 10 ГБ, весь кластер по
+  умолчанию (`AGA_CLUSTER_MEMORY`); обе модели выгружаются через 5 минут простоя.
 - **SSO опционален:** `SSO=1 make up` (или `SSO=1` в `.env`) добавляет Keycloak и
   sso-блок; следующий `make up` без него Keycloak уберёт. Ядро при включённом SSO
   без JWKS не стартует (fail-closed).

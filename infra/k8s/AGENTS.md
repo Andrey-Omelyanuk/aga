@@ -7,7 +7,7 @@
 
 ## Boundaries
 - **Делает:** манифесты стенда (`core/`) и развёртывание (`deploy.sh`), образ
-  станции (`workstation-image/`), модель кластера (`llm/`).
+  станции (`workstation-image/`), модели кластера (`llm/`).
 - **Не делает:** не собирает образы (`infra/build.sh`), не содержит логики ядра
   (`main/src/`; имя пода станции — `cluster.rs`).
 
@@ -17,6 +17,7 @@ infra/k8s/
 ├── deploy.sh                 # конфиги, секреты и манифесты стенда → kubectl apply
 ├── workstation-image/        # станция: DinD, git, CLI `aga`, `aga-restart`
 ├── llm/ollama.yaml           # маленькая LLM: одна на кластер, namespace ollama
+├── llm/whisper.yaml          # распознавание речи: одно на кластер, namespace whisper
 └── core/
     ├── 10-rbac.yaml          # SA aga-core и aga-agent: только exec в поды стенда
     ├── 15-kubeconfig.yaml    # kubeconfig подов: tokenFile своего SA
@@ -28,6 +29,7 @@ infra/k8s/
     ├── 52-, 54- centrifugo
     ├── 56-s3.yaml            # S3 файлов ядра (RustFS) — только для ядра
     ├── 58-service-ollama.yaml    # имя `ollama` стенда → модель кластера
+    ├── 59-service-whisper.yaml   # имя `whisper` стенда → распознавание речи кластера
     ├── 70-ingress.yaml       # адреса стенда
     ├── 72-ingress-apps.yaml  # зона публикаций *.app.<домен> → ядро
     └── 80-networkpolicy-workstation.yaml

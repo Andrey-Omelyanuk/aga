@@ -12,6 +12,9 @@ metadata:
     # Размер файлов ограничивает ядро (FILE_MAX_BYTES, 200 МБ); у nginx по
     # умолчанию 1 МБ.
     nginx.ingress.kubernetes.io/proxy-body-size: "200m"
+    # Расшифровка длинной записи голоса: столько же ядро ждёт сервис
+    # (main/src/speech.rs); у nginx по умолчанию 60 с.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
 spec:
   ingressClassName: nginx
   rules:
