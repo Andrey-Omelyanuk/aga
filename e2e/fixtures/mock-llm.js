@@ -22,6 +22,9 @@
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
 //   иначе                  → финал «Готово (e2e mock): <текст без @>».
 //
+// Запись голоса (`/v1/audio/transcriptions`) → «почини вход (e2e голос)», если
+// пришёл настоящий звук браузера (Opus), иначе — отказ.
+//
 // В эхо «@» убирается: ответ агента не должен упоминать людей и будить их
 // агентов по кругу. Запускается контейнером node:22 (см. e2e/run.sh).
 const http = require('http');
@@ -90,6 +93,11 @@ http.createServer((req, res) => {
   let raw = '';
   req.on('data', (chunk) => (raw += chunk));
   req.on('end', () => {
+    if (req.url === '/v1/audio/transcriptions') {
+      const heard = raw.includes('OpusHead');
+      res.writeHead(heard ? 200 : 400, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(heard ? { text: 'почини вход (e2e голос)' } : { error: 'not an audio' }));
+    }
     let body = {};
     try { body = JSON.parse(raw); } catch {}
     res.writeHead(200, { 'content-type': 'application/json' });

@@ -456,6 +456,32 @@ test('media: bob attaches photos — the agent makes a video of them, it plays i
   ).toBeVisible({ timeout: 2 * 60_000 });
 });
 
+test('voice: bob chooses who transcribes, records his voice — the agent gets the text, the recording plays in the chat', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await bob.goto('/config/llms');
+  await bob.getByLabel('Расшифровка голоса:').selectOption({ label: 'e2e-mock' });
+  await expect(bob.getByText('Расшифровка голоса обновлена')).toBeVisible();
+
+  await inSession(bob);
+  const input = composer(bob).getByRole('textbox');
+  await input.fill('@alice');
+  await composer(bob).getByRole('button', { name: 'Записать голос' }).click();
+  const stop = composer(bob).getByRole('button', { name: 'Остановить запись' });
+  await expect(stop).toContainText('0:02');
+  await expect(composer(bob).getByRole('button', { name: 'Отправить' })).toBeDisabled();
+  await stop.click();
+  await expect(input).toHaveValue('@alice почини вход (e2e голос)');
+  await composer(bob).getByRole('button', { name: 'Отправить' }).click();
+
+  // Запись — из настоящего хранилища: браузер знает её длину.
+  const voice = messages(bob, 'почини вход').first().locator('audio');
+  await expect.poll(() => voice.evaluate((a: HTMLAudioElement) => a.duration)).toBeGreaterThan(1.5);
+  expect(await voice.evaluate((a: HTMLAudioElement) => a.duration)).toBeLessThan(60);
+  await expect(agentReply(bob, /Готово \(e2e mock\).*почини вход \(e2e голос\)/s).last()).toBeVisible({
+    timeout: 2 * 60_000,
+  });
+});
+
 test('env: bob sets a variable and a secret — the admin agent hears of it, passes the secret by name and restarts the station', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await bob.goto('/config/projects/1');

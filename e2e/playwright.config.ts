@@ -27,6 +27,8 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
+    // Микрофон — встроенный в Chromium поддельный: пищит раз в секунду.
+    launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
   },
   projects: [
     // Вход через Keycloak — сам по себе тест SSO; сохраняет сессии alice и bob.
