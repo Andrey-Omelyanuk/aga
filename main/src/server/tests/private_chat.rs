@@ -25,7 +25,7 @@ async fn superadmin(state: &AppState, name: &str) -> (i64, i64) {
 }
 
 /// Закрытый чат админа с сообщением «секрет»; возвращает чат и сообщение.
-async fn private_chat(state: &AppState) -> (i64, i64) {
+pub(super) async fn private_chat(state: &AppState) -> (i64, i64) {
     superadmin(state, "root-bot").await;
     let admin = admin(state);
     let chat = admin.create("/private-chats", json!({})).await;

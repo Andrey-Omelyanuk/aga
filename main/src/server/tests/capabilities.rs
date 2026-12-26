@@ -198,6 +198,32 @@ async fn unknown_shortcut_leaves_message_hidden_unchanged() {
 }
 
 #[tokio::test]
+async fn shortcut_is_called_in_any_case() {
+    let state = test_state(true).await;
+    let alice = alice(&state);
+    let review = json!({"name": "ревью", "content": "Проверять диф"});
+    alice.create("/shortcuts", review).await;
+    let (_, body) = alice.say(alice.chat().await, "Сделай /Ревью").await;
+    let hidden = &parse(&body)["message"]["hidden"];
+    assert_eq!(hidden.as_str(), Some("Проверять диф"));
+}
+
+#[tokio::test]
+async fn shortcut_with_name_differing_only_in_case_is_not_created() {
+    let state = test_state(true).await;
+    let alice = alice(&state);
+    let review = json!({"name": "ревью", "content": "Проверять диф"});
+    let id = alice.create("/shortcuts", review).await;
+    let twin = json!({"name": "Ревью", "content": "Другое"});
+    let (status, _) = alice.post("/shortcuts", twin).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // Своё имя другим регистром — не чужое: переименовать можно.
+    let uri = format!("/shortcuts/{id}");
+    let (status, _) = alice.patch(uri, json!({"name": "РЕВЬЮ"})).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn repeated_shortcut_added_once() {
     let state = test_state(true).await;
     let alice = alice(&state);

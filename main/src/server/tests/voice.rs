@@ -250,6 +250,77 @@ async fn only_admin_chooses_and_clears_speech_connection() {
     assert!(state.platform.speech_llm().await.unwrap().is_none());
 }
 
+// === Обращения и команды ===
+
+/// Расшифровка записи `said` в чате `chat`; `query` — строка запроса.
+async fn typed(state: &AppState, client: &Client, chat: i64, said: &str, query: &str) -> String {
+    let (url, _) = speech_service(StatusCode::OK, json!({ "text": said })).await;
+    choose_speech(state, &url).await;
+    let voice = upload(client, chat, "voice-1.weba", b"opus").await;
+    let uri = format!("/chats/{chat}/files/{voice}/transcript{query}");
+    let (status, body) = client.post(uri, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    parse(&body)["text"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn spoken_names_and_commands_come_already_typed() {
+    let state = test_state(true).await;
+    let (_, chat) = project_with_session(&state).await;
+    let alice = alice(&state);
+    // Позвать можно любого, не только из команд проекта: так же, как `@` руками.
+    create_bot(&state, "backend").await;
+    let review = json!({"name": "ревью", "content": "Проверь дифф"});
+    alice.create("/shortcuts", review).await;
+    let said = "Бэкенд, выполни команду ревью.";
+    let text = typed(&state, &alice, chat, said, "").await;
+    assert_eq!(text, "@backend, выполни /ревью.");
+
+    let said = "Выполни команду конец.";
+    let text = typed(&state, &alice, chat, said, "?into_empty=true").await;
+    assert_eq!(text, "#конец");
+    // В поле уже что-то написано: команды из этого не выйдет.
+    assert_eq!(typed(&state, &alice, chat, said, "").await, said);
+}
+
+#[tokio::test]
+async fn in_private_chat_spoken_name_stays_a_word() {
+    let state = test_state(true).await;
+    let chat = super::private_chat::private_chat(&state).await.0;
+    create_bot(&state, "backend").await;
+    let admin = admin(&state);
+    let review = json!({"name": "review", "content": "Проверь дифф"});
+    admin.create("/shortcuts", review).await;
+    let said = "Backend, выполни команду review";
+    let text = typed(&state, &admin, chat, said, "").await;
+    assert_eq!(text, "Backend, выполни /review");
+}
+
+#[tokio::test]
+async fn speech_service_is_told_project_team_names_and_shortcuts() {
+    let state = test_state(true).await;
+    let (project, chat) = project_with_session(&state).await;
+    let alice = alice(&state);
+    let (_, body) = alice.get(format!("/projects/{project}")).await;
+    let team = parse(&body)["team_ids"][0].as_i64().unwrap();
+    join_team(&state, team, create_bot(&state, "backend").await).await;
+    create_bot(&state, "stranger").await;
+    let review = json!({"name": "review", "content": "СЕКРЕТНЫЙ ТЕКСТ"});
+    alice.create("/shortcuts", review).await;
+    let (url, heard) = speech_service(StatusCode::OK, json!({"text": "Почини"})).await;
+    choose_speech(&state, &url).await;
+    let voice = upload(&alice, chat, "voice-1.weba", b"opus").await;
+    transcript(&alice, chat, voice).await;
+
+    let (_, form) = heard.lock().unwrap()[0].clone();
+    assert!(form.contains("name=\"prompt\""), "{form}");
+    assert!(form.contains("Имена: root, alice, backend."), "{form}");
+    assert!(form.contains("Команды: review."), "{form}");
+    // Сервис бывает внешним: чужих имён и текста сокращений ему не говорят.
+    assert!(!form.contains("stranger"), "{form}");
+    assert!(!form.contains("СЕКРЕТНЫЙ"), "{form}");
+}
+
 // === Станция: CLI `aga transcribe` ===
 
 /// Чат, где работает агент alice: (alice, чат).

@@ -13,6 +13,7 @@ mod git_changes;
 mod git_host;
 mod llm;
 mod mcp;
+mod names;
 mod platform;
 mod project_files;
 mod runtime;
@@ -21,6 +22,7 @@ mod seed;
 mod server;
 mod shell;
 mod speech;
+mod spoken;
 mod sso_users;
 #[cfg(test)]
 mod testing;

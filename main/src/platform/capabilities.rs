@@ -20,19 +20,20 @@
 //! # Сокращения — второй вид каталога (`kind='shortcut'`), скрытая часть сообщения — снимок
 //!
 //! Сокращение живёт в том же `capabilities` с той же историей
-//! (`capability_history`), что скиллы, но агентам не даётся — это глобальный
-//! перечень текста. При отправке сообщения (`send_message` и первое сообщение
-//! нити `start_thread`) слово `/имя` добавляет `content` сокращения в
+//! (`capability_history`), что скиллы, но в промпт агентов не входит — это
+//! глобальный перечень текста, его вызывают в сообщении. При отправке
+//! (`send_message` и первое сообщение нити `start_thread`) слово `/имя` добавляет `content` сокращения в
 //! `messages.hidden` (одно имя — один раз, порядок появления; неизвестные имена
 //! пропускаются). Скрытая часть пишется снимком на момент отправки:
 //! правка/удаление сокращения задним числом не меняет уже отправленные. Задать
 //! `hidden` вводом нельзя (в `SendMessageRequest` его нет) и после отправки он
-//! не меняется. В контекст агентов (`build_context`) `hidden` не входит — в LLM
-//! идут только `title`/`body`. Имя сокращения — непустое, без пробелов (слово
-//! `/имя` не набрать иначе), уникально среди сокращений; нарушение — `400`,
-//! занятое имя — `409`.
+//! не меняется. Агент получает `hidden` вместе с сообщением (`context.rs`), кроме
+//! суперадмина в закрытом чате. Имя сокращения — непустое, без пробелов (слово
+//! `/имя` не набрать иначе), уникально среди сокращений без учёта регистра;
+//! нарушение — `400`, занятое имя — `409`.
 
 use super::*;
+use crate::names;
 
 impl PlatformStore {
     // === Каталог способностей (скиллы и сокращения) ===
@@ -63,7 +64,8 @@ impl PlatformStore {
             .await
     }
 
-    /// Занято ли имя в пределах вида (активными или удалёнными записями).
+    /// Занято ли имя в пределах вида (активными или удалёнными записями);
+    /// у сокращений регистр не важен: их имена набирают руками.
     /// Исключает сам id — правка с тем же именем не конфликтует. Удалённые
     /// записи имя занимают (UNIQUE(kind, name)), поэтому переименование в имя
     /// удалённой записи тоже запрещено.
@@ -73,14 +75,16 @@ impl PlatformStore {
         name: &str,
         exclude_id: i64,
     ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM capabilities WHERE kind = ? AND name = ? AND id != ?)",
-        )
-        .bind(kind)
-        .bind(name)
-        .bind(exclude_id)
-        .fetch_one(&self.pool)
-        .await
+        let others: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM capabilities WHERE kind = ? AND id != ?")
+                .bind(kind)
+                .bind(exclude_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(others.iter().any(|other| match kind {
+            CapabilityKind::Shortcut => names::same(other, name),
+            CapabilityKind::Skill => other == name,
+        }))
     }
 
     /// Создать запись каталога с единственным текущим содержимым и записать
@@ -168,6 +172,15 @@ impl PlatformStore {
             .bind(capability_id)
             .fetch_all(&self.pool)
             .await
+    }
+
+    /// Текст сокращения, вызванного словом `/имя`: регистр не важен. Нет такого
+    /// или оно удалено — None.
+    pub async fn shortcut_text(&self, name: &str) -> Result<Option<String>, sqlx::Error> {
+        let shortcuts = self
+            .list_capabilities(CapabilityKind::Shortcut, false)
+            .await?;
+        Ok(names::pick(shortcuts, name, |s| &s.name).map(|s| s.content))
     }
 
     /// Содержимое записи каталога: единственное текущее содержимое (версий

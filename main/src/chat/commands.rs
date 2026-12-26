@@ -1,8 +1,8 @@
 //! # Команды чата
 //!
 //! Команда — обычное сообщение с дополнительной реакцией. Она одна: `#end`
-//! закрывает чат. Разбирается в `chat::parse_command`, исполняется в
-//! `server/chat.rs`. `#start`
+//! (по-русски `#конец`, регистр не важен) закрывает чат. Разбирается в
+//! `chat::parse_command`, исполняется в `server/chat.rs`. `#start`
 //! командой не является: нити начинаются только действием у сообщения (`POST
 //! /messages/:id/thread`). `#invite`/`#kick` — тоже обычный текст: чат всегда в
 //! проекте, а кто в нём пишет, решает команда проекта.
@@ -14,8 +14,8 @@ use super::*;
 /// у сообщения (см. историю message-threads).
 pub fn parse_command(body: &str) -> Option<ChatCommand> {
     let first = body.lines().next()?.trim();
-    match first.split_whitespace().next()? {
-        "#end" => Some(ChatCommand::End),
+    match first.split_whitespace().next()?.to_lowercase().as_str() {
+        "#end" | "#конец" => Some(ChatCommand::End),
         _ => None,
     }
 }
@@ -52,7 +52,7 @@ pub fn shortcut_names(body: &str) -> Vec<String> {
         if name.is_empty() || name.contains('/') {
             continue;
         }
-        if !names.contains(&name) {
+        if !names.iter().any(|n| crate::names::same(n, &name)) {
             names.push(name);
         }
     }

@@ -150,6 +150,35 @@ async fn bot_with_name_taken_by_another_user_is_not_created() {
 }
 
 #[tokio::test]
+async fn user_with_name_differing_only_in_case_is_not_created() {
+    let state = test_state(true).await;
+    let admin = admin(&state);
+    create_bot(&state, "Маша").await;
+    for name in ["маша", "МАША"] {
+        let (status, _) = admin.post("/users", json!({ "name": name })).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}");
+        let person = json!({"name": name, "password": "pass"});
+        let (status, _) = admin.post("/users/local", person).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn keycloak_person_signs_in_as_bot_whose_name_differs_only_in_case() {
+    let state = test_state(true).await;
+    let bot = create_bot(&state, "Ops").await;
+    // Keycloak хранит логины строчными.
+    let person = login_as(&state, "kc-ops", "ops", &["participant"]);
+    // И первый вход, и следующий; имя бота от входа не меняется.
+    for _ in 0..2 {
+        let (status, body) = person.get("/users/me").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(parse(&body)["id"], bot);
+        assert_eq!(parse(&body)["name"], "Ops");
+    }
+}
+
+#[tokio::test]
 async fn keycloak_person_with_bot_login_signs_in_as_that_bot() {
     let state = test_state(true).await;
     let bot = create_bot(&state, "helper").await;

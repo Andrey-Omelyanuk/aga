@@ -503,6 +503,18 @@ async fn end_command_stays_in_chat_and_only_its_owner_closes_it() {
 }
 
 #[tokio::test]
+async fn russian_end_command_closes_chat_like_end() {
+    let state = test_state(true).await;
+    let alice = alice(&state);
+    for command in ["#конец", "#Конец", "#END"] {
+        let chat_id = alice.chat().await;
+        assert_eq!(alice.say(chat_id, command).await.0, StatusCode::OK);
+        let chat = state.chat_store.get_chat(chat_id).await.unwrap().unwrap();
+        assert_eq!(chat.state, "CLOSED", "{command}");
+    }
+}
+
+#[tokio::test]
 async fn read_mark_of_missing_chat_is_not_found() {
     let state = test_state(true).await;
     let alice = alice(&state);

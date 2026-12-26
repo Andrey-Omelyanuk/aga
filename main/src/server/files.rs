@@ -44,6 +44,8 @@
 //! сервис (`speech.rs`); в сообщение её кладёт сам человек. Нет ни того, ни
 //! другого или локальный не запущен — 409, сервис отказал — 502, речи не
 //! слышно — 422, причина — текстом. Чужой или уже отправленный файл — 404.
+//! Обращения и команды в тексте уже набраны (`spoken.rs`): `@имя` и `/сокращение`;
+//! `?into_empty=true` (поле ввода пустое) — ещё и `#конец`.
 //!
 //! Станция: `GET/PUT /station/files/:area?path=` (`project` — проект чата агента,
 //! `chat`, `me`; список — строками без секретов, у `chat` с путём `m<id>/<имя>`;
@@ -71,8 +73,10 @@ use super::chat::visible_chat;
 use super::projects::refuse_frozen;
 use super::{can_write, can_write_project, AppError, AppState, Found, Station, User};
 use crate::chat::files::split_path;
-use crate::chat::{FileArea, FileEntry, NewMessage, Resolved, Upload};
+use crate::chat::{Chat, FileArea, FileEntry, NewMessage, Resolved, Upload};
+use crate::platform::CapabilityKind;
 use crate::speech::{SpeechError, SpeechService, Spoken};
+use crate::spoken::{self, Known};
 
 #[derive(Deserialize)]
 pub struct PathQuery {
@@ -228,6 +232,13 @@ pub(super) async fn upload_to_chat(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct TranscriptQuery {
+    /// Поле ввода пустое: текст станет началом сообщения.
+    #[serde(default)]
+    into_empty: bool,
+}
+
 #[derive(Serialize)]
 pub struct Transcript {
     pub text: String,
@@ -239,12 +250,16 @@ pub(super) async fn transcribe_upload(
     User(user_id): User,
     State(state): State<AppState>,
     Path((chat_id, upload_id)): Path<(i64, i64)>,
+    Query(TranscriptQuery { into_empty }): Query<TranscriptQuery>,
 ) -> Result<Json<Transcript>, AppError> {
     if !can_write(&state, chat_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    let root = state.chat_store.get_chat(chat_id).await.found()?.root_id;
-    let upload = state.chat_store.get_upload(root, user_id, upload_id).await;
+    let chat = state.chat_store.get_chat(chat_id).await.found()?;
+    let upload = state
+        .chat_store
+        .get_upload(chat.root_id, user_id, upload_id)
+        .await;
     let upload = upload.found()?;
     let transcriber = Transcriber::of(&state).await?;
     let storage = |e: String| AppError::internal(format!("хранилище файлов: {e}"));
@@ -255,13 +270,49 @@ pub(super) async fn transcribe_upload(
         .try_collect()
         .await
         .map_err(|e| storage(e.to_string()))?;
-    let transcribed = transcriber.service.transcribe(&upload.name, audio.concat());
+    let (known, hint) = known_in(&state, &chat).await?;
+    let service = &transcriber.service;
+    let transcribed = service.transcribe(&upload.name, audio.concat(), &hint);
     let text = transcribed.await.map_err(|e| transcriber.failure(e))?;
     if text.is_empty() {
         let reason = "речи в записи не слышно".to_string();
         return Err(AppError::Text(StatusCode::UNPROCESSABLE_ENTITY, reason));
     }
+    let text = spoken::as_typed(&text, &known, into_empty);
     Ok(Json(Transcript { text }))
+}
+
+/// Кого и что можно назвать голосом в этом чате и подсказка об этом сервису
+/// распознавания. Сервис бывает внешним, поэтому в подсказке не все пользователи,
+/// а только команды проекта. В закрытом чате звать некого.
+async fn known_in(state: &AppState, chat: &Chat) -> Result<(Known, String), AppError> {
+    let shortcuts = state
+        .platform
+        .list_capabilities(CapabilityKind::Shortcut, false)
+        .await?;
+    let shortcuts = shortcuts.into_iter().map(|s| s.name).collect();
+    let mut known = Known {
+        people: Vec::new(),
+        shortcuts,
+    };
+    let mut team = Vec::new();
+    if let Some(project_id) = chat.project_id {
+        let project = state.platform.get_project(project_id).await.found()?;
+        let mut members = Vec::new();
+        for team_id in project.team_ids {
+            members.extend(state.platform.get_team(team_id).await.found()?.members);
+        }
+        for user in state.chat_store.list_users().await? {
+            if user.active {
+                if members.contains(&user.id) {
+                    team.push(user.name.clone());
+                }
+                known.people.push(user.name);
+            }
+        }
+    }
+    let hint = spoken::hint(&team, &known.shortcuts);
+    Ok((known, hint))
 }
 
 /// Чем расшифровывать речь: сервис, выбранный админом, а без него — локальный.

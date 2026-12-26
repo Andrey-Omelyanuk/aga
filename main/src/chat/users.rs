@@ -5,7 +5,8 @@
 //! 409). Человек с локальным паролем (`kind='human'`, `password_hash`)
 //! заводится админом (`POST /users/local`, `POST /users/:id/password`), самый
 //! первый админ — формой пустой aga (`POST /auth/first-admin`). Имена
-//! пользователей уникальны (`idx_chat_users_name`); перед заведением ядро подтягивает пользователей realm
+//! пользователей уникальны без учёта регистра (`names.rs`; точные совпадения держит
+//! и `idx_chat_users_name`); перед заведением ядро подтягивает пользователей realm
 //! (если включён SSO) — логин ещё не входившего человека тоже занимает имя.
 //! Человек из Keycloak с логином бота входит под этим ботом:
 //! `ChatStore::sso_user` привязывает его `sso_subject` к
@@ -20,6 +21,7 @@
 //! пользователя — для значка бота в интерфейсе.
 
 use super::*;
+use crate::names;
 
 impl ChatStore {
     pub async fn insert_user(
@@ -43,21 +45,26 @@ impl ChatStore {
 
     /// Завести бота — пользователя без своей учётки в Keycloak.
     pub async fn create_bot(&self, name: &str) -> Result<i64, UserError> {
+        self.refuse_taken(name).await?;
         Ok(self.insert_user(name, USER_BOT, false, None).await?)
     }
 
     /// Пользователь учётки Keycloak (`sso_subject`) с этим логином: известному
     /// обновляется имя, у нового заводится человек. Логин бота — это сам бот:
     /// человек из Keycloak входит под ним. Имя занято не ботом (или ботом
-    /// другой учётки) — None: имена уникальны, второго не завести.
+    /// другой учётки) — None: имена уникальны, второго не завести. Регистр не
+    /// важен: Keycloak хранит логины строчными, а бота могли назвать `Ops`.
     pub async fn sso_user(&self, subject: &str, name: &str) -> Result<Option<i64>, sqlx::Error> {
         if let Some(user) = self.find_user_by_sso(subject).await? {
-            if user.name != name {
+            if !names::same(&user.name, name) && !self.name_taken(name).await? {
                 let _ = self.update_user_name(user.id, name).await;
             }
             return Ok(Some(user.id));
         }
         let Some(user) = self.find_user_by_name(name).await? else {
+            if self.name_taken(name).await? {
+                return Ok(None);
+            }
             let id = self.insert_user(name, USER_HUMAN, false, Some(subject));
             return Ok(Some(id.await?));
         };
@@ -91,11 +98,21 @@ impl ChatStore {
         Ok(user.map_or_else(|| format!("#{id}"), |u| u.name))
     }
 
+    /// Пользователь с этим именем; регистр не важен (`names::pick`).
     pub async fn find_user_by_name(&self, name: &str) -> Result<Option<ChatUser>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM chat_users WHERE name = ?")
-            .bind(name)
-            .fetch_optional(&self.pool)
-            .await
+        Ok(names::pick(self.list_users().await?, name, |u| &u.name))
+    }
+
+    async fn name_taken(&self, name: &str) -> Result<bool, sqlx::Error> {
+        let users = self.list_users().await?;
+        Ok(users.iter().any(|u| names::same(&u.name, name)))
+    }
+
+    async fn refuse_taken(&self, name: &str) -> Result<(), UserError> {
+        match self.name_taken(name).await? {
+            true => Err(UserError::NameTaken),
+            false => Ok(()),
+        }
     }
 
     pub async fn find_user_by_sso(&self, subject: &str) -> Result<Option<ChatUser>, sqlx::Error> {
@@ -176,6 +193,7 @@ impl ChatStore {
         is_super_user: bool,
         password_hash: &str,
     ) -> Result<i64, UserError> {
+        self.refuse_taken(name).await?;
         let result = sqlx::query(
             "INSERT INTO chat_users (name, kind, is_super_user, password_hash) VALUES (?, ?, ?, ?)",
         )
@@ -203,6 +221,7 @@ impl ChatStore {
         name: &str,
         password_hash: &str,
     ) -> Result<Option<i64>, UserError> {
+        self.refuse_taken(name).await?;
         let result = sqlx::query(
             "INSERT INTO chat_users (name, kind, is_super_user, password_hash) \
              SELECT ?, ?, 1, ? WHERE NOT EXISTS \

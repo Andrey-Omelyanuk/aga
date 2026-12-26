@@ -116,10 +116,17 @@ impl SpeechService {
         })
     }
 
-    /// Расшифровать запись голоса `name`; тишина — пустая строка. Сбой не
-    /// повторяется: человек ждёт у поля ввода и повторит сам.
-    pub async fn transcribe(&self, name: &str, audio: Vec<u8>) -> Result<String, SpeechError> {
-        let answer = self.ask(name, audio, multipart::Form::new()).await?;
+    /// Расшифровать запись голоса `name`; тишина — пустая строка. `hint` — слова,
+    /// которые в ней могли сказать (`spoken::hint`). Сбой не повторяется: человек
+    /// ждёт у поля ввода и повторит сам.
+    pub async fn transcribe(
+        &self,
+        name: &str,
+        audio: Vec<u8>,
+        hint: &str,
+    ) -> Result<String, SpeechError> {
+        let form = multipart::Form::new().text("prompt", hint.to_string());
+        let answer = self.ask(name, audio, form).await?;
         let transcription: Transcription = answer.json().await?;
         Ok(transcription.text.trim().to_string())
     }

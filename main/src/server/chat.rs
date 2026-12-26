@@ -572,16 +572,11 @@ pub(super) async fn list_chat_messages(
 
 /// Скрытая часть сообщения из сокращений: каждое слово `/имя` в тексте
 /// добавляет текст привязанного сокращения (одно имя — один раз). Неизвестные
-/// имена и пустой текст пропускаются. Скрытая часть — заметка: в контекст
-/// агентов (`build_context`) она не входит.
+/// имена и пустой текст пропускаются.
 async fn hidden_from_shortcuts(state: &AppState, body: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     for name in crate::chat::shortcut_names(body) {
-        if let Ok(Some(content)) = state
-            .platform
-            .resolve_capability(crate::platform::CapabilityKind::Shortcut, &name)
-            .await
-        {
+        if let Ok(Some(content)) = state.platform.shortcut_text(&name).await {
             if !content.is_empty() {
                 parts.push(content);
             }

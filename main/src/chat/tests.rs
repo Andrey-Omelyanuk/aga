@@ -6,9 +6,29 @@ use serde_json::json;
 fn parses_commands() {
     assert_eq!(parse_command("#end"), Some(ChatCommand::End));
     assert_eq!(parse_command("hello"), None);
+    assert_eq!(parse_command("скоро #конец"), None);
     assert_eq!(parse_command("\n#start X"), None);
     // #start больше не команда: нити начинаются действием у сообщения.
     assert_eq!(parse_command("#start New thread"), None);
+}
+
+#[test]
+fn end_command_is_understood_in_any_case_and_in_russian() {
+    for body in ["#END", "#End", "#конец", "#Конец", "#КОНЕЦ спасибо"] {
+        assert_eq!(parse_command(body), Some(ChatCommand::End), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn of_old_names_differing_in_case_only_the_exact_one_is_found() {
+    let store = chat_store().await;
+    // Так заводили раньше; сейчас второго не дадут.
+    let (upper, lower) = (human(&store, "Маша").await, human(&store, "маша").await);
+    let id = |user: Option<ChatUser>| user.map(|u| u.id);
+    let find = |name: &'static str| store.find_user_by_name(name);
+    assert_eq!(id(find("Маша").await.unwrap()), Some(upper));
+    assert_eq!(id(find("маша").await.unwrap()), Some(lower));
+    assert_eq!(id(find("МАША").await.unwrap()), None);
 }
 
 #[test]
@@ -19,6 +39,7 @@ fn finds_shortcut_names_once_in_order() {
         shortcut_names("/first и /second, /first"),
         vec!["first", "second"]
     );
+    assert_eq!(shortcut_names("/Ревью и ещё /ревью"), vec!["Ревью"]);
     // Без слэша — не сокращение; путь с внутренним слэшем пропускается.
     assert!(shortcut_names("review /usr/bin").is_empty());
     assert!(shortcut_names("http://example.com/x").is_empty());

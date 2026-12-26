@@ -7,7 +7,9 @@
 //! `hidden` шага; у шагов старше `STEPS_WITH_OUTPUT` — только вызов; в текстовом
 //! режиме — блок ```` ```bash ```` и вывод user-сообщением). Все чужие
 //! сообщения — `user` вида `имя: текст` (чужие шаги — тоже просто реплика с
-//! командой), без скрытой части: сокращения в ней — заметка людям.
+//! командой). К ним приписан текст вызванных сокращений (`hidden`): «выполни
+//! /review» без него ничего не говорит. Суперадмину в закрытом чате — нет: сокращения
+//! правит любой участник, и это был бы путь к кластеру (как скиллы каталога).
 //!
 //! У сообщения с файлами перечислены их пути для `aga files get`, у ответа на
 //! такое сообщение — на какие файлы ответили. О файлах своих сообщений говорит
@@ -52,6 +54,10 @@ pub async fn build_context(
         .map(|u| (u.id, u.name))
         .collect();
     let name = |id: i64| names.get(&id).cloned().unwrap_or_else(|| "unknown".into());
+    let shortcuts = |m: &ChatMessage| match chat.is_private() {
+        true => String::new(),
+        false => shortcut_note(m),
+    };
     let messages: Vec<ChatMessage> = store
         .list_messages(chat_id)
         .await?
@@ -78,9 +84,10 @@ pub async fn build_context(
                 None => String::new(),
             };
             vec![Message::user(&format!(
-                "{}{mark}{answered}: {}{}",
+                "{}{mark}{answered}: {}{}{}",
                 name(m.author_id),
                 visible_text(m),
+                shortcuts(m),
                 attached(m)
             ))]
         };
@@ -103,7 +110,8 @@ pub async fn build_context(
         let source = match store.get_message(source_id).await? {
             Some(src) => {
                 let text: String = visible_text(&src).chars().take(SOURCE_CHARS).collect();
-                format!("{}: {text}{}", name(src.author_id), attached(&src))
+                let author = name(src.author_id);
+                format!("{author}: {text}{}{}", shortcuts(&src), attached(&src))
             }
             None => "(сообщение недоступно)".to_string(),
         };
@@ -123,6 +131,15 @@ fn visible_text(m: &ChatMessage) -> String {
     match m.title.as_deref().filter(|t| !t.is_empty()) {
         Some(title) => format!("«{title}»\n{}", m.body),
         None => m.body.clone(),
+    }
+}
+
+/// Приписка с текстом сокращений сообщения; не вызывали — пусто. У шага в
+/// `hidden` вывод команды: другим агентам он не нужен.
+fn shortcut_note(m: &ChatMessage) -> String {
+    match m.hidden.is_empty() || m.kind == KIND_STEP {
+        true => String::new(),
+        false => format!("\n(текст сокращения: {})", m.hidden),
     }
 }
 
@@ -265,6 +282,52 @@ mod tests {
         assert_eq!(ctx[2].content, "carol: Я тоже посмотрю");
         // Сообщение-триггер — последнее и помечено.
         assert_eq!(ctx[3].content, "alice → тебе: @bob готово?");
+    }
+
+    /// «выполни /review» с текстом этого сокращения.
+    fn with_shortcut() -> NewMessage<'static> {
+        NewMessage {
+            hidden: "Проверь дифф",
+            .."@bot выполни /review".into()
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_gets_text_of_shortcut_called_in_message() {
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap();
+        let sent = store.send_message(chat.id, alice, with_shortcut()).await;
+        let asked = sent.unwrap().unwrap();
+        let ctx = build_context(&store, chat.id, bot, asked.id, true).await;
+        assert_eq!(
+            ctx.unwrap()[0].content,
+            "alice → тебе: @bot выполни /review\n(текст сокращения: Проверь дифф)"
+        );
+        // И в нити от этого сообщения — тоже.
+        let (thread, first) = start_thread(&store, asked.id, alice, "Нить", "@bot ну как?").await;
+        let ctx = build_context(&store, thread.id, bot, first.id, true).await;
+        let source = &ctx.unwrap()[0].content;
+        assert!(
+            source.contains("(текст сокращения: Проверь дифф)"),
+            "{source}"
+        );
+    }
+
+    #[tokio::test]
+    async fn in_private_chat_superadmin_sees_only_shortcut_name() {
+        let store = chat_store().await;
+        let boss = human(&store, "boss").await;
+        let bot = human(&store, "bot").await;
+        let chat = store.open_private_chat(None, boss).await.unwrap();
+        let sent = store.send_message(chat.id, boss, with_shortcut()).await;
+        let asked = sent.unwrap().unwrap();
+        let ctx = build_context(&store, chat.id, bot, asked.id, true).await;
+        assert_eq!(ctx.unwrap()[0].content, "boss → тебе: @bot выполни /review");
+        let (thread, first) = start_thread(&store, asked.id, boss, "Нить", "ну как?").await;
+        let ctx = build_context(&store, thread.id, bot, first.id, true).await;
+        assert!(!ctx.unwrap()[0].content.contains("Проверь дифф"));
     }
 
     #[tokio::test]

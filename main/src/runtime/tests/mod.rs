@@ -185,6 +185,20 @@ async fn mention_of_bound_user_triggers_agent_answering_as_that_user() {
 }
 
 #[tokio::test]
+async fn mention_in_another_case_triggers_agent() {
+    let s = fixture("Готово").await;
+    let bot = s.chat.create_bot("Маша").await.unwrap();
+    let platform = &s.platform;
+    platform.create_agent(&agent_spec(bot)).await.unwrap();
+    let project = platform.get_project(s.project).await.unwrap().unwrap();
+    let added = platform.add_team_member(project.team_ids[0], bot, "Маша", by(s.alice));
+    added.await.unwrap();
+    let asked = s.say(s.bob, "@маша, посмотри").await;
+    assert!(s.handle(asked.id).await);
+    assert_eq!(s.last().await.author_id, bot);
+}
+
+#[tokio::test]
 async fn own_reply_of_bound_user_does_not_trigger_again() {
     let s = fixture("@alice Готово").await;
     let msg = s.say(s.bob, "@alice вопрос").await;
