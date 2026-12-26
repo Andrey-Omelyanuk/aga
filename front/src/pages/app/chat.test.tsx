@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act } from 'react';
 import { observable } from 'mobx';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import ChatPage from './chat';
 import type { PubSubEvent } from '@/services/pub-sub';
 import http from '@/services/http';
@@ -90,6 +90,7 @@ async function open(fields: object = {}, id = 42): Promise<HTMLElement> {
   vi.mocked(loadChatDetail).mockResolvedValue(chat);
   const { container } = await renderLoaded(
     <MemoryRouter initialEntries={[`/chat/${id}`]}>
+      <Link to="/chat/43" data-testid="other-chat" />
       <Routes>
         <Route path="chat" element={<div data-testid="chat-list-route" />} />
         <Route path="chat/:id" element={<ChatPage />} />
@@ -682,7 +683,7 @@ describe('голос', () => {
     expect(http.put).not.toHaveBeenCalled();
     await release();
     expect(recording(container)).toBe(false);
-    expect(chatInput(container).value).toBe('Почини вход');
+    expect(sentMessages()[0][1]).toMatchObject({ body: 'Почини вход' });
   });
 
   it('Ctrl+Пробел записывает голос так же, как кнопка', async () => {
@@ -704,7 +705,7 @@ describe('голос', () => {
     expect(recording(container)).toBe(true);
     await fire(input, space('keyup'));
     expect(recording(container)).toBe(false);
-    expect(input.value).toBe('Почини вход');
+    expect(sentMessages()[0][1]).toMatchObject({ body: 'Почини вход' });
     expect(http.put).toHaveBeenCalledTimes(1);
   });
 
@@ -755,7 +756,7 @@ describe('голос', () => {
   });
 
   it('записанный голос прикрепляется к будущему сообщению файлом звука', async () => {
-    hear('Почини вход');
+    hear(new Error('распознавание речи не настроено'));
     const container = await open();
     await record(container);
     const [url, file] = vi.mocked(http.put).mock.calls[0] as [string, File];
@@ -776,15 +777,94 @@ describe('голос', () => {
     expect((vi.mocked(http.put).mock.calls[0][1] as File).name).toMatch(new RegExp(`\\.${ext}$`));
   });
 
-  it('расшифровка голоса появляется в поле ввода, написанное раньше остаётся', async () => {
+  it('расшифрованный голос сразу уходит сообщением, вместе с записью', async () => {
     hear('Почини вход', 'И выход');
     const container = await open();
+    type(chatInput(container), '');
+    await record(container);
+    expect(transcripts()).toEqual(['/chats/42/files/71/transcript']);
+    // `voices` — запись, чей текст уже в сообщении: агент её не увидит.
+    expect(sentMessages()).toEqual([['/chats/42/messages', { body: 'Почини вход', files: [71], voices: [71] }]]);
+    expect(http.put).toHaveBeenCalledTimes(1);
+    expect(chatInput(container).value).toBe('');
+    expect(byTestId(container, 'pending-attachment')).toBeNull();
+    // Следующая запись — следующее сообщение.
+    await record(container);
+    expect(sentMessages()[1][1]).toEqual({ body: 'И выход', files: [72], voices: [72] });
+  });
+
+  it('написанное в поле и приложенные файлы уходят вместе с голосом', async () => {
+    hear('почини вход');
+    const container = await open();
     type(chatInput(container), '@coder ');
+    choose(container, new File(['x'], 'song.mp3'));
     await record(container);
-    expect(chatInput(container).value).toBe('@coder Почини вход');
+    // Приложенный файлом звук голосом не считается: агент его видит.
+    expect(sentMessages()).toEqual([
+      ['/chats/42/messages', { body: '@coder почини вход', files: [72, 71], voices: [71] }],
+    ]);
+  });
+
+  it('голос уходит ответом на выбранное сообщение', async () => {
+    hear('Да');
+    const container = await open({ messages: [msg(5, 'Удалить станцию?')] });
+    type(chatInput(container), '');
+    await click(button(container, 'chat.reply'));
     await record(container);
-    expect(chatInput(container).value).toBe('@coder Почини вход И выход');
-    expect(transcripts()).toEqual(['/chats/42/files/71/transcript', '/chats/42/files/72/transcript']);
+    expect(sentMessages()[0][1]).toEqual({ body: 'Да', parent_id: 5, files: [71], voices: [71] });
+    expect(byTestId(container, 'reply-to')).toBeNull();
+  });
+
+  it('если рядом осталась нерасшифрованная запись, текст ложится в поле и ждёт отправки', async () => {
+    hear(new Error('сервис не ответил'), 'И выход', 'почини вход');
+    const container = await open();
+    type(chatInput(container), '');
+    await record(container);
+    await record(container);
+    expect(sentMessages()).toEqual([]);
+    expect(chatInput(container).value).toBe('И выход');
+    // Расшифровали и её — сообщение полное.
+    await click(button(byTestId(container, 'pending-attachment')!, 'chat.transcribe'));
+    expect(sentMessages()[0][1]).toEqual({ body: 'И выход почини вход', files: [71, 72], voices: [71, 72] });
+  });
+
+  it('если сообщение не ушло, текст и запись остаются в поле', async () => {
+    vi.mocked(http.post).mockImplementation(async (url) => {
+      if (String(url).endsWith('/transcript')) return { data: { text: 'Почини вход' } };
+      throw new Error('сеть');
+    });
+    const container = await open();
+    type(chatInput(container), '');
+    await record(container);
+    expect(toaster.show).toHaveBeenCalledWith({ message: 'chat.sendFailed', intent: 'danger' });
+    expect(chatInput(container).value).toBe('Почини вход');
+    expect(byTestId(container, 'pending-attachment')!.textContent).toContain('voice-');
+    // Повтор загружает запись заново — и пометка при ней.
+    vi.mocked(http.post).mockReset().mockResolvedValue({});
+    await click(button(container, 'chat.send'));
+    expect(sentMessages()[0][1]).toEqual({ body: 'Почини вход', files: [72], voices: [72] });
+  });
+
+  it('если человек перешёл в другой чат, голос уходит в тот, где его записали', async () => {
+    let heard = (_: object) => {};
+    vi.mocked(http.post).mockImplementation((url) =>
+      String(url).endsWith('/transcript') ? new Promise((resolve) => (heard = resolve)) : Promise.resolve({}),
+    );
+    const container = await open();
+    type(chatInput(container), '');
+    await record(container);
+    const other = { id: 43, title: 'Другой', state: 'OPEN', participants: [], threads: [] };
+    vi.mocked(loadChatDetail).mockImplementation(async (id) =>
+      observable({ ...other, id, messages: [msg(id, `чат ${id}`)] }) as never,
+    );
+    await click(byTestId(container, 'other-chat')!);
+    await click(button(container, 'chat.reply'));
+    await act(async () => heard({ data: { text: 'Почини вход' } }));
+    expect(sentMessages()).toEqual([['/chats/42/messages', { body: 'Почини вход', files: [71], voices: [71] }]]);
+    // Открытый чат это не трогает: ни ленту, ни выбранный в нём ответ.
+    expect(container.textContent).toContain('чат 43');
+    expect(container.textContent).not.toContain('чат 42');
+    expect(byTestId(container, 'reply-to')).toBeTruthy();
   });
 
   it('ядро узнаёт, пустое ли поле ввода: команда чата работает только в начале сообщения', async () => {
@@ -793,24 +873,14 @@ describe('голос', () => {
     // Черновик чата переживает прошлый тест.
     type(chatInput(container), '');
     await record(container);
-    expect(chatInput(container).value).toBe('#конец');
+    expect(sentMessages()[0][1]).toMatchObject({ body: '#конец' });
+    type(chatInput(container), 'Скажи:');
     await record(container);
     const asked = vi.mocked(http.post).mock.calls.filter(([url]) => String(url).endsWith('/transcript'));
     expect(asked.map(([, , config]) => config?.params)).toEqual([{ into_empty: true }, { into_empty: false }]);
   });
 
-  it('сообщение уходит с записью голоса и её расшифровкой', async () => {
-    hear('Почини вход');
-    const container = await open();
-    await record(container);
-    type(chatInput(container), 'Почини вход!');
-    await click(button(container, 'chat.send'));
-    expect(sentMessages()).toEqual([['/chats/42/messages', { body: 'Почини вход!', files: [71] }]]);
-    expect(http.put).toHaveBeenCalledTimes(1);
-    expect(byTestId(container, 'pending-attachment')).toBeNull();
-  });
-
-  it('пока голос записывается или расшифровывается, сообщение не уходит', async () => {
+  it('если, пока голос расшифровывался, человек печатал, текст ложится в поле и ждёт отправки', async () => {
     let heard = (_: object) => {};
     vi.mocked(http.post).mockImplementation((url) =>
       String(url).endsWith('/transcript') ? new Promise((resolve) => (heard = resolve)) : Promise.resolve({}),
@@ -828,10 +898,11 @@ describe('голос', () => {
     await act(async () => heard({ data: { text: 'почини вход' } }));
     expect(sentMessages()).toEqual([]);
     expect(chatInput(container).value).toBe('@coder срочно: почини вход');
-    expect(button(container, 'chat.send').disabled).toBe(false);
+    await click(button(container, 'chat.send'));
+    expect(sentMessages()[0][1]).toEqual({ body: '@coder срочно: почини вход', files: [71], voices: [71] });
   });
 
-  it('если голос не расшифрован, запись остаётся у сообщения, а причина видна', async () => {
+  it('если голос не расшифрован, ничего не отправляется: запись остаётся у сообщения, а причина видна', async () => {
     hear(new Error('распознавание речи не настроено'));
     const container = await open();
     await record(container);
@@ -839,20 +910,22 @@ describe('голос', () => {
       message: 'chat.transcribeFailed: распознавание речи не настроено',
       intent: 'danger',
     });
+    expect(sentMessages()).toEqual([]);
+    // Текста записи в сообщении нет — агент видит её файлом: `voices` пуст.
     type(chatInput(container), 'послушай');
     await click(button(container, 'chat.send'));
     expect(sentMessages()[0][1]).toEqual({ body: 'послушай', files: [71] });
   });
 
-  it('нерасшифрованную запись можно расшифровать ещё раз, не загружая заново', async () => {
+  it('повторно расшифрованная запись тоже уходит сразу, не загружаясь заново', async () => {
     hear(new Error('сервис не ответил'), 'Почини вход');
     const container = await open();
+    type(chatInput(container), '');
     await record(container);
     const again = () => button(byTestId(container, 'pending-attachment')!, 'chat.transcribe');
     await click(again());
-    expect(chatInput(container).value).toBe('Почини вход');
+    expect(sentMessages()[0][1]).toEqual({ body: 'Почини вход', files: [71], voices: [71] });
     expect(http.put).toHaveBeenCalledTimes(1);
-    expect(again()).toBeUndefined();
   });
 
   it('если микрофон недоступен, чат говорит об этом', async () => {

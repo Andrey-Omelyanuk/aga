@@ -41,6 +41,13 @@ interface MentionItem {
   kind?: string;
 }
 
+/** Файл к следующему сообщению. `voice` — запись голоса: `heard` — её текст уже в
+ *  поле, `unheard` — ещё не расшифрована; у обычного файла его нет. */
+interface Pending {
+  file: File;
+  voice?: 'heard' | 'unheard';
+}
+
 export interface ComposerProps {
   chatId: number;
   placeholder: string;
@@ -59,8 +66,8 @@ export interface ComposerProps {
 /** Поле ввода чата или нити: растёт с текстом, подсказывает `@имя` и
  *  `/сокращение`, прикрепляет файлы (кнопкой, вставкой, перетаскиванием),
  *  записывает голос, пока держат кнопку или Ctrl+Пробел (запись — файлом,
- *  расшифровка — в текст), и отвечает на выбранное сообщение (`parent_id`) — так
- *  же отвечают на вопрос агента.
+ *  расшифровка — в текст, и сообщение сразу уходит), и отвечает на выбранное
+ *  сообщение (`parent_id`) — так же отвечают на вопрос агента.
  *  Монтировать с `key={chatId}`. */
 export const Composer = observer((props: ComposerProps) => {
   const { chatId, placeholder, participants, users, shortcuts, replyTo, onCancelReply, onSent } = props;
@@ -70,11 +77,16 @@ export const Composer = observer((props: ComposerProps) => {
   const [draft, setDraftState] = useState(() => drafts.get(chatId) ?? '');
   const [dragging, setDragging] = useState(false);
   // Файлы к следующему сообщению: загружаются при отправке, до него самого.
-  const [files, setFiles] = useState<File[]>([]);
+  // Голос уходит сам, спустя секунды и даже после перехода в другой чат, поэтому
+  // файлы и ответ он берёт из `ref`: в замыкании они были бы с начала записи.
+  const [files, setFilesState] = useState<Pending[]>([]);
+  const pending = useRef<Pending[]>([]);
+  const setFiles = (next: Pending[]) => {
+    pending.current = next;
+    setFilesState(next);
+  };
   // Что загрузилось до отказа: повторная отправка это не загружает.
   const uploaded = useRef(new Map<File, number>());
-  // Записи голоса, которые ещё не расшифрованы.
-  const [unheard, setUnheard] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
 
   const setDraft = (text: string) => {
@@ -84,7 +96,9 @@ export const Composer = observer((props: ComposerProps) => {
   };
 
   const replyId = replyTo?.message.id;
+  const parentId = useRef(replyId);
   useEffect(() => {
+    parentId.current = replyId;
     // При ответе человек сам шёл печатать — клавиатура нужна.
     if (replyId === undefined && isTouch()) return;
     inputRef.current?.focus();
@@ -112,9 +126,9 @@ export const Composer = observer((props: ComposerProps) => {
 
   const addFiles = (list: FileList | null) => {
     // Копия сразу: браузер опустошает список вместе с полем или концом события.
-    const added = [...(list ?? [])];
+    const added = [...(list ?? [])].map((file) => ({ file }));
     // Пока сообщение уходит, его файлы не меняются.
-    if (added.length > 0 && !sending) setFiles((now) => [...now, ...added]);
+    if (added.length > 0 && !sending) setFiles([...pending.current, ...added]);
   };
 
   // Поле очищается только после успешной отправки: при ошибке текст и файлы
@@ -122,7 +136,9 @@ export const Composer = observer((props: ComposerProps) => {
   const { act } = useAction(() => {
     setDraft('');
     setFiles([]);
-    setUnheard([]);
+    // Голос отправился после ухода из чата: на странице уже другой, и прежний
+    // показался бы вместо него.
+    if (!inputRef.current) return;
     onCancelReply?.();
     onSent();
   });
@@ -133,29 +149,54 @@ export const Composer = observer((props: ComposerProps) => {
     return id;
   };
 
+  // Файлы и текст — те, что в поле сейчас.
+  const deliver = async () => {
+    const text = (drafts.get(chatId) ?? '').trim();
+    const attached = pending.current;
+    const body = text || (attached.length > 0 ? filesCaption(attached.map(({ file }) => file)) : '');
+    if (!body) return;
+    setSending(true);
+    const upload = async () => {
+      for (const { file } of attached) await uploadOnce(file);
+    };
+    // Файл не загрузился — не уходит и сообщение: агент начал бы работу без него.
+    if (await actOnFiles(upload, null, 'files.attachError')) {
+      const idsOf = (list: Pending[]) => list.map(({ file }) => uploaded.current.get(file)!);
+      const ids = idsOf(attached);
+      // Текст стёрли — запись снова единственное, что агент получит.
+      const voices = text ? idsOf(attached.filter((f) => f.voice === 'heard')) : [];
+      // Отправка могла удаться и при потерянном ответе — тогда эти id уже заняты.
+      uploaded.current.clear();
+      const send = () => messageApi.send(chatId, body, parentId.current, ids, voices);
+      await act(send, null, 'chat.sendFailed');
+    }
+    setSending(false);
+  };
+
   // Голос загружается сразу: запись уже в ядре, даже если расшифровка не удалась.
-  // Текст не отправляется сам — распознанное человек проверяет.
   const { act: actOnVoice, busy: transcribing } = useAction();
-  const transcribe = (voice: File) =>
-    actOnVoice(
-      async () => {
-        const upload = await uploadOnce(voice);
-        const intoEmpty = !(drafts.get(chatId) ?? '').trim();
-        const text = await coreFilesApi.transcribe(chatId, upload, intoEmpty);
-        // Черновик — из `drafts`: пока голос расшифровывался, человек мог печатать.
-        const before = (drafts.get(chatId) ?? '').trimEnd();
-        setDraft(before ? `${before} ${text}` : text);
-        setUnheard((now) => now.filter((f) => f !== voice));
-        if (!isTouch()) inputRef.current?.focus();
-      },
-      null,
-      'chat.transcribeFailed',
-    );
+  const transcribe = async (voice: File) => {
+    const before = drafts.get(chatId) ?? '';
+    let typing = false;
+    const hear = async () => {
+      const upload = await uploadOnce(voice);
+      const intoEmpty = !(drafts.get(chatId) ?? '').trim();
+      const text = await coreFilesApi.transcribe(chatId, upload, intoEmpty);
+      const now = drafts.get(chatId) ?? '';
+      typing = now !== before;
+      setDraft(now.trim() ? `${now.trimEnd()} ${text}` : text);
+      setFiles(pending.current.map((f) => (f.file === voice ? { ...f, voice: 'heard' } : f)));
+      if (!isTouch()) inputRef.current?.focus();
+    };
+    if (!(await actOnVoice(hear, null, 'chat.transcribeFailed'))) return;
+    // Человек ещё пишет или рядом запись без текста: сообщение ушло бы неполным.
+    if (typing || pending.current.some((f) => f.voice === 'unheard')) return;
+    await deliver();
+  };
   const { act: actOnMic, busy: askingMic } = useAction();
   const voice = useVoice(
     (recorded) => {
-      setFiles((now) => [...now, recorded]);
-      setUnheard((now) => [...now, recorded]);
+      setFiles([...pending.current, { file: recorded, voice: 'unheard' }]);
       void transcribe(recorded);
     },
     () => toaster.show({ message: t('chat.holdToRecord') }),
@@ -170,21 +211,8 @@ export const Composer = observer((props: ComposerProps) => {
     voice.stop,
   );
 
-  const send = async () => {
-    const body = draft.trim() || (files.length > 0 ? filesCaption(files) : '');
-    if (!body || busy) return;
-    setSending(true);
-    const upload = async () => {
-      for (const file of files) await uploadOnce(file);
-    };
-    // Файл не загрузился — не уходит и сообщение: агент начал бы работу без него.
-    if (await actOnFiles(upload, null, 'files.attachError')) {
-      const ids = files.map((file) => uploaded.current.get(file)!);
-      // Отправка могла удаться и при потерянном ответе — тогда эти id уже заняты.
-      uploaded.current.clear();
-      await act(() => messageApi.send(chatId, body, replyId, ids), null, 'chat.sendFailed');
-    }
-    setSending(false);
+  const send = () => {
+    if (!busy) void deliver();
   };
 
   // Автодополнение при вводе: «/» — сокращения (перечень с Config → Shortcuts),
@@ -265,7 +293,7 @@ export const Composer = observer((props: ComposerProps) => {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void send();
+      send();
     }
   };
 
@@ -358,13 +386,13 @@ export const Composer = observer((props: ComposerProps) => {
             data-testid="pending-attachment"
             className="mt-1.5 flex max-w-full flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
           >
-            {files.map((file, i) => (
+            {files.map(({ file, voice: kind }, i) => (
               <span
                 key={`${i}-${file.name}`}
                 className="flex max-w-full items-center rounded-md border border-border pl-2 text-foreground"
               >
                 <span className="truncate">{file.name}</span>
-                {unheard.includes(file) && !transcribing && (
+                {kind === 'unheard' && !transcribing && (
                   <button
                     type="button"
                     className="link shrink-0 pl-2"
@@ -378,7 +406,7 @@ export const Composer = observer((props: ComposerProps) => {
                   aria-label={`${t('files.detach')}: ${file.name}`}
                   className="px-2 py-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
                   disabled={sending || transcribing}
-                  onClick={() => setFiles((now) => now.filter((f) => f !== file))}
+                  onClick={() => setFiles(pending.current.filter((f) => f.file !== file))}
                 >
                   ✕
                 </button>
@@ -432,7 +460,7 @@ export const Composer = observer((props: ComposerProps) => {
           </span>
           <Button
             size="sm"
-            onClick={() => void send()}
+            onClick={send}
             disabled={busy || (!draft.trim() && files.length === 0)}
           >
             {t('chat.send')}

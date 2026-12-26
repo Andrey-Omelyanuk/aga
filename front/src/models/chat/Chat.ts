@@ -152,12 +152,15 @@ export async function openPrivateChat(): Promise<Chat> {
  *  сюда, а не в `http` напрямую. */
 export const messageApi = {
   /** Сообщение в чат (или нить); `parentId` — ответ на сообщение (так человек
-   *  отвечает на вопрос агента `ask_human`), `files` — id загруженных файлов. */
-  send: (chatId: number, body: string, parentId?: number, files: number[] = []) =>
+   *  отвечает на вопрос агента `ask_human`), `files` — id загруженных файлов,
+   *  `voices` — какие из них записи голоса, чей текст уже в `body`: агент их не
+   *  увидит. */
+  send: (chatId: number, body: string, parentId?: number, files: number[] = [], voices: number[] = []) =>
     http.post(`/chats/${chatId}/messages`, {
       body,
       ...(parentId != null && { parent_id: parentId }),
       ...(files.length > 0 && { files }),
+      ...(voices.length > 0 && { voices }),
     }),
   /** Новая нить от сообщения: заголовок и первое сообщение. */
   startThread: (messageId: number, title: string, body: string) =>
