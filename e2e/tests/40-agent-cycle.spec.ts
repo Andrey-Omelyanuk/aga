@@ -465,27 +465,30 @@ test('voice: bob chooses who transcribes, records his voice — the agent gets t
   await expect(recording).toContainText('0:02');
   await expect(composer(bob).getByRole('button', { name: 'Отправить' })).toBeDisabled();
   await bob.mouse.up();
-  // Сказано «Алиса, …»: обращение уже набрано.
-  await expect(input).toHaveValue('Срочно. @alice, почини вход (e2e голос)');
+  // Отпустил — ушло само, с набранным раньше. Сказано «Алиса, …»: обращение уже набрано.
+  await expect(messages(bob, 'Срочно. @alice, почини вход (e2e голос)').first()).toBeVisible();
+  await expect(input).toHaveValue('');
+  // Агент получает текст, а о записи не знает.
+  const answer = agentReply(bob, /Готово \(e2e mock\).*Срочно\. alice, почини вход \(e2e голос\)/s).last();
+  await expect(answer).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(answer).not.toContainText('voice-');
   // Клавишей — так же; пробелы от удержания в текст не попадают.
-  await composer(bob).getByRole('button', { name: 'Убрать файл' }).click();
-  await input.fill('');
   await bob.keyboard.down('Control');
   await bob.keyboard.down('Space');
   await expect(recording).toContainText('0:02');
   await bob.keyboard.up('Control');
   await bob.keyboard.down('Space');
   await bob.keyboard.up('Space');
-  await expect(input).toHaveValue('@alice, почини вход (e2e голос)');
-  await composer(bob).getByRole('button', { name: 'Отправить' }).click();
+  await expect(messages(bob, /(?<!Срочно\. )@alice, почини вход \(e2e голос\)/).first()).toBeVisible();
+  await expect(input).toHaveValue('');
 
   // Запись — из настоящего хранилища: браузер знает её длину.
   const voice = messages(bob, 'почини вход').first().locator('audio');
   await expect.poll(() => voice.evaluate((a: HTMLAudioElement) => a.duration)).toBeGreaterThan(1.5);
   expect(await voice.evaluate((a: HTMLAudioElement) => a.duration)).toBeLessThan(60);
-  await expect(agentReply(bob, /Готово \(e2e mock\).*почини вход \(e2e голос\)/s).last()).toBeVisible({
-    timeout: 2 * 60_000,
-  });
+  await expect(
+    agentReply(bob, /Готово \(e2e mock\).*(?<!Срочно\. )alice, почини вход \(e2e голос\)/s).last(),
+  ).toBeVisible({ timeout: 2 * 60_000 });
 });
 
 test('env: bob sets a variable and a secret — the admin agent hears of it, passes the secret by name and restarts the station', async ({ browser }) => {
