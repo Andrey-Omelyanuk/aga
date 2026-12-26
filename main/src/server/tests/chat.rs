@@ -513,9 +513,9 @@ async fn read_mark_of_missing_chat_is_not_found() {
 }
 
 #[tokio::test]
-async fn chat_without_project_is_not_created() {
+async fn session_without_project_is_not_created() {
     let state = test_state(true).await;
-    // Даже админ: чат открывают только сессией проекта.
+    // Даже админ: чат, видный участникам, бывает только у проекта.
     let admin = admin(&state);
     for (uri, body) in [
         ("/chats", json!({"title": "общий"})),
