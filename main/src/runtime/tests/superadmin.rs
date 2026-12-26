@@ -454,6 +454,27 @@ async fn after_superuser_refusal_data_stays() {
 }
 
 #[tokio::test]
+async fn message_right_after_superadmin_question_answers_it() {
+    let question = || calls("ask_human", json!({"question": "Какой размер?"}));
+    let p = private(vec![question(), "Создаю", question(), "Понял"]).await;
+    assert!(p.ask("создай том").await);
+    let asked = p.last().await;
+    assert!(p.ask("10 ГБ").await);
+    let trace = &p.stand.runtime.trace_store;
+    let pending = trace.pending_for_question_message(asked.id).await;
+    assert!(pending.unwrap().is_none());
+    assert_eq!(p.last().await.body, "Создаю");
+
+    // Между вопросом и сообщением уже другая реплика — вопрос ждёт дальше.
+    assert!(p.ask("и ещё один").await);
+    let asked = p.last().await;
+    say(&p.stand.chat, p.chat_id, p.boss, "секунду").await;
+    assert!(p.ask("что с подами?").await);
+    let pending = trace.pending_for_question_message(asked.id).await;
+    assert!(pending.unwrap().is_some());
+}
+
+#[tokio::test]
 async fn agent_writing_for_superuser_does_not_consent_to_deletion() {
     let args = json!({"kind": "pvc", "name": "pgdata"});
     let p = about_to_delete("delete_resource", args).await;
