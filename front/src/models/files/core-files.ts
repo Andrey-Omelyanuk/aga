@@ -46,7 +46,13 @@ export const coreFilesApi = {
         headers: { 'Content-Type': 'application/octet-stream' },
       })
     ).data.id,
-  /** Расшифровать голос, загруженный `upload` и ещё не отправленный. */
-  transcribe: async (chatId: number, uploadId: number): Promise<string> =>
-    (await http.post(`/chats/${chatId}/files/${uploadId}/transcript`)).data.text,
+  /** Расшифровать голос, загруженный `upload` и ещё не отправленный. Обращения и
+   *  команды ядро уже набрало: `@имя`, `/сокращение`; `intoEmpty` (поле ввода
+   *  пустое) — ещё и `#конец`: он работает только в начале сообщения. */
+  transcribe: async (chatId: number, uploadId: number, intoEmpty: boolean): Promise<string> =>
+    (
+      await http.post(`/chats/${chatId}/files/${uploadId}/transcript`, null, {
+        params: { into_empty: intoEmpty },
+      })
+    ).data.text,
 };

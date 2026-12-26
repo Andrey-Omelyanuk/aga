@@ -139,7 +139,9 @@ export const Composer = observer((props: ComposerProps) => {
   const transcribe = (voice: File) =>
     actOnVoice(
       async () => {
-        const text = await coreFilesApi.transcribe(chatId, await uploadOnce(voice));
+        const upload = await uploadOnce(voice);
+        const intoEmpty = !(drafts.get(chatId) ?? '').trim();
+        const text = await coreFilesApi.transcribe(chatId, upload, intoEmpty);
         // Черновик — из `drafts`: пока голос расшифровывался, человек мог печатать.
         const before = (drafts.get(chatId) ?? '').trimEnd();
         setDraft(before ? `${before} ${text}` : text);

@@ -787,6 +787,20 @@ describe('голос', () => {
     expect(transcripts()).toEqual(['/chats/42/files/71/transcript', '/chats/42/files/72/transcript']);
   });
 
+  it('ядро узнаёт, пустое ли поле ввода: команда чата работает только в начале сообщения', async () => {
+    hear('#конец', 'Выполни команду конец');
+    const container = await open();
+    // Черновик чата переживает прошлый тест.
+    type(chatInput(container), '');
+    await record(container);
+    expect(chatInput(container).value).toBe('#конец');
+    await record(container);
+    const asked = vi.mocked(http.post).mock.calls.filter(([url]) => String(url).endsWith('/transcript'));
+    expect(asked.map(([, , config]) => config?.params)).toEqual([{ into_empty: true }, { into_empty: false }]);
+    // Команда из голоса сама не выполняется: её отправляет человек.
+    expect(sentMessages()).toEqual([]);
+  });
+
   it('сообщение уходит с записью голоса и её расшифровкой', async () => {
     hear('Почини вход');
     const container = await open();
