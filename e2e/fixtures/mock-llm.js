@@ -25,7 +25,7 @@
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
 //   иначе                  → финал «Готово (e2e mock): <текст без @>».
 //
-// Запись голоса (`/v1/audio/transcriptions`) → «почини вход (e2e голос)», если
+// Запись голоса (`/v1/audio/transcriptions`) → «Алиса, почини вход (e2e голос)», если
 // пришёл настоящий звук браузера (Opus), иначе — отказ.
 //
 // В эхо «@» убирается: ответ агента не должен упоминать людей и будить их
@@ -102,7 +102,7 @@ http.createServer((req, res) => {
     if (req.url === '/v1/audio/transcriptions') {
       const heard = raw.includes('OpusHead');
       res.writeHead(heard ? 200 : 400, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify(heard ? { text: 'почини вход (e2e голос)' } : { error: 'not an audio' }));
+      return res.end(JSON.stringify(heard ? { text: 'Алиса, почини вход (e2e голос)' } : { error: 'not an audio' }));
     }
     let body = {};
     try { body = JSON.parse(raw); } catch {}

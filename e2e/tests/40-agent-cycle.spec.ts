@@ -457,7 +457,7 @@ test('voice: bob chooses who transcribes, records his voice — the agent gets t
 
   await inSession(bob);
   const input = composer(bob).getByRole('textbox');
-  await input.fill('@alice');
+  await input.fill('Срочно.');
   const recording = composer(bob).getByRole('button', { name: 'Идёт запись' });
   // Кнопкой: держим, пока говорим.
   await composer(bob).getByRole('button', { name: 'Записать голос' }).hover();
@@ -465,17 +465,18 @@ test('voice: bob chooses who transcribes, records his voice — the agent gets t
   await expect(recording).toContainText('0:02');
   await expect(composer(bob).getByRole('button', { name: 'Отправить' })).toBeDisabled();
   await bob.mouse.up();
-  await expect(input).toHaveValue('@alice почини вход (e2e голос)');
+  // Сказано «Алиса, …»: обращение уже набрано.
+  await expect(input).toHaveValue('Срочно. @alice, почини вход (e2e голос)');
   // Клавишей — так же; пробелы от удержания в текст не попадают.
   await composer(bob).getByRole('button', { name: 'Убрать файл' }).click();
-  await input.fill('@alice');
+  await input.fill('');
   await bob.keyboard.down('Control');
   await bob.keyboard.down('Space');
   await expect(recording).toContainText('0:02');
   await bob.keyboard.up('Control');
   await bob.keyboard.down('Space');
   await bob.keyboard.up('Space');
-  await expect(input).toHaveValue('@alice почини вход (e2e голос)');
+  await expect(input).toHaveValue('@alice, почини вход (e2e голос)');
   await composer(bob).getByRole('button', { name: 'Отправить' }).click();
 
   // Запись — из настоящего хранилища: браузер знает её длину.
