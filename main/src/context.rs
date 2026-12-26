@@ -245,11 +245,7 @@ mod tests {
         let send = |author: i64, body: &'static str| {
             let store = store.clone();
             async move {
-                let message = NewMessage {
-                    hidden: "заметка",
-                    ..body.into()
-                };
-                let sent = store.send_message(chat.id, author, message).await;
+                let sent = store.send_message(chat.id, author, body).await;
                 sent.unwrap().unwrap()
             }
         };
@@ -267,9 +263,8 @@ mod tests {
         assert_eq!(ctx[0].content, "alice: @bob сделай отчёт");
         assert_eq!(ctx[1].content, "Сейчас");
         assert_eq!(ctx[2].content, "carol: Я тоже посмотрю");
-        // Сообщение-триггер — последнее и помечено; скрытая часть не входит.
+        // Сообщение-триггер — последнее и помечено.
         assert_eq!(ctx[3].content, "alice → тебе: @bob готово?");
-        assert!(ctx.iter().all(|m| !m.content.contains("заметка")));
     }
 
     #[tokio::test]

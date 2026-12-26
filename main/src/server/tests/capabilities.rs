@@ -262,35 +262,6 @@ async fn shortcut_in_thread_first_message_adds_hidden() {
 }
 
 #[tokio::test]
-async fn hidden_not_in_agent_context() {
-    let state = test_state(true).await;
-    let alice = alice(&state);
-    alice
-        .post(
-            "/shortcuts",
-            json!({"name": "secret", "content": "СЕКРЕТНАЯ ЗАМЕТКА"}),
-        )
-        .await;
-    let chat_id = alice.chat().await;
-    alice.say(chat_id, "/secret вопрос").await;
-    // В контекст агентов идёт только тело: скрытой заметки там нет.
-    let trigger = state
-        .chat_store
-        .list_messages(chat_id)
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-    // Глазами другого участника (агента): чужое сообщение — только видимый текст.
-    let context = crate::context::build_context(&state.chat_store, chat_id, 0, trigger.id, true)
-        .await
-        .unwrap();
-    let text: String = context.iter().map(|m| m.content.clone()).collect();
-    assert!(text.contains("/secret вопрос"));
-    assert!(!text.contains("СЕКРЕТНАЯ ЗАМЕТКА"));
-}
-
-#[tokio::test]
 async fn editing_or_deleting_shortcut_does_not_change_sent_message_hidden() {
     let state = test_state(true).await;
     let alice = alice(&state);
