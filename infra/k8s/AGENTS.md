@@ -1,7 +1,7 @@
 # infra/k8s — Манифесты стенда и станции
 
 ## Overview
-Стенд целиком: ядро, агент-рантайм (`aga agent`), веб-клиент, Centrifugo, S3,
+Стенд целиком: ядро, агент-рантайм (`aga agent`), суперадмин кластера, веб-клиент, Centrifugo, S3,
 станции и опционально Keycloak — в одном namespace `aga-<STAND>`. Как поднимать
 кластер и стенды — уровнем выше (`infra/AGENTS.md`).
 
@@ -9,7 +9,7 @@
 - **Делает:** манифесты стенда (`core/`) и развёртывание (`deploy.sh`), образ
   станции (`workstation-image/`), модели кластера (`llm/`).
 - **Не делает:** не собирает образы (`infra/build.sh`), не содержит логики ядра
-  (`main/src/`; имя пода станции — `cluster.rs`).
+  (`main/src/`; как выглядит новая станция — `cluster.rs`).
 
 ## Architecture
 ```
@@ -20,9 +20,12 @@ infra/k8s/
 ├── llm/whisper.yaml          # распознавание речи: одно на кластер, namespace whisper
 └── core/
     ├── 10-rbac.yaml          # SA aga-core и aga-agent: только exec в поды стенда
+    ├── 12-rbac-superadmin.yaml   # SA суперадмина: aga-superadmin и aga-cluster
+    ├── 13-rbac-superadmin-cluster.yaml  # то же на весь кластер, по AGA_SUPERADMIN_CLUSTER=1
     ├── 15-kubeconfig.yaml    # kubeconfig подов: tokenFile своего SA
     ├── 20-pvc.yaml           # БД ядра и git проектов (общий том с рантаймом)
     ├── 30-deployment-core.yaml, 35-deployment-agent.yaml, 36-deployment-front.yaml
+    ├── 37-deployment-superadmin.yaml    # рантайм суперадмина и его оболочка
     ├── 45-stations.yaml      # станции: StatefulSet ws → поды ws-1…ws-3
     ├── 46-service-stations.yaml  # сетевые имена станций для ядра (headless)
     ├── 50-, 60- keycloak     # только при SSO=1; realm — keycloak-realm.json
@@ -41,7 +44,8 @@ infra/k8s/
   `__APPS_HOST__`, `__DEV_URL__`, `__IMAGE_*__` и т.д., их подставляет
   `deploy.sh`.
 - **Ничего общего на весь кластер стенд не занимает:** ни NodePort, ни
-  ClusterRole — иначе второй стенд не поднимется.
+  ClusterRole — иначе второй стенд не поднимется. Исключение — доступ суперадмина
+  ко всему кластеру, по явной настройке и с именем стенда в имени роли.
 - **Конфиги не лежат в git:** roles.yaml собирает `infra/stand-roles.sh`, секреты —
   из `.env`. Они попадают в Secret'ы `aga-stand` и `aga-roles`; значения kubectl
   получает файлами, не аргументами.
@@ -50,8 +54,9 @@ infra/k8s/
 
 ## Non-Obvious Rules
 - **Станции** — StatefulSet `ws` с нумерацией с 1: имя пода совпадает с id станции
-  в БД (`ws-<id>`), это проверяет тест в `cluster.rs`. Ядро поды не создаёт и не
-  удаляет. На томе станции — `/work`, `/etc/aga` (окружение проекта) и
+  в БД (`ws-<id>`), это проверяет тест в `cluster.rs`. Станцию сверх них создаёт
+  суперадмин: свой StatefulSet `ws-<id>` с меткой `aga/station`, копия `ws`, под —
+  `ws-<id>-0` (имя пода — в БД, `station_pods`). На томе станции — `/work`, `/etc/aga` (окружение проекта) и
   `/var/lib/docker`: они переживают пересоздание пода. Пакеты, поставленные
   агентом-админом, живут, пока не сменился образ станции. Каталоги нового тома
   открыты всем — права на `/etc/aga` и `/work` ставит entrypoint: окружение
@@ -62,11 +67,19 @@ infra/k8s/
   умолчанию большие пакеты из контейнеров станции терялись бы.
 - **RBAC:** у `aga-core` и `aga-agent` — `pods` get/list и `pods/exec` create в
   своём namespace. Подов и секретов они не создают, соседних стендов не видят.
+- **У суперадмина две учётки.** `aga-cluster` — оболочка, где идут команды модели:
+  всё, кроме удаления томов, StatefulSet, секретов и namespace. `aga-superadmin` —
+  его рантайм: создаёт станции и удаляет то, на что согласился человек. Команды
+  модели под ней не идут, а в поде оболочки нет ни БД, ни конфигов ядра. Новый вид
+  ресурса, где лежат данные, в список `delete` оболочки не добавляй.
+- **`exec` в под оболочки открыт и `aga-agent`:** RBAC не различает поды по имени
+  заранее. Обычных агентов до неё не пускает рантайм — их команды идут только в
+  поды станций их команд.
 - **kubectl в подах** берёт kubeconfig из ConfigMap `aga-kubeconfig`: CA и
   `tokenFile` своего SA (kubectl перечитывает токен — ротация работает). Токен
   читает uid 1000: у всех контейнеров пода один `runAsUser`.
 - **SQLite на RWO-томе общая у ядра и рантайма:** оба Deployment — `Recreate`,
-  рантайм привязан к узлу ядра (`podAffinity`).
+  рантайм привязан к узлу ядра (`podAffinity`). То же у рантайма суперадмина.
 - **Пробы:** ядро — `GET /healthz`; рантайм HTTP не раздаёт — liveness по mtime
   `AGA_HEARTBEAT_FILE` (не старше 60 с).
 - **S3 может подняться позже ядра:** ядро пробует создать бакет, пока не выйдет;
@@ -82,7 +95,8 @@ infra/k8s/
   из ядра («Invalid token issuer»). Realm импортируется при старте,
   плейсхолдеры `${AGA_KC_*}` берутся из env: незаданный остался бы строкой.
   `redirectUris` — только `<api>/auth/callback`.
-- **Centrifugo:** каналы `common`, `chat:<id>`, `user:<id>`; `CENTRIFUGO_UNI_SSE_*` —
+- **Centrifugo:** каналы `common`, `common-private` (закрытые чаты), `chat:<id>`,
+  `user:<id>`; `CENTRIFUGO_UNI_SSE_*` —
   транспорт рантайма. Ключи — из `aga-stand`, те же значения в roles.yaml.
 
 ## Verification

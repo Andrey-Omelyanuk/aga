@@ -18,7 +18,7 @@ erDiagram
     chat_users ||..o{ messages : "автор"
     messages ||..o{ messages : "ответ, из нити"
     messages |o..o{ chats : "начало нити"
-    chats ||--o| sessions : "корневой чат"
+    chats ||--o| sessions : "корневой чат; нет — закрытый"
     chat_users ||--o{ sessions : "владелец"
     projects ||..o{ sessions : "сессии проекта"
     chats ||--o{ chat_reads : "прочитано"
@@ -174,6 +174,7 @@ erDiagram
 ```mermaid
 erDiagram
     chat_users ||..o| agents : "отвечает за него"
+    agents ||--o| superadmin : "суперадмин кластера"
     llm_connections |o--o{ agents : "модель"
     llm_connections ||--o| speech_llm : "для голоса"
     agents ||--o{ agent_capabilities : "скиллы"
@@ -189,7 +190,12 @@ erDiagram
         integer max_iterations "предел шагов"
         integer llm_id FK "нет — дефолтная LLM"
         integer enabled
-        integer is_admin "root на станциях"
+        integer is_admin "root на станциях своих команд"
+    }
+
+    superadmin {
+        integer id PK "всегда 1: он один на стенд"
+        integer agent_id FK
     }
 
     llm_connections {
@@ -252,6 +258,9 @@ erDiagram
 
 ```mermaid
 erDiagram
+    workstations ||--o| station_teams : "выделена команде"
+    teams ||--o{ station_teams : ""
+    workstations ||--o| station_pods : "создана суперадмином"
     workstations ||--o{ workstation_folders : "выданные папки"
     chat_users ||--o{ workstation_folders : "чьему агенту"
     workstations ||--o{ workstation_env : "окружение"
@@ -265,6 +274,16 @@ erDiagram
         text state "creating, ready, down"
         text description "подсказка агентам"
         datetime created_at
+    }
+
+    station_teams {
+        integer workstation_id PK, FK
+        integer team_id FK "нет строки — станция ничья"
+    }
+
+    station_pods {
+        integer workstation_id PK, FK
+        text pod "нет строки — под стенда ws-id"
     }
 
     workstation_folders {
@@ -344,6 +363,8 @@ erDiagram
     tasks ||--o{ human_requests : "вопросы людям"
     chats |o..o{ human_requests : "где спросил"
     messages |o..o| human_requests : "сообщение-вопрос"
+    human_requests ||--o| confirmations : "что ждёт согласия"
+    tasks ||--o| task_chats : "чат задачи"
     chats ||..o{ agent_runs : "идущие прогоны"
     chat_users ||..o{ agent_runs : "чей агент"
 
@@ -378,6 +399,16 @@ erDiagram
         text agent_name
         datetime created_at
         datetime answered_at
+    }
+
+    confirmations {
+        text request_id PK, FK
+        text tool_call "вызов, который выполнит рантайм"
+    }
+
+    task_chats {
+        text task_id PK
+        integer chat_id "трассу закрытого чата видит только суперпользователь"
     }
 
     agent_runs {
