@@ -111,12 +111,12 @@ describe('ProjectEnv', () => {
     expect(container.querySelector('[role="status"]')!.textContent).toBe(text);
   });
 
-  it('видно, на каких станциях значение прежнее, чужое или уже удалено из проекта', async () => {
+  it('админ видит, на каких станциях значение прежнее, чужое или уже удалено из проекта', async () => {
     stations = [
       { workstation_id: 1, vars: [{ name: 'API_URL', state: 'stale' }, { name: 'GONE', state: 'deleted' }] },
       { workstation_id: 2, vars: [{ name: 'API_URL', state: 'other_project' }] },
     ];
-    const { container } = await render(false, false);
+    const { container } = await render(true, true);
     expect(row('API_URL').textContent).toContain('space-1: projects.onStation.stale');
     expect(row('API_URL').textContent).toContain('space-2: projects.onStation.otherProject');
     expect(container.textContent).toContain('space-1: GONE');

@@ -103,7 +103,8 @@ describe('AppSidebar: чаты', () => {
   });
 });
 
-it('меню настроек ведёт во все разделы, включая MCP и справку', async () => {
+it('меню настроек админа ведёт во все разделы, включая MCP и справку', async () => {
+  me.is_admin = true;
   const { container } = await renderAt('/config/projects');
   const links = [...container.querySelectorAll('nav a')].map((a) => a.getAttribute('href'));
   expect(links).toEqual([

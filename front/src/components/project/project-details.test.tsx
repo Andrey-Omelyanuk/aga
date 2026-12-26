@@ -125,8 +125,8 @@ describe('Git', () => {
     }
   });
 
-  it('видны путь в ядре и ветки с последним коммитом', async () => {
-    const { container } = await render({ has_git: true, git_path: '/git/1.git' }, false, 'git');
+  it('админ видит путь в ядре и ветки с последним коммитом', async () => {
+    const { container } = await render({ has_git: true, git_path: '/git/1.git' }, true, 'git');
     expect(container.textContent).toContain('/git/1.git');
     const branch = container.querySelector('[data-testid="project-branch"]')!;
     for (const part of ['trunk', 'abc1234', 'первый коммит', 'alice', 'projects.defaultBranch']) {
@@ -136,7 +136,7 @@ describe('Git', () => {
 
   it('ветки не прочитались — об этом сказано, а не «веток нет»', async () => {
     vi.mocked(http.get).mockRejectedValue(new Error('boom'));
-    const { container } = await render({ has_git: true, git_path: '/git/1.git' }, false, 'git');
+    const { container } = await render({ has_git: true, git_path: '/git/1.git' }, true, 'git');
     expect(container.textContent).toContain('projects.branchesError');
     expect(container.textContent).not.toContain('projects.noBranches');
   });
