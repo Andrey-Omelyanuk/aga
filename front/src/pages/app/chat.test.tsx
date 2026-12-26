@@ -630,13 +630,30 @@ describe('голос', () => {
     });
   }
 
+  const fire = (target: EventTarget, event: Event) =>
+    act(async () => {
+      target.dispatchEvent(event);
+    });
+  const mic = (container: Element) => button(container, 'chat.recordVoice');
+  const recording = (container: Element) => !!button(container, 'chat.recordingVoice');
+  const press = (container: Element) =>
+    fire(mic(container), new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  /** Отпустить через `ms` — где угодно на странице, не обязательно на кнопке. */
+  const release = (ms = 2000) => {
+    vi.setSystemTime(Date.now() + ms);
+    return fire(document.body, new MouseEvent('pointerup', { bubbles: true }));
+  };
+  const space = (type: 'keydown' | 'keyup', init: KeyboardEventInit = {}) =>
+    new KeyboardEvent(type, { code: 'Space', key: ' ', bubbles: true, cancelable: true, ...init });
+
   async function record(container: Element) {
-    await click(button(container, 'chat.recordVoice'));
-    await click(button(container, 'chat.stopVoice'));
+    await press(container);
+    await release();
   }
 
   beforeEach(() => {
     formats = ['audio/webm', 'audio/mp4'];
+    vi.useFakeTimers({ toFake: ['Date'] });
     track.stop.mockReset();
     getUserMedia.mockReset().mockResolvedValue({ getTracks: () => [track] });
     vi.stubGlobal('MediaRecorder', FakeRecorder);
@@ -645,7 +662,91 @@ describe('голос', () => {
     vi.mocked(http.put).mockReset();
     let id = 70;
     vi.mocked(http.put).mockImplementation(async () => ({ data: { id: ++id } }));
-    return () => vi.unstubAllGlobals();
+    return () => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    };
+  });
+
+  it('запись идёт, пока держат кнопку микрофона, и заканчивается, когда её отпустили', async () => {
+    hear('Почини вход');
+    const container = await open();
+    type(chatInput(container), '');
+    await press(container);
+    expect(recording(container)).toBe(true);
+    expect(http.put).not.toHaveBeenCalled();
+    await release();
+    expect(recording(container)).toBe(false);
+    expect(chatInput(container).value).toBe('Почини вход');
+  });
+
+  it('Ctrl+Пробел записывает голос так же, как кнопка', async () => {
+    hear('Почини вход');
+    const container = await open();
+    const input = chatInput(container);
+    type(input, '');
+    await fire(input, space('keydown'));
+    expect(recording(container)).toBe(false);
+
+    await fire(input, space('keydown', { ctrlKey: true }));
+    expect(recording(container)).toBe(true);
+    // Ctrl отпустили первым: запись идёт, автоповтор пробела в текст не попадает.
+    const repeat = space('keydown', { repeat: true });
+    await fire(input, repeat);
+    expect(repeat.defaultPrevented).toBe(true);
+    // Клик мышью запись с клавиши не заканчивает.
+    await release();
+    expect(recording(container)).toBe(true);
+    await fire(input, space('keyup'));
+    expect(recording(container)).toBe(false);
+    expect(input.value).toBe('Почини вход');
+    expect(http.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('клавиша записывает в то поле, с которым работали последним', async () => {
+    const container = await open(withThread());
+    await click(button(container, 'Обсуждение'));
+    const [main, thread] = [...container.querySelectorAll('[data-testid="composer"]')];
+    const hold = async () => {
+      // Фокус ни в одном из полей: человек щёлкнул по ленте.
+      act(() => (document.activeElement as HTMLElement).blur());
+      await fire(document.body, space('keydown', { ctrlKey: true }));
+      const where = [recording(main), recording(thread)];
+      vi.setSystemTime(Date.now() + 2000);
+      await fire(document.body, space('keyup'));
+      return where;
+    };
+    expect(await hold()).toEqual([false, true]);
+    act(() => main.querySelector('textarea')!.focus());
+    expect(await hold()).toEqual([true, false]);
+  });
+
+  it('короткое нажатие записи не оставляет, а подсказывает, что кнопку держат', async () => {
+    const container = await open();
+    await press(container);
+    await release(100);
+    expect(toaster.show).toHaveBeenCalledWith({ message: 'chat.holdToRecord' });
+    expect(track.stop).toHaveBeenCalledTimes(1);
+
+    // Отпустили, пока браузер спрашивал разрешение: микрофон сам не включается.
+    let allow = (_: object) => {};
+    getUserMedia.mockReturnValue(new Promise((resolve) => (allow = resolve)));
+    await press(container);
+    await release();
+    await act(async () => allow({ getTracks: () => [track] }));
+    expect(recording(container)).toBe(false);
+    expect(track.stop).toHaveBeenCalledTimes(2);
+    expect(toaster.show).toHaveBeenCalledTimes(2);
+    expect(http.put).not.toHaveBeenCalled();
+  });
+
+  it('уход из окна заканчивает запись, записанное остаётся', async () => {
+    const container = await open();
+    await fire(chatInput(container), space('keydown', { ctrlKey: true }));
+    vi.setSystemTime(Date.now() + 2000);
+    await fire(window, new Event('blur'));
+    expect(recording(container)).toBe(false);
+    expect(http.put).toHaveBeenCalledTimes(1);
   });
 
   it('записанный голос прикрепляется к будущему сообщению файлом звука', async () => {
@@ -701,10 +802,10 @@ describe('голос', () => {
     );
     const container = await open();
     type(chatInput(container), '@coder');
-    await click(button(container, 'chat.recordVoice'));
+    await press(container);
     expect(button(container, 'chat.send').disabled).toBe(true);
     keyDown(chatInput(container), 'Enter');
-    await click(button(container, 'chat.stopVoice'));
+    await release();
     expect(byTestId(container, 'pending-attachment')!.textContent).toContain('chat.transcribing');
     keyDown(chatInput(container), 'Enter');
     // Дописанное за время расшифровки не пропадает.
@@ -742,19 +843,19 @@ describe('голос', () => {
   it('если микрофон недоступен, чат говорит об этом', async () => {
     getUserMedia.mockRejectedValue(new DOMException('', 'NotAllowedError'));
     const container = await open();
-    await click(button(container, 'chat.recordVoice'));
+    await record(container);
     expect(toaster.show).toHaveBeenCalledWith({ message: 'chat.micUnavailable', intent: 'danger' });
-    expect(button(container, 'chat.stopVoice')).toBeUndefined();
+    expect(recording(container)).toBe(false);
 
     // Адрес без HTTPS: браузер микрофон не даёт вовсе.
     Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
-    await click(button(container, 'chat.recordVoice'));
+    await record(container);
     expect(toaster.show).toHaveBeenCalledTimes(2);
   });
 
   it('при уходе из чата микрофон выключается', async () => {
     const container = await open();
-    await click(button(container, 'chat.recordVoice'));
+    await press(container);
     expect(track.stop).not.toHaveBeenCalled();
     act(unmountAll);
     expect(track.stop).toHaveBeenCalled();

@@ -13,19 +13,26 @@ const FORMATS = [
  *  (у OpenAI — 25 МБ). */
 const BITS_PER_SECOND = 32_000;
 
+/** Короче — не речь, а случайное нажатие. */
+const MIN_MS = 500;
+
 /** `voice-2026-12-25-15-30-12.weba` — по местному времени. */
 const voiceName = (ext: string) => `voice-${new Date().toLocaleString('sv').replace(/\D/g, '-')}.${ext}`;
 
-/** Запись голоса с микрофона. `start` отказывает, если микрофона нет или его не
- *  разрешили; `onRecorded` получает готовую запись. Ушли со страницы — микрофон
- *  выключается, а недописанное пропадает. */
-export function useVoice(onRecorded: (voice: File) => void) {
+/** Запись голоса с микрофона от `start` до `stop`. `start` отказывает, если
+ *  микрофона нет или его не разрешили; `onRecorded` получает готовую запись.
+ *  `stop` раньше, чем набралось на речь (или пока человек разрешал микрофон), —
+ *  записи нет, зовётся `onTooShort`. Ушли со страницы — микрофон выключается, а
+ *  недописанное пропадает. */
+export function useVoice(onRecorded: (voice: File) => void, onTooShort: () => void) {
   const recorder = useRef<MediaRecorder | null>(null);
+  const wanted = useRef(false);
   const gone = useRef(false);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [seconds, setSeconds] = useState(0);
 
   const stop = () => {
+    wanted.current = false;
     if (recorder.current?.state === 'recording') recorder.current.stop();
   };
 
@@ -44,12 +51,18 @@ export function useVoice(onRecorded: (voice: File) => void) {
   }, [startedAt]);
 
   const start = async () => {
+    wanted.current = true;
     const format = FORMATS.find((f) => MediaRecorder.isTypeSupported(f.type));
     if (!format) throw new Error('no supported audio format');
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const release = () => stream.getTracks().forEach((track) => track.stop());
     // Пока человек разрешал микрофон, чат могли закрыть.
     if (gone.current) return release();
+    if (!wanted.current) {
+      release();
+      return onTooShort();
+    }
+    const began = Date.now();
     const parts: Blob[] = [];
     const recording = new MediaRecorder(stream, { mimeType: format.type, audioBitsPerSecond: BITS_PER_SECOND });
     recording.ondataavailable = (e) => parts.push(e.data);
@@ -58,12 +71,13 @@ export function useVoice(onRecorded: (voice: File) => void) {
       release();
       if (gone.current) return;
       setStartedAt(null);
+      if (Date.now() - began < MIN_MS) return onTooShort();
       onRecorded(new File(parts, voiceName(format.ext), { type: format.type }));
     };
     recording.start();
     recorder.current = recording;
     setSeconds(0);
-    setStartedAt(Date.now());
+    setStartedAt(began);
   };
 
   return { recording: startedAt !== null, seconds, start, stop };

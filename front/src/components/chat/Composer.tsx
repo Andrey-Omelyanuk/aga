@@ -1,7 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Mic, Square } from 'lucide-react';
+import { Mic } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
@@ -14,9 +14,11 @@ import {
 } from '@/models/chat';
 import { coreFilesApi } from '@/models/files';
 import { formatPlayTime } from '@/utils/dates';
+import { toaster } from '@/utils/toaster';
 import { useAction } from '@/utils/useAction';
 import type { FeedUser } from './MessageFeed';
 import type { ReplyNote } from './useReply';
+import { useHold } from './useHold';
 import { useVoice } from './useVoice';
 
 /** Предел высоты поля: дальше текст прокручивается внутри. */
@@ -56,8 +58,9 @@ export interface ComposerProps {
 
 /** Поле ввода чата или нити: растёт с текстом, подсказывает `@имя` и
  *  `/сокращение`, прикрепляет файлы (кнопкой, вставкой, перетаскиванием),
- *  записывает голос (запись — файлом, расшифровка — в текст) и отвечает на
- *  выбранное сообщение (`parent_id`) — так же отвечают на вопрос агента.
+ *  записывает голос, пока держат кнопку или Ctrl+Пробел (запись — файлом,
+ *  расшифровка — в текст), и отвечает на выбранное сообщение (`parent_id`) — так
+ *  же отвечают на вопрос агента.
  *  Монтировать с `key={chatId}`. */
 export const Composer = observer((props: ComposerProps) => {
   const { chatId, placeholder, participants, users, shortcuts, replyTo, onCancelReply, onSent } = props;
@@ -147,13 +150,23 @@ export const Composer = observer((props: ComposerProps) => {
       'chat.transcribeFailed',
     );
   const { act: actOnMic, busy: askingMic } = useAction();
-  const voice = useVoice((recorded) => {
-    setFiles((now) => [...now, recorded]);
-    setUnheard((now) => [...now, recorded]);
-    void transcribe(recorded);
-  });
+  const voice = useVoice(
+    (recorded) => {
+      setFiles((now) => [...now, recorded]);
+      setUnheard((now) => [...now, recorded]);
+      void transcribe(recorded);
+    },
+    () => toaster.show({ message: t('chat.holdToRecord') }),
+  );
   // Сообщение без записи или её текста ушло бы агенту неполным.
   const busy = sending || transcribing || voice.recording;
+  const micHold = useHold(
+    inputRef,
+    () => {
+      if (!busy && !askingMic) void actOnMic(voice.start, null, 'chat.micUnavailable');
+    },
+    voice.stop,
+  );
 
   const send = async () => {
     const body = draft.trim() || (files.length > 0 ? filesCaption(files) : '');
@@ -394,31 +407,24 @@ export const Composer = observer((props: ComposerProps) => {
           >
             {t('files.attach')}
           </Button>
-          {voice.recording ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="gap-1.5 px-1.5 tabular-nums text-destructive hover:text-destructive"
-              aria-label={t('chat.stopVoice')}
-              title={t('chat.stopVoice')}
-              onClick={voice.stop}
-            >
-              <Square className="h-3.5 w-3.5 animate-pulse fill-current" />
-              {formatPlayTime(voice.seconds)}
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="px-1.5 text-muted-foreground"
-              aria-label={t('chat.recordVoice')}
-              title={t('chat.recordVoice')}
-              disabled={busy || askingMic}
-              onClick={() => void actOnMic(voice.start, null, 'chat.micUnavailable')}
-            >
-              <Mic className="h-4 w-4" />
-            </Button>
-          )}
+          {/* `touch-none` и без меню: долгое касание иначе прервёт браузер. */}
+          <Button
+            variant="ghost"
+            size="sm"
+            className={cn(
+              'touch-none select-none gap-1.5 px-1.5 tabular-nums',
+              voice.recording ? 'text-destructive hover:text-destructive' : 'text-muted-foreground',
+            )}
+            aria-label={t(voice.recording ? 'chat.recordingVoice' : 'chat.recordVoice')}
+            aria-keyshortcuts="Control+Space"
+            title={t('chat.holdToRecord')}
+            disabled={sending || transcribing}
+            onContextMenu={(e) => e.preventDefault()}
+            {...micHold}
+          >
+            <Mic className={cn(voice.recording && 'animate-pulse')} />
+            {voice.recording && formatPlayTime(voice.seconds)}
+          </Button>
           <span className="flex-1 truncate text-xs text-muted-foreground">
             {props.hint && <span className="hidden sm:inline">{t('chat.inputHint')}</span>}
           </span>
