@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn admin_agent_enters_any_station_as_root() {
+    fn admin_agent_command_runs_as_root_without_sandbox() {
         let cmd = station_command(&StationAccess::Admin, "/work", None, "id -u");
         assert!(cmd.contains("id -u"));
         assert!(!cmd.contains("unshare"), "{cmd}");

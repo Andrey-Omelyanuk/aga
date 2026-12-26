@@ -72,19 +72,6 @@ impl Stand {
     }
 }
 
-#[tokio::test]
-async fn admin_agent_enters_any_station_as_root() {
-    let s = fixture("Готово").await;
-    let ws = s.station("build").await;
-    let place = s
-        .runtime
-        .stations_for(s.alice, s.chat_id, true)
-        .place(st(ws))
-        .await
-        .unwrap();
-    assert_eq!(place.access, crate::chat::StationAccess::Admin);
-}
-
 /// Имя станции из списка принимают остальные инструменты.
 #[tokio::test]
 async fn station_name_from_list_is_accepted_by_other_tools() {
@@ -408,7 +395,7 @@ async fn model_of_admin_agent_does_not_see_project_secret_values() {
     }
 }
 
-// === Все станции видны, описания, у кого просить доступ ===
+// === Станции своих команд видны, описания, у кого просить доступ ===
 
 /// Системный промпт первого запроса прогона по сообщению `body` от bob.
 async fn first_system_prompt(s: &Stand, body: &str) -> String {
@@ -422,7 +409,7 @@ async fn first_system_prompt(s: &Stand, body: &str) -> String {
 }
 
 #[tokio::test]
-async fn agent_sees_all_stations_with_descriptions_from_first_step() {
+async fn agent_sees_stations_of_its_teams_with_descriptions_from_first_step() {
     let s = fixture("Готово").await;
     let build = s.station("build").await;
     let docs = s.station("docs").await;
@@ -449,7 +436,7 @@ async fn agent_sees_all_stations_with_descriptions_from_first_step() {
 }
 
 #[tokio::test]
-async fn ordinary_agent_sees_its_folders_or_no_access_at_every_station() {
+async fn ordinary_agent_sees_its_folders_or_no_access_at_every_station_of_its_teams() {
     let s = fixture("Готово").await;
     let build = s.station("build").await;
     let docs = s.station("docs").await;
