@@ -7,6 +7,8 @@ use crate::trace::TraceStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+const COMMON_PROMPT: &str = Instructions::AGENTS.common;
+
 fn role(api_url: Option<String>, native: bool) -> RoleConfig {
     RoleConfig {
         prompt: "промпт".to_string(),
@@ -259,6 +261,7 @@ async fn text_mode_ask_human_returns_question_and_parks_task() {
         AgentOutcome::Question {
             request_id,
             question,
+            ..
         } => {
             assert_eq!(question, "Куда\nкатимся?");
             request_id
@@ -358,7 +361,7 @@ async fn unavailable_mcp_server_is_reported_and_run_continues() {
     let bodies = bodies.lock().unwrap().clone();
     assert_eq!(
         bodies[0]["tools"].as_array().unwrap().len(),
-        tool_specs().len() + crate::workstation::station_tool_specs().len()
+        1 + crate::workstation::agent_tool_specs().len()
     );
 }
 
@@ -425,8 +428,8 @@ impl Stations for FakeStations {
         })
     }
 
-    fn call(&self, _tool: String, _args: Value) -> crate::workstation::BoxFuture<String> {
-        Box::pin(async { "ok".to_string() })
+    fn call(&self, _tool: String, _args: Value) -> crate::workstation::BoxFuture<Reply> {
+        Box::pin(async { Reply::Text("ok".to_string()) })
     }
 }
 
@@ -547,7 +550,7 @@ fn common_prompt_tells_not_to_publish_what_was_asked_to_run() {
 /// оно должно быть.
 #[test]
 fn without_name_in_request_admin_agent_chooses_it_himself() {
-    let specs = crate::workstation::station_tool_specs();
+    let specs = crate::workstation::agent_tool_specs();
     let publish = specs
         .iter()
         .map(|s| &s["function"])

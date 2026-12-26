@@ -99,5 +99,28 @@ for deploy in aga-core aga-agent; do
   refuse "$deploy не видит соседние стенды" k exec "deploy/$deploy" -- kubectl auth can-i create pods/exec -n default
 done
 
+echo "== суперадмин"
+# Оболочка — где идут команды модели, рантайм — под его собственной учёткой.
+shell() { k exec deploy/aga-cluster -- "$@"; }
+runtime() { k exec deploy/aga-superadmin -- "$@"; }
+check "оболочка выполняет команды в кластере" shell kubectl get pods
+check "оболочка поднимает и меняет ресурсы" shell kubectl auth can-i create statefulsets
+for data in persistentvolumeclaims statefulsets secrets; do
+  refuse "оболочка не удаляет $data" shell kubectl auth can-i delete "$data"
+  check "рантайм удаляет $data (по согласию человека)" runtime kubectl auth can-i delete "$data"
+done
+check "рантайм выполняет команды на станции" runtime kubectl exec ws-1 -- true
+refuse "в оболочке нет БД aga" shell test -e /var/lib/aga/trace.db
+whole="$(k get configmap aga-env -o jsonpath='{.data.AGA_SUPERADMIN_CLUSTER}')"
+if [ "$whole" = 1 ]; then
+  check "открыт весь кластер (AGA_SUPERADMIN_CLUSTER=1)" shell kubectl auth can-i create pods -n default
+  refuse "и в нём оболочка данных не удаляет" shell kubectl auth can-i delete namespaces
+else
+  for who in shell runtime; do
+    refuse "$who: соседние стенды закрыты" "$who" kubectl auth can-i get pods -n default
+    refuse "$who: ресурсы кластера закрыты" "$who" kubectl auth can-i get nodes
+  done
+fi
+
 [ "$FAILED" = 0 ] || die "проверка стенда '$STAND' не прошла"
 echo "==> стенд '$STAND' в порядке"

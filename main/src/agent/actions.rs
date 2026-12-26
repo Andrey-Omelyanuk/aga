@@ -4,35 +4,18 @@ use serde_json::{json, Value};
 
 use super::mcp_session::McpSession;
 use crate::llm::{FunctionCall, Message};
-use crate::workstation::{
-    external_tool_specs, station_tool_specs, str_arg, tool, EXTERNAL_TOOLS, STATION_TOOLS,
-};
+use crate::workstation::{str_arg, tool};
 
-/// Описания нативных инструментов агента (OpenAI-compatible `tools`).
-pub fn tool_specs() -> Vec<Value> {
-    vec![
-        tool(
-            "shell",
-            "Выполнить команду bash на станции: доступна любая программа, которая там \
-             установлена. Агент-админ работает на станциях своих команд от root (cwd /work); \
-             обычный агент — в выданных ему папках от своего пользователя станции, без root. \
-             Каждый вызов — новый bash: cd и переменные прошлого не сохраняются. Возвращает stdout, stderr и \
-             код выхода.",
-            json!({
-                "command": {"type": "string", "description": "Команда или скрипт bash"},
-                "station": {"type": "string", "description": "Станция: ws-<номер>"}
-            }),
-            &["command", "station"],
-        ),
-        tool(
-            "ask_human",
-            "Задать вопрос людям в чате и остановиться до ответа — только если без решения, \
-             доступа или данных человека не продолжить. Вопрос, заданный тебе, не пересылай — \
-             ответь сам.",
-            json!({"question": {"type": "string", "description": "Текст вопроса"}}),
-            &["question"],
-        ),
-    ]
+/// Инструмент `ask_human` (OpenAI-compatible `tools`).
+pub(super) fn ask_human_spec() -> Value {
+    tool(
+        "ask_human",
+        "Задать вопрос людям в чате и остановиться до ответа — только если без решения, \
+         доступа или данных человека не продолжить. Вопрос, заданный тебе, не пересылай — \
+         ответь сам.",
+        json!({"question": {"type": "string", "description": "Текст вопроса"}}),
+        &["question"],
+    )
 }
 
 /// Инструмент `start_thread`: начать нить от сообщения, на которое отвечает
@@ -53,16 +36,18 @@ pub(super) fn start_thread_spec() -> Value {
 
 /// Инструменты прогона для модели: встроенные, станций и MCP-серверов.
 pub(super) fn offered_tools(mcp: &McpSession) -> Vec<Value> {
-    let mut specs = tool_specs();
+    let mut specs = mcp.station_tools.clone();
+    specs.push(ask_human_spec());
     if mcp.start_thread {
         specs.push(start_thread_spec());
     }
-    specs.extend(station_tool_specs());
-    if mcp.external {
-        specs.extend(external_tool_specs());
-    }
     specs.extend(mcp.tools.iter().map(|t| t.spec.clone()));
     specs
+}
+
+/// Имя инструмента из его описания.
+pub(super) fn spec_name(spec: &Value) -> &str {
+    spec["function"]["name"].as_str().unwrap_or_default()
 }
 
 /// Вызов, который модель сделала на шаге: id нативного вызова (в текстовом
@@ -79,8 +64,7 @@ pub(super) enum Action {
         command: String,
         station: Option<String>,
     },
-    /// Инструмент станций (`STATION_TOOLS`) или внешнего репозитория
-    /// (`EXTERNAL_TOOLS`).
+    /// Инструмент станций (`Stations::tools`, кроме `shell`).
     Station {
         name: String,
         arguments: Value,
@@ -125,12 +109,10 @@ fn native_action(call: &FunctionCall, mcp: &McpSession) -> Result<Action, String
             (Some(title), Some(message)) => Ok(Action::StartThread { title, message }),
             _ => Err("Ошибка: у start_thread нужны title и message".to_string()),
         },
-        _ if STATION_TOOLS.contains(&name) || (mcp.external && EXTERNAL_TOOLS.contains(&name)) => {
-            Ok(Action::Station {
-                name: name.to_string(),
-                arguments,
-            })
-        }
+        _ if mcp.station_tools.iter().any(|t| spec_name(t) == name) => Ok(Action::Station {
+            name: name.to_string(),
+            arguments,
+        }),
         _ => match mcp.tools.iter().position(|t| t.llm_name == name) {
             Some(tool) => Ok(Action::Mcp { tool, arguments }),
             None => Err(format!("Ошибка: неизвестный инструмент `{name}`")),

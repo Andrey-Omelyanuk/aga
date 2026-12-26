@@ -37,7 +37,10 @@
 //! (`Chat::is_private`) — суперадмину, остальные — `aga agent`; каждый слушает
 //! свой канал, при старте убирает следы только своего прошлого процесса.
 //! В закрытом чате суперадмина звать по имени не нужно: на каждое сообщение
-//! суперпользователя, и в нити тоже, отвечает он.
+//! суперпользователя, и в нити тоже, отвечает он; сообщение сразу после его
+//! вопроса — ответ на вопрос, даже если это не «ответ на сообщение».
+//! Скиллы каталога он не читает: их правит любой участник, и это был бы путь к
+//! кластеру. Его инструменты и удаление данных — `runtime/superadmin.rs`.
 //!
 //! Своё сообщение X своего агента не вызывает, шаги (`kind='step'`) — никого;
 //! одно сообщение может вызвать нескольких агентов. Сообщения агентов вызывают
@@ -87,6 +90,7 @@ mod apps;
 mod external;
 mod job;
 mod stations;
+mod superadmin;
 #[cfg(test)]
 mod tests;
 
@@ -111,13 +115,19 @@ const HEARTBEAT_SECS: u64 = 10;
 /// Собрать конфиг агента: промпт = правила + данные агенту скиллы
 /// (единственное содержимое каталога); MCP-серверы — из каталога по именам;
 /// LLM — выбранное подключение (url и ключ), без подключения — дефолтная LLM. От проекта и
-/// чата конфиг не зависит: агент одинаков всюду, где отвечает.
+/// чата конфиг не зависит: агент одинаков всюду, где отвечает. Суперадмину — без
+/// скиллов: каталог правит любой участник.
 pub async fn resolve_agent(
     store: &PlatformStore,
     agent: &AgentDef,
 ) -> Result<RoleConfig, sqlx::Error> {
+    let prompt = if agent.is_superadmin {
+        agent.description.clone()
+    } else {
+        store.agent_prompt(agent).await?
+    };
     Ok(RoleConfig {
-        prompt: store.agent_prompt(agent).await?,
+        prompt,
         max_iterations: agent.max_iterations,
         llm: store.llm_config_for(agent).await?,
         mcp_servers: store.mcp_servers_by_names(&agent.mcp).await?,
@@ -181,6 +191,17 @@ struct Job {
     agent: AgentDef,
     /// Сообщение, на которое отвечает агент (последнее в контексте).
     trigger_id: i64,
+    /// Триггер — ответ на вопрос, согласен ли человек на вызов инструмента.
+    consent: Option<Consent>,
+}
+
+/// Ответ на вопрос о согласии: рантайм выполнит вызов сам, до прогона агента.
+struct Consent {
+    /// Задача, которая спросила: в её трассу пишется, чем кончилось.
+    task_id: String,
+    /// `{"name", "arguments"}`.
+    call: Value,
+    agreed: bool,
 }
 
 /// Хранилища, с которыми работает рантайм, — те же, что у HTTP-сервера.
@@ -204,6 +225,9 @@ pub enum Serves {
 #[derive(Clone)]
 pub struct AgentRuntime {
     serves: Serves,
+    /// Открыт ли суперадмину весь кластер (`AGA_SUPERADMIN_CLUSTER`), а не только
+    /// свой стенд. Держат границу права его учётки, это — подсказка модели.
+    whole_cluster: bool,
     llm_client: LlmClient,
     platform: PlatformStore,
     trace_store: TraceStore,
@@ -230,6 +254,7 @@ impl AgentRuntime {
     ) -> Self {
         Self {
             serves: Serves::Projects,
+            whole_cluster: false,
             llm_client,
             platform: stores.platform,
             trace_store: stores.trace,
@@ -252,8 +277,9 @@ impl AgentRuntime {
     }
 
     /// Рантайм суперадмина: закрытые чаты вместо чатов проектов.
-    pub fn for_superadmin(mut self) -> Self {
+    pub fn for_superadmin(mut self, whole_cluster: bool) -> Self {
         self.serves = Serves::Superadmin;
+        self.whole_cluster = whole_cluster;
         self
     }
 
@@ -462,7 +488,7 @@ impl AgentRuntime {
             }
         }
         let mut jobs: Vec<Job> = Vec::new();
-        if let Some(parent) = msg.parent_id {
+        if let Some(parent) = self.answered_message(&msg).await {
             if let Some(answer) = self.route_answer(&msg, parent).await {
                 jobs.push(answer);
             }
@@ -504,10 +530,21 @@ impl AgentRuntime {
                     author_id: user_id,
                     agent,
                     trigger_id: msg.id,
+                    consent: None,
                 });
             }
         }
         jobs
+    }
+
+    /// На какое сообщение отвечает `msg`: в закрытом чате собеседников двое, и
+    /// реплика сразу после вопроса — ответ на него.
+    async fn answered_message(&self, msg: &crate::chat::Message) -> Option<i64> {
+        if msg.parent_id.is_some() || !self.serves_private() {
+            return msg.parent_id;
+        }
+        let previous = self.chat_store.previous_message(msg.chat_id, msg.id).await;
+        previous.ok().flatten()
     }
 
     /// Чей агент прислал файл, если `msg` отвечает на сообщение с ним.
@@ -542,6 +579,11 @@ impl AgentRuntime {
         let agent = self
             .answering_agent(question.author_id, msg.chat_id, msg.author_id)
             .await?;
+        let call = self.trace_store.confirmation(&req.id).await.ok()?;
+        // Согласие даёт человек, а не агент, который пишет от его имени.
+        if call.is_some() && msg.origin == "agent" {
+            return None;
+        }
         let Ok(true) = self
             .trace_store
             .answer_human_request(&req.id, &msg.body)
@@ -560,6 +602,11 @@ impl AgentRuntime {
             author_id: question.author_id,
             agent,
             trigger_id: msg.id,
+            consent: call.map(|call| Consent {
+                task_id: req.task_id,
+                call,
+                agreed: superadmin::agrees(&msg.body),
+            }),
         })
     }
 
@@ -665,7 +712,10 @@ pub async fn agent_main(db_path: &str, serves: Serves) -> Result<(), Box<dyn std
     .with_station_core_url(std::env::var("AGA_STATION_CORE_URL").ok());
     let runtime = match serves {
         Serves::Projects => runtime,
-        Serves::Superadmin => runtime.for_superadmin(),
+        Serves::Superadmin => {
+            let whole = std::env::var("AGA_SUPERADMIN_CLUSTER");
+            runtime.for_superadmin(whole.is_ok_and(|v| v.trim() == "1"))
+        }
     };
     tracing::info!("aga agent: рантайм запущен ({serves:?}), HTTP-сервер не поднят");
     runtime.run().await;

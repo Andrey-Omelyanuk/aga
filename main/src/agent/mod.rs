@@ -16,7 +16,8 @@
 //! в рантайме строка «В чате ты — @имя…» (имя пользователя, от которого пишет
 //! агент: иначе маленькие модели считают `@имя` в вопросе кем-то другим и
 //! пересылают вопрос людям) + `prompts/all-agents.md` + протокол режима
-//! (`prompts/tools-native.md` / `tools-text.md`); файлы встраиваются в бинарь
+//! (`prompts/tools-native.md` / `tools-text.md`); у суперадмина общая инструкция
+//! и протокол свои (`Instructions::SUPERADMIN`); файлы встраиваются в бинарь
 //! (`include_str!`). Команду агента исполняет bash; какие команды ему можно,
 //! решает ОС станции (`scope.rs`), а не ядро. Провал команды (код выхода ≠ 0) и
 //! отказ в станции — не ошибка прогона: текст уходит модели результатом (код
@@ -39,8 +40,6 @@ mod exec;
 mod mcp_session;
 mod output;
 
-#[cfg(test)]
-pub use actions::tool_specs;
 pub use exec::*;
 pub use output::{mask_secrets, truncate_middle};
 
@@ -49,7 +48,7 @@ use crate::llm::{LlmClient, Message};
 use crate::scope;
 use crate::shell::quote;
 use crate::trace::TraceStore;
-use crate::workstation::{BoxFuture, Placement, Stations};
+use crate::workstation::{BoxFuture, Placement, Reply, Stations};
 use actions::{native_calls, offered_tools, Action, Call};
 use mcp_session::McpSession;
 use output::{for_model, format_output};
@@ -61,10 +60,28 @@ use tokio::process::Command;
 #[cfg(test)]
 mod tests;
 
-/// Общая инструкция агентам и протокол инструментов по режиму LLM-подключения.
-const COMMON_PROMPT: &str = include_str!("../../prompts/all-agents.md");
-const NATIVE_TOOLS_PROMPT: &str = include_str!("../../prompts/tools-native.md");
-const TEXT_TOOLS_PROMPT: &str = include_str!("../../prompts/tools-text.md");
+/// Общая инструкция и протокол инструментов по режиму LLM-подключения.
+#[derive(Debug, Clone, Copy)]
+pub struct Instructions {
+    common: &'static str,
+    native: &'static str,
+    text: &'static str,
+}
+
+impl Instructions {
+    /// Агенты чатов проектов.
+    pub const AGENTS: Self = Self {
+        common: include_str!("../../prompts/all-agents.md"),
+        native: include_str!("../../prompts/tools-native.md"),
+        text: include_str!("../../prompts/tools-text.md"),
+    };
+    /// Суперадмин кластера: ни проектов, ни команд, ни CLI `aga` у него нет.
+    pub const SUPERADMIN: Self = Self {
+        common: include_str!("../../prompts/superadmin.md"),
+        native: include_str!("../../prompts/superadmin-tools.md"),
+        text: include_str!("../../prompts/tools-text.md"),
+    };
+}
 
 pub struct Agent {
     role_config: RoleConfig,
@@ -83,6 +100,7 @@ pub struct Agent {
     /// Имя пользователя, от которого агент пишет в чате (без `@`): упоминание
     /// этого имени — обращение к самому агенту.
     chat_name: Option<String>,
+    instructions: Instructions,
     /// Заметка рантайма в системный промпт (проект чата и его git).
     note: Option<String>,
     /// Можно ли начинать следующий шаг (рантайм: пользователь агента всё ещё
@@ -98,6 +116,9 @@ pub enum AgentOutcome {
     Question {
         request_id: String,
         question: String,
+        /// Вызов инструмента, который ждёт согласия (`Reply::Confirm`):
+        /// `{"name", "arguments"}`. None — обычный вопрос.
+        call: Option<serde_json::Value>,
     },
     /// Прогон остановлен до следующего шага (`keep_going` ответил «нет»):
     /// текущий шаг доделан, нового нет, ответа в чат нет — задача `stopped`.
@@ -169,6 +190,17 @@ impl Turn<'_> {
     }
 }
 
+/// Чем кончилось действие модели.
+enum Acted {
+    /// Результат — модели.
+    Output(String),
+    /// Вопрос человеку: он завершает прогон.
+    Ask {
+        question: String,
+        call: Option<serde_json::Value>,
+    },
+}
+
 impl Agent {
     /// Команды и stdio MCP-серверы агента — на `stations` по его доступу
     /// (админ — root, обычный — выданные папки).
@@ -194,6 +226,7 @@ impl Agent {
             thread_starter: None,
             command_timeout: command_timeout(),
             chat_name: None,
+            instructions: Instructions::AGENTS,
             note: None,
             keep_going: None,
         }
@@ -226,6 +259,12 @@ impl Agent {
         self
     }
 
+    /// Инструкции другого вида агента.
+    pub fn with_instructions(mut self, instructions: Instructions) -> Self {
+        self.instructions = instructions;
+        self
+    }
+
     /// Заметка рантайма в системный промпт (например, где git-репозиторий
     /// проекта чата). None — без заметки.
     pub fn with_note(mut self, note: Option<String>) -> Self {
@@ -244,9 +283,9 @@ impl Agent {
     /// протокол инструментов по режиму.
     fn system_prompt(&self) -> String {
         let protocol = if self.role_config.llm.native_tools {
-            NATIVE_TOOLS_PROMPT
+            self.instructions.native
         } else {
-            TEXT_TOOLS_PROMPT
+            self.instructions.text
         };
         let identity = match &self.chat_name {
             Some(name) => format!(
@@ -262,7 +301,7 @@ impl Agent {
         format!(
             "{}\n\n{identity}{}\n{}",
             self.role_config.prompt.trim(),
-            COMMON_PROMPT.trim(),
+            self.instructions.common.trim(),
             protocol.trim()
         )
     }
@@ -302,8 +341,6 @@ impl Agent {
         let mut tools = Vec::new();
         if native {
             mcp = self.connect_mcp(&turn(0)).await?;
-            mcp.start_thread = self.thread_starter.is_some();
-            mcp.external = self.stations.is_admin();
             tools = offered_tools(&mcp);
         }
         let mut messages = vec![Message::system(&self.system_prompt())];
@@ -344,8 +381,12 @@ impl Agent {
             let mut text_results: Vec<String> = Vec::new();
             for call in calls {
                 let output = match call.action {
-                    Ok(Action::AskHuman(question)) => return self.ask_human(&turn, question).await,
-                    Ok(action) => self.act(&turn, action, &mut mcp).await?,
+                    Ok(action) => match self.act(&turn, action, &mut mcp).await? {
+                        Acted::Output(output) => output,
+                        Acted::Ask { question, call } => {
+                            return self.ask_human(&turn, question, call).await
+                        }
+                    },
                     Err(error) => {
                         turn.log("error", &error).await?;
                         error
@@ -416,29 +457,47 @@ impl Agent {
         Ok(reply)
     }
 
-    /// Выполнить действие и вернуть результат для модели. Отказ и провал —
-    /// тоже результат; ошибка прогона — только сбой трассы.
+    /// Выполнить действие. Отказ и провал — тоже результат модели; ошибка
+    /// прогона — только сбой трассы.
     async fn act(
         &self,
         turn: &Turn<'_>,
         action: Action,
         mcp: &mut McpSession,
-    ) -> Result<String, BoxError> {
-        match action {
+    ) -> Result<Acted, BoxError> {
+        let output = match action {
             Action::Shell { command, station } => {
                 let output = self.shell(turn, &command, station).await?;
-                Ok(if self.role_config.llm.native_tools {
+                if self.role_config.llm.native_tools {
                     output
                 } else {
                     format!("$ {command}\n{output}")
+                }
+            }
+            Action::Station { name, arguments } => {
+                match self.station_tool(turn, &name, &arguments).await? {
+                    Reply::Text(output) => output,
+                    Reply::Confirm(question) => {
+                        let call = serde_json::json!({"name": name, "arguments": arguments});
+                        return Ok(Acted::Ask {
+                            question,
+                            call: Some(call),
+                        });
+                    }
+                }
+            }
+            Action::Mcp { tool, arguments } => self.mcp_call(turn, mcp, tool, arguments).await?,
+            Action::StartThread { title, message } => {
+                self.start_thread(turn, title, message).await?
+            }
+            Action::AskHuman(question) => {
+                return Ok(Acted::Ask {
+                    question,
+                    call: None,
                 })
             }
-            Action::Station { name, arguments } => self.station_tool(turn, &name, arguments).await,
-            Action::Mcp { tool, arguments } => self.mcp_call(turn, mcp, tool, arguments).await,
-            Action::StartThread { title, message } => self.start_thread(turn, title, message).await,
-            // Вопрос завершает прогон — его обрабатывает `run`.
-            Action::AskHuman(question) => Ok(question),
-        }
+        };
+        Ok(Acted::Output(output))
     }
 
     /// Инструмент `start_thread`: трасса и вызов рантайма.
@@ -490,8 +549,14 @@ impl Agent {
         (calls, note)
     }
 
-    /// Вопрос человеку: запрос в БД, задача — `waiting_human`.
-    async fn ask_human(&self, turn: &Turn<'_>, question: String) -> Result<AgentOutcome, BoxError> {
+    /// Вопрос человеку: запрос в БД, задача — `waiting_human`. `call` — вызов
+    /// инструмента, который ждёт согласия.
+    async fn ask_human(
+        &self,
+        turn: &Turn<'_>,
+        question: String,
+        call: Option<serde_json::Value>,
+    ) -> Result<AgentOutcome, BoxError> {
         let (trace, task_id) = (turn.trace, turn.task_id);
         let request_id = trace.create_human_request(task_id, &question).await?;
         trace
@@ -507,6 +572,7 @@ impl Agent {
         Ok(AgentOutcome::Question {
             request_id,
             question,
+            call,
         })
     }
 
@@ -553,22 +619,25 @@ impl Agent {
         Ok(for_model(&output))
     }
 
-    /// Инструмент управления станциями: трасса, вызов рантайма, шаг в чат.
+    /// Инструмент управления станциями: трасса, вызов рантайма, шаг в чат. Ждёт
+    /// согласия — шага нет: в чат уйдёт вопрос.
     async fn station_tool(
         &self,
         turn: &Turn<'_>,
         name: &str,
-        arguments: serde_json::Value,
-    ) -> Result<String, BoxError> {
+        arguments: &serde_json::Value,
+    ) -> Result<Reply, BoxError> {
         let label = format!("{name} {arguments}");
         turn.log("command", &label).await?;
-        let output = self
+        let reply = self
             .stations
             .call(name.to_string(), arguments.clone())
             .await;
-        turn.log("command_output", &output).await?;
-        turn.show(Step::call(label, output.clone(), name, arguments));
-        Ok(output)
+        if let Reply::Text(output) = &reply {
+            turn.log("command_output", output).await?;
+            turn.show(Step::call(label, output.clone(), name, arguments.clone()));
+        }
+        Ok(reply)
     }
 
     /// Процесс команды агента на станции — по его доступу: админ — root,

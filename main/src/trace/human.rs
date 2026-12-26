@@ -12,8 +12,12 @@
 //! вывод (`truncate_output`) в `hidden` (в LLM не входит), `origin='agent'`;
 //! текст модели между вызовами (пояснение) — отдельным сообщением. Отдельных
 //! HTTP-роутов для human-запросов нет.
+//!
+//! Удаление данных (`confirmations`) ждёт согласия тем же вопросом, но
+//! выполняет его рантайм по точному «да», а не модель (`runtime/superadmin.rs`).
 
 use super::*;
+use serde_json::Value;
 use uuid::Uuid;
 
 impl TraceStore {
@@ -52,6 +56,28 @@ impl TraceStore {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Запомнить вызов инструмента, который ждёт согласия по этому запросу.
+    pub async fn await_confirmation(&self, id: &str, call: &Value) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO confirmations (request_id, tool_call) VALUES (?, ?)")
+            .bind(id)
+            .bind(call.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Вызов, который ждёт согласия по запросу; None — обычный вопрос.
+    pub async fn confirmation(&self, id: &str) -> Result<Option<Value>, sqlx::Error> {
+        let call: Option<String> =
+            sqlx::query_scalar("SELECT tool_call FROM confirmations WHERE request_id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        call.map(|call| serde_json::from_str(&call))
+            .transpose()
+            .map_err(|e| sqlx::Error::Decode(e.into()))
     }
 
     /// Pending-запрос, привязанный к сообщению-вопросу: по нему чат находит,

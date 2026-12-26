@@ -23,6 +23,8 @@ load_env() {
   while IFS= read -r line || [ -n "$line" ]; do
     [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
     key="${line%%=*}"
+    # Её значение из .env относится не ко всякому стенду — superadmin_cluster.
+    [ "$key" != AGA_SUPERADMIN_CLUSTER ] || continue
     [ -n "${!key+x}" ] || export "$key=${line#*=}"
   done < "$file"
 }
@@ -68,6 +70,23 @@ if [ -n "$APPS_EXTERNAL" ]; then
 else
   APPS_HOST="app.$DOMAIN"
 fi
+
+# Открыт ли суперадмину весь кластер, а не только свой стенд. Настройка явная, и
+# .env отвечает только за стенд по умолчанию: остальным её задают в команде
+# (`AGA_SUPERADMIN_CLUSTER=1 make up STAND=x`). Иначе суперадмин любого тестового
+# стенда мог бы удалить рабочий.
+superadmin_cluster() {
+  local value="${AGA_SUPERADMIN_CLUSTER:-}"
+  if [ -z "$value" ] && [ "$STAND" = "$DEFAULT_STAND" ] && [ -f "$ROOT/.env" ]; then
+    value="$(sed -n 's/^AGA_SUPERADMIN_CLUSTER=//p' "$ROOT/.env" | tail -1)"
+  fi
+  if [ "$value" = 1 ]; then echo 1; else echo 0; fi
+}
+# Забрать доступ ко всему кластеру: роли кластера вместе с namespace не удаляются.
+drop_cluster_access() {
+  kubectl delete clusterrole,clusterrolebinding "$NS-superadmin" "$NS-cluster" \
+    --ignore-not-found >/dev/null
+}
 
 export KUBECONFIG="${XDG_CACHE_HOME:-$HOME/.cache}/aga/kubeconfig-$CLUSTER"
 

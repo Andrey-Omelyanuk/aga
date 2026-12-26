@@ -5,8 +5,11 @@
 
 use std::process::Command;
 
-use super::stations::st;
+use super::stations::{st, text};
+use super::superadmin::{calls, private};
 use super::*;
+use crate::agent::{run_as, RunAs};
+use crate::workstation::Stations;
 
 /// Под станции: удаляется вместе с тестом, даже если тот упал.
 struct Pod {
@@ -73,6 +76,22 @@ async fn obedient_llm() -> String {
     url
 }
 
+/// Кластер стенда. Без своего kubeconfig поды ушли бы в текущий контекст
+/// kubectl — а это может быть любой кластер, в том числе рабочий.
+fn stand_cluster() -> Cluster {
+    std::env::var("KUBECONFIG").expect("KUBECONFIG стенда: запускай через make test-station");
+    Cluster {
+        kubectl: "kubectl".into(),
+        namespace: std::env::var("AGA_K8S_NAMESPACE").expect("AGA_K8S_NAMESPACE"),
+    }
+}
+
+/// Номер станции — имя её пода: случайный, чтобы не совпасть со станциями
+/// стенда и соседними тестами.
+fn random_station() -> i64 {
+    1_000_000 + (uuid::Uuid::new_v4().as_u128() % 1_000_000_000) as i64
+}
+
 async fn live() -> Live {
     let mut stand = fixture("Готово").await;
     use_llm(&stand.platform, "obedient", obedient_llm().await).await;
@@ -85,9 +104,7 @@ async fn live() -> Live {
     let joined = stand.platform.add_team_member(team, asker, "asker", by(1));
     joined.await.unwrap();
 
-    // Номер станции — имя её пода: случайный, чтобы не совпасть со станциями
-    // стенда и соседними тестами.
-    let ws = 1_000_000 + (uuid::Uuid::new_v4().as_u128() % 1_000_000_000) as i64;
+    let ws = random_station();
     let row = super::stations::ready_station(&stand.chat, "live").await;
     sqlx::query("UPDATE workstations SET id = ? WHERE id = ?")
         .bind(ws)
@@ -97,19 +114,13 @@ async fn live() -> Live {
         .unwrap();
     stand.give(ws, team).await;
 
-    // Без своего kubeconfig стенда поды ушли бы в текущий контекст kubectl — а
-    // это может быть любой кластер, в том числе рабочий.
-    std::env::var("KUBECONFIG").expect("KUBECONFIG стенда: запускай через make test-station");
-    stand.runtime.cluster = Cluster {
-        kubectl: "kubectl".into(),
-        namespace: std::env::var("AGA_K8S_NAMESPACE").expect("AGA_K8S_NAMESPACE"),
-    };
+    stand.runtime.cluster = stand_cluster();
     // Адрес не открывается: проверяем, кому виден выданный команде доступ.
     stand.runtime.station_core_url = Some("http://core.invalid:8080".into());
     let image = std::env::var("AGA_WS_IMAGE").expect("AGA_WS_IMAGE");
     let pod = Pod {
         namespace: stand.runtime.cluster.namespace.clone(),
-        name: stand.runtime.cluster.pod_name(ws),
+        name: format!("ws-{ws}"),
     };
     // Рабочая папка — как после entrypoint; Docker станции здесь не нужен.
     let start = "mkdir -p /work && chown 1000:1000 /work && exec sleep 300";
@@ -505,7 +516,7 @@ async fn people_see_files_created_on_station_by_any_agent() {
         live.run(agent, &script).await;
     }
     let executor =
-        crate::workstation::executor_for_workstation(live.ws, &live.stand.runtime.cluster);
+        crate::workstation::executor_for_pod(&live._pod.name, &live.stand.runtime.cluster);
     for path in ["alice/note.txt", "bob/note.txt", "root.txt"] {
         let file = crate::project_files::read(&executor, "/work/project", path).await;
         assert!(file.is_ok(), "{path}: {:?}", file.err());
@@ -578,4 +589,67 @@ async fn granting_again_opens_files_moved_into_folder() {
     assert!(before.contains("Permission denied"), "{before}");
     live.grant("bob", "/work/shop").await;
     assert_eq!(live.run("bob", "cat m.txt").await, "перенесён");
+}
+
+/// Набор и том созданной станции: убираются, даже если тест упал.
+struct Created(String);
+
+impl Drop for Created {
+    fn drop(&mut self) {
+        let cluster = stand_cluster();
+        for left in [
+            format!("statefulset/{}", self.0),
+            format!("persistentvolumeclaim/data-{}-0", self.0),
+        ] {
+            let _ = Command::new("kubectl")
+                .args(["-n", &cluster.namespace, "delete", &left])
+                .args(["--ignore-not-found", "--wait=false"])
+                .output();
+        }
+    }
+}
+
+/// Станция живёт в кластере по-настоящему: поднялась, пускает админа своей
+/// команды, ушла вместе с томом — но только после «да».
+#[tokio::test]
+#[ignore]
+async fn superadmin_creates_working_station_and_deletes_it_with_volume_on_consent() {
+    let id = random_station();
+    let delete = calls("delete_station", json!({"station": st(id)}));
+    let mut p = private(vec![delete, "Удалил"]).await;
+    let cluster = stand_cluster();
+    p.stand.runtime.cluster = cluster.clone();
+    p.agents.cluster = cluster.clone();
+    let pool = p.stand.chat.pool();
+    sqlx::query("INSERT INTO workstations (id, name) VALUES (?, 'fresh')")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let _created = Created(st(id));
+
+    let args = json!({"name": "fresh", "team": "rt"});
+    let done = text(p.call("create_station", args).await);
+    assert!(done.contains(&format!("{} готова", st(id))), "{done}");
+
+    let admin = p.agents.stations_for(p.stand.alice, p.stand.chat_id, true);
+    let place = admin.place(st(id)).await.unwrap();
+    let out = run_as(&place.executor, "id -u; ls -d /work/project", RunAs::Root);
+    let out = out.await.unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.trim(), "0\n/work/project");
+
+    let volume = format!("data-{}-0", st(id));
+    let left = |kind: &'static str, name: String| {
+        let cluster = cluster.clone();
+        async move {
+            let get = ["get", kind, &name, "--ignore-not-found", "-o", "name"];
+            cluster.kubectl(&get, None).await.unwrap()
+        }
+    };
+    assert!(p.ask("удали станцию").await);
+    assert_ne!(left("pvc", volume.clone()).await, "");
+    assert!(p.ask("да").await);
+    assert_eq!(left("pvc", volume).await, "");
+    assert_eq!(left("pod", format!("{}-0", st(id))).await, "");
 }

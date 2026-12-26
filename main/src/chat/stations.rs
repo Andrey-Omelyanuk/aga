@@ -6,17 +6,24 @@
 use super::*;
 use chrono::Utc;
 
-const SELECT_STATION: &str = "SELECT w.*, t.team_id FROM workstations w \
-     LEFT JOIN station_teams t ON t.workstation_id = w.id";
+const SELECT_STATION: &str = "SELECT w.*, t.team_id, \
+     COALESCE(p.pod, 'ws-' || w.id) AS pod FROM workstations w \
+     LEFT JOIN station_teams t ON t.workstation_id = w.id \
+     LEFT JOIN station_pods p ON p.workstation_id = w.id";
 
 impl ChatStore {
-    /// Создать запись о станции: пустой, без описания.
+    /// Создать запись о станции: пустой, без описания. Без имени (`name` пустое)
+    /// её зовут по номеру — `ws-<id>`.
     pub async fn create_workstation(&self, name: &str) -> Result<Workstation, sqlx::Error> {
         let result = sqlx::query("INSERT INTO workstations (name, state) VALUES (?, 'creating')")
             .bind(name)
             .execute(&self.pool)
             .await?;
         let id = result.last_insert_rowid();
+        sqlx::query("UPDATE workstations SET name = 'ws-' || id WHERE id = ? AND name = ''")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         self.get_workstation(id)
             .await?
             .ok_or(sqlx::Error::RowNotFound)
@@ -72,6 +79,28 @@ impl ChatStore {
         .bind(team_id)
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Под станции, созданной суперадмином.
+    pub async fn set_station_pod(&self, id: i64, pod: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO station_pods (workstation_id, pod) VALUES (?, ?) \
+             ON CONFLICT(workstation_id) DO UPDATE SET pod = excluded.pod",
+        )
+        .bind(id)
+        .bind(pod)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Забыть станцию: её команда, папки, окружение и под уходят вместе с ней.
+    pub async fn delete_workstation(&self, id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM workstations WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -163,6 +192,17 @@ impl ChatStore {
         .await
     }
 
+    /// Все выданные папки станции: (пользователь, папка).
+    pub async fn granted_folders(&self, id: i64) -> Result<Vec<(i64, String)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT user_id, folder FROM workstation_folders WHERE workstation_id = ? \
+             ORDER BY user_id, folder",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
     /// Доступ пользователя к станции: станция готова и ему выдана хоть одна
     /// папка. Административный доступ агента-админа — вне этой модели.
     pub async fn station_access(
@@ -232,6 +272,15 @@ impl ChatStore {
         sqlx::query("DELETE FROM workstation_env WHERE workstation_id = ? AND name = ?")
             .bind(id)
             .bind(name)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Забыть всё окружение станции: она переходит другой команде.
+    pub async fn clear_station_env(&self, id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM workstation_env WHERE workstation_id = ?")
+            .bind(id)
             .execute(&self.pool)
             .await?;
         Ok(())

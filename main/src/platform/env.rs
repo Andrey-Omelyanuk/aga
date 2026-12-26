@@ -128,6 +128,14 @@ impl PlatformStore {
             .await
     }
 
+    /// Значения секретов всех проектов — чтобы закрыть их в выводе команд
+    /// суперадмина: ему видны все станции и весь стенд.
+    pub async fn all_secret_values(&self) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT value FROM project_env WHERE is_secret = 1")
+            .fetch_all(&self.pool)
+            .await
+    }
+
     /// Значение одной переменной или секрета проекта (для передачи на станцию
     /// агентом-админом). Возвращает (значение, is_secret).
     pub async fn project_var_value(

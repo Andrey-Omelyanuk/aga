@@ -126,7 +126,8 @@ impl RuntimeStations {
             .push_external(project.id, external, branch)
             .await
             .map_err(|e| reason(external, e))?;
-        self.log_project(project.id, ProjectAction::Pushed, branch)
+        self.runtime
+            .log_project(self.user_id, project.id, ProjectAction::Pushed, branch)
             .await;
         Ok(format!(
             "Ветка {branch} отправлена в оригинал: {}.",
@@ -155,7 +156,8 @@ impl RuntimeStations {
         } else {
             format!("{branch} → {into}")
         };
-        self.log_project(project.id, ProjectAction::Pulled, &detail)
+        self.runtime
+            .log_project(self.user_id, project.id, ProjectAction::Pulled, &detail)
             .await;
         Ok(format!(
             "Ветка {branch} оригинала подтянута в ветку {into} ядра. На станции её видно после git \

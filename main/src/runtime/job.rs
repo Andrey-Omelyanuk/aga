@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use super::stations::RuntimeStations;
-use super::{resolve_agent, AgentRuntime, Job};
-use crate::agent::{Agent, AgentOutcome, Step, StepSender, ThreadStarter};
+use super::{resolve_agent, AgentRuntime, Consent, Job};
+use crate::agent::{Agent, AgentOutcome, Instructions, Step, StepSender, ThreadStarter};
 use crate::chat::{Message, NewMessage};
+use crate::workstation::Stations;
 
 impl AgentRuntime {
     /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
@@ -19,12 +20,21 @@ impl AgentRuntime {
         };
         let user_name = self.user_name(job.author_id).await;
 
+        // Согласованный вызов — до прогона: агент продолжит с его итога.
+        let mut last = job.trigger_id;
+        if let Some(consent) = &job.consent {
+            let Some(step) = self.settle(job, consent).await else {
+                return false;
+            };
+            last = step;
+        }
+
         let native = role_config.llm.native_tools;
         let context = match crate::context::build_context(
             &self.chat_store,
             job.chat_id,
             job.author_id,
-            job.trigger_id,
+            last,
             native,
         )
         .await
@@ -36,8 +46,19 @@ impl AgentRuntime {
             }
         };
 
-        let stations = self.stations_for(job.author_id, job.chat_id, job.agent.is_admin);
-        let note = self.note(job.chat_id, &stations, native).await;
+        let stations: Arc<dyn Stations>;
+        let (note, instructions);
+        if job.agent.is_superadmin {
+            let all = self.superadmin_stations(job.author_id);
+            note = Some(all.note().await);
+            instructions = Instructions::SUPERADMIN;
+            stations = Arc::new(all);
+        } else {
+            let own = self.stations_for(job.author_id, job.chat_id, job.agent.is_admin);
+            note = self.note(job.chat_id, &own, native).await;
+            instructions = Instructions::AGENTS;
+            stations = Arc::new(own);
+        }
         let runner = Agent::new(
             role_config,
             // Разговор для провайдера LLM — агент этого пользователя в чате.
@@ -45,8 +66,9 @@ impl AgentRuntime {
                 .clone()
                 .for_session(&format!("aga-{}-{}", job.chat_id, job.author_id)),
             self.trace_store.clone(),
-            Arc::new(stations),
+            stations,
         )
+        .with_instructions(instructions)
         .with_thread_starter(self.thread_starter(job))
         .with_chat_name(&user_name)
         .with_note(note)
@@ -69,8 +91,17 @@ impl AgentRuntime {
             Ok(AgentOutcome::Question {
                 request_id,
                 question,
+                call,
             }) => {
                 let _ = poster.await;
+                // До вопроса в чате: ответ «да» не должен опередить запись.
+                if let Some(call) = call {
+                    let saved = self.trace_store.await_confirmation(&request_id, &call);
+                    if let Err(e) = saved.await {
+                        tracing::error!("runtime: вызов на согласование не записан: {e}");
+                        return false;
+                    }
+                }
                 // В чат — сам текст вопроса; ответ — «ответ на это сообщение».
                 let Some(message) = self.say(job, &question).await else {
                     return false;
@@ -108,6 +139,42 @@ impl AgentRuntime {
             .publish_message(&self.chat_store, &reply)
             .await;
         true
+    }
+
+    /// Выполнить вызов, на который человек ответил согласием, — или не
+    /// выполнять. Итог — шагом в чате (его увидит и агент) и в трассе задачи,
+    /// которая спрашивала. Возвращает id шага.
+    async fn settle(&self, job: &Job, consent: &Consent) -> Option<i64> {
+        let name = consent.call["name"].as_str().unwrap_or_default();
+        let arguments = &consent.call["arguments"];
+        let output = if consent.agreed {
+            let stations = self.superadmin_stations(job.author_id);
+            stations.confirmed(name, arguments).await
+        } else {
+            "Не выполнено: суперпользователь не согласился, всё осталось на месте.".to_string()
+        };
+        let trace =
+            self.trace_store
+                .add_entry(&consent.task_id, 0, "command_output", &output, None);
+        if let Err(e) = trace.await {
+            tracing::warn!("runtime: итог согласованного вызова не в трассе: {e}");
+        }
+        let call = consent.call.to_string();
+        let step = NewMessage {
+            body: &format!("{name} {arguments}"),
+            hidden: &output,
+            by_agent: true,
+            tool_call: Some(&call),
+            ..Default::default()
+        };
+        let sent = self
+            .chat_store
+            .send_message(job.chat_id, job.author_id, step);
+        let step = sent.await.ok().flatten()?;
+        self.centrifuge
+            .publish_message(&self.chat_store, &step)
+            .await;
+        Some(step.id)
     }
 
     /// Сообщение агента в чат от имени его пользователя; None — чат его не

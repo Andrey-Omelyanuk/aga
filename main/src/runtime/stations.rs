@@ -49,7 +49,8 @@ use crate::chat::{StationAccess, StationError, Workstation};
 use crate::platform::{Actor, Project, ProjectAction};
 use crate::scope::{self, CoreAccess};
 use crate::workstation::{
-    executor_for_workstation, str_arg, BoxFuture, OnDrop, Placement, Stations, STATION_TOOLS,
+    agent_tool_specs, executor_for_pod, external_tool_specs, str_arg, BoxFuture, OnDrop, Placement,
+    Reply, Stations, STATION_TOOLS,
 };
 
 impl AgentRuntime {
@@ -61,6 +62,77 @@ impl AgentRuntime {
             .ok_or_else(|| {
                 format!("станция `{handle}` не найдена (список — инструмент stations)").into()
             })
+    }
+
+    /// Служебная команда на станции от root. `failed` — что не вышло: с этого
+    /// начинается причина для агента.
+    pub(super) async fn station_root(
+        &self,
+        ws: &Workstation,
+        command: &str,
+        failed: &str,
+    ) -> Result<(), BoxError> {
+        let executor = executor_for_pod(&ws.pod, &self.cluster);
+        let out = run_as(&executor, command, RunAs::Root)
+            .await
+            .map_err(|e| format!("{failed}: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        // Свою строку о коде выхода kubectl дописывает к причине.
+        let reason = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|line| !line.starts_with("command terminated with exit code"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Err(format!("{failed}: {}", reason.trim()).into())
+    }
+
+    /// Перезапустить станцию с её окружением: процессы останавливаются,
+    /// Docker станции поднимается заново, файлы и папки остаются. Ждёт конца
+    /// перезапуска (до 90 с).
+    pub(super) async fn restart_station(
+        &self,
+        ws: &Workstation,
+        env: &[(String, String)],
+    ) -> Result<(), BoxError> {
+        self.station_root(
+            ws,
+            &scope::station_restart_command(env),
+            "перезапуск не запустился",
+        )
+        .await?;
+        let executor = executor_for_pod(&ws.pod, &self.cluster);
+        let done = format!("test -f {}", scope::RESTART_DONE);
+        for _ in 0..90 {
+            let ready = run_as(&executor, &done, RunAs::Root)
+                .await
+                .is_ok_and(|o| o.status.success());
+            if ready {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        Err("станция не поднялась после перезапуска за 90 с".into())
+    }
+
+    /// Правка проекта — в его историю, от имени пользователя агента `user_id`. Сбой
+    /// записи сделанного не отменяет.
+    pub(super) async fn log_project(
+        &self,
+        user_id: i64,
+        project: i64,
+        action: ProjectAction,
+        detail: &str,
+    ) {
+        let actor = Actor {
+            id: user_id,
+            name: &self.user_name(user_id).await,
+        };
+        let store = &self.platform;
+        if let Err(e) = store.log_project(project, action, detail, actor).await {
+            tracing::warn!("история проекта {project}: {e}");
+        }
     }
 
     pub(super) fn stations_for(
@@ -85,7 +157,7 @@ pub(super) struct RuntimeStations {
     pub(super) runtime: AgentRuntime,
     /// Пользователь, которого обслуживает агент: от его имени выдаются и
     /// отзываются папки станции.
-    user_id: i64,
+    pub(super) user_id: i64,
     /// Чат, где агент работает: по нему — проект для переменных и секретов.
     chat_id: i64,
     /// Агент-админ: root на станциях своих команд и управление доступом к папкам.
@@ -136,57 +208,12 @@ impl RuntimeStations {
         }
     }
 
-    /// Служебная команда на станции от root. `failed` — что не вышло: с этого
-    /// начинается причина для агента.
-    async fn root(&self, ws_id: i64, command: &str, failed: &str) -> Result<(), BoxError> {
-        let executor = executor_for_workstation(ws_id, &self.runtime.cluster);
-        let out = run_as(&executor, command, RunAs::Root)
-            .await
-            .map_err(|e| format!("{failed}: {e}"))?;
-        if out.status.success() {
-            return Ok(());
-        }
-        // Свою строку о коде выхода kubectl дописывает к причине.
-        let reason = String::from_utf8_lossy(&out.stderr)
-            .lines()
-            .filter(|line| !line.starts_with("command terminated with exit code"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        Err(format!("{failed}: {}", reason.trim()).into())
-    }
-
     /// Записать окружение станции на сам под (без перезапуска).
-    async fn write_env(&self, ws_id: i64, env: &[(String, String)]) -> Result<(), BoxError> {
-        self.root(
-            ws_id,
-            &scope::station_env_command(env),
-            "окружение станции не записано",
-        )
-        .await
-    }
-
-    /// Перезапустить станцию с её окружением: процессы останавливаются,
-    /// Docker станции поднимается заново, файлы и папки остаются. Ждёт конца
-    /// перезапуска (до 90 с).
-    async fn restart(&self, ws_id: i64, env: &[(String, String)]) -> Result<(), BoxError> {
-        self.root(
-            ws_id,
-            &scope::station_restart_command(env),
-            "перезапуск не запустился",
-        )
-        .await?;
-        let executor = executor_for_workstation(ws_id, &self.runtime.cluster);
-        let done = format!("test -f {}", scope::RESTART_DONE);
-        for _ in 0..90 {
-            let ready = run_as(&executor, &done, RunAs::Root)
-                .await
-                .is_ok_and(|o| o.status.success());
-            if ready {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        Err("станция не поднялась после перезапуска за 90 с".into())
+    async fn write_env(&self, ws: &Workstation, env: &[(String, String)]) -> Result<(), BoxError> {
+        let command = scope::station_env_command(env);
+        self.runtime
+            .station_root(ws, &command, "окружение станции не записано")
+            .await
     }
 
     /// Доступ команды к ресурсам ядра от имени пользователя агента: токен на
@@ -307,19 +334,6 @@ impl RuntimeStations {
         Ok(project.ok_or("проекта чата нет")?)
     }
 
-    /// Правка проекта — в его историю, от имени пользователя агента. Сбой
-    /// записи сделанного не отменяет.
-    pub(super) async fn log_project(&self, project: i64, action: ProjectAction, detail: &str) {
-        let actor = Actor {
-            id: self.user_id,
-            name: &self.runtime.user_name(self.user_id).await,
-        };
-        let store = &self.runtime.platform;
-        if let Err(e) = store.log_project(project, action, detail, actor).await {
-            tracing::warn!("история проекта {project}: {e}");
-        }
-    }
-
     async fn placement_for(
         &self,
         ws: &Workstation,
@@ -328,7 +342,7 @@ impl RuntimeStations {
         let (core, revoke) = self.core_access().await?;
         let secrets = self.runtime.chat_store.station_secret_values(ws.id).await;
         Ok(Placement {
-            executor: executor_for_workstation(ws.id, &self.runtime.cluster),
+            executor: executor_for_pod(&ws.pod, &self.runtime.cluster),
             access,
             core,
             revoke,
@@ -480,12 +494,13 @@ impl RuntimeStations {
         self.only_team_member(ws, user_id, agent).await?;
         let folder =
             scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
-        self.root(
-            ws.id,
-            &scope::grant_folder_command(user_id, &folder),
-            &format!("{name}: доступ не выдан"),
-        )
-        .await?;
+        self.runtime
+            .station_root(
+                ws,
+                &scope::grant_folder_command(user_id, &folder),
+                &format!("{name}: доступ не выдан"),
+            )
+            .await?;
         self.runtime
             .chat_store
             .grant_folder(ws.id, user_id, &folder)
@@ -522,12 +537,13 @@ impl RuntimeStations {
                  к ней доступ остался."
             ));
         }
-        self.root(
-            ws.id,
-            &scope::revoke_folder_command(user_id, &folder),
-            &format!("{name}: доступ отозван, но права на самой станции не сняты"),
-        )
-        .await?;
+        self.runtime
+            .station_root(
+                ws,
+                &scope::revoke_folder_command(user_id, &folder),
+                &format!("{name}: доступ отозван, но права на самой станции не сняты"),
+            )
+            .await?;
         Ok(format!(
             "Доступ @{agent} к папке {folder} станции {name} отозван, его процессы на станции \
              остановлены."
@@ -571,7 +587,7 @@ impl RuntimeStations {
             .await
             .map_err(|e| format!("{name}: {e}"))?;
         let env = store.station_env(ws.id).await?;
-        self.write_env(ws.id, &env).await?;
+        self.write_env(ws, &env).await?;
         let note = self
             .replaced_note(replaced.map(|p| (var, p)).as_slice())
             .await;
@@ -588,7 +604,7 @@ impl RuntimeStations {
         let (deleted, note) = self.refresh_env(ws.id).await?;
         let mut env = store.station_env(ws.id).await?;
         env.retain(|(var, _)| !deleted.contains(var));
-        self.restart(ws.id, &env).await?;
+        self.runtime.restart_station(ws, &env).await?;
         // Только после перезапуска: до него удалённый секрет ещё на станции и
         // в выводе команд должен закрываться `***`.
         for var in &deleted {
@@ -661,15 +677,20 @@ impl Stations for RuntimeStations {
         Box::pin(async move { this.stdio_place().await.map_err(|e| e.to_string()) })
     }
 
-    fn is_admin(&self) -> bool {
-        self.is_admin
+    /// О внешнем репозитории знает только агент-админ.
+    fn tools(&self) -> Vec<Value> {
+        let mut specs = agent_tool_specs();
+        if self.is_admin {
+            specs.extend(external_tool_specs());
+        }
+        specs
     }
 
-    fn call(&self, tool: String, args: Value) -> BoxFuture<String> {
+    fn call(&self, tool: String, args: Value) -> BoxFuture<Reply> {
         let this = self.clone();
         Box::pin(async move {
             let done = this.run_tool(&tool, &args).await;
-            done.unwrap_or_else(|e| format!("Отказ: {e}"))
+            Reply::Text(done.unwrap_or_else(|e| format!("Отказ: {e}")))
         })
     }
 }

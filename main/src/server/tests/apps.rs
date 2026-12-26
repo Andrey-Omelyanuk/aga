@@ -38,6 +38,10 @@ async fn silent_port() -> u16 {
 }
 
 async fn publish(state: &AppState, project_id: i64, name: &str, port: u16) -> Published {
+    let stations = &state.chat_store;
+    if stations.get_workstation(1).await.unwrap().is_none() {
+        stations.create_workstation("ws-1").await.unwrap();
+    }
     let app = Publication {
         name: name.into(),
         project_id,

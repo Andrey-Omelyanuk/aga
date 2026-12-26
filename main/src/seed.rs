@@ -18,6 +18,8 @@
 //!   люди по ним снимают, `director` собирает из отрезков монтажный план,
 //!   `editor` — ролик; `studio-ops` — агент-админ. Пары на `ollama` у неё нет:
 //!   маленькой модели такая работа не по силам.
+//! - **Суперадмин кластера** — бот `superadmin` (`opencode-go`) вне команд:
+//!   говорит с ним bob в закрытом чате.
 //! - **Проекты**, по одному на команду, код — в git ядра: `site` (ollama) —
 //!   одна страница без сборки, `tasks` (opencode) — список задач на Rust, SQLite
 //!   и React (`seed/site/`, `seed/tasks/`). В `tasks` есть ветка
@@ -150,6 +152,9 @@ const DUE_DATE: &[(&str, &str, &str)] = &[
         include_str!("../seed/due-date-form.patch"),
     ),
 ];
+
+/// Бот — суперадмин кластера.
+const SUPERADMIN: &str = "superadmin";
 
 /// Папка проекта на станции, выданная обычным ботам её команды.
 const PROJECT_FOLDER: &str = "/work/project";
@@ -472,6 +477,22 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("агент alice: {e:?}"))?;
     chat.grant_folder(ws2.id, alice, PROJECT_FOLDER).await?;
 
+    // --- Суперадмин кластера: ни в одной команде, отвечает bob в закрытом чате.
+    let superadmin = chat.create_bot(SUPERADMIN).await?;
+    let superadmin = platform
+        .create_agent(&AgentSpec {
+            user_id: superadmin,
+            description: "Отвечай коротко и по делу: что было, что сделал, что стало.".into(),
+            max_iterations: 40,
+            llm_id: Some(opencode),
+            skills: vec![],
+            mcp: vec![],
+            enabled: true,
+        })
+        .await
+        .map_err(|e| format!("агент {SUPERADMIN}: {e:?}"))?;
+    platform.set_superadmin(superadmin, true).await?;
+
     // --- Проекты. Внешний адрес site — пример, без ключа.
     let site = platform.create_project("site", ollama_team).await?;
     let tasks = platform.create_project("tasks", opencode_team).await?;
@@ -744,6 +765,24 @@ mod tests {
 
     fn skill(name: &str) -> &'static str {
         SKILLS.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    #[tokio::test]
+    async fn seeded_superadmin_is_a_bot_outside_teams() {
+        let dir = crate::testing::temp_path("aga-seed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trace.db").display().to_string();
+        seed(&path).await.unwrap();
+        let store = PlatformStore::new(&path).await.unwrap();
+        let chat = ChatStore::new(&path).await.unwrap();
+        let agent = store.superadmin().await.unwrap().unwrap();
+        let user = chat.get_user(agent.user_id).await.unwrap().unwrap();
+        assert_eq!(
+            (user.name.as_str(), user.kind.as_str()),
+            (SUPERADMIN, "bot")
+        );
+        let teams = store.list_teams().await.unwrap();
+        assert!(teams.iter().all(|t| !t.members.contains(&user.id)));
     }
 
     /// Команда studio: сценарист, режиссёр, монтажёр и свой админ станций —

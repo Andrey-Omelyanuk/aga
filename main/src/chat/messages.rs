@@ -112,6 +112,23 @@ impl ChatStore {
         Ok(origins.iter().take_while(|o| *o == "agent").count() as i64)
     }
 
+    /// Реплика чата прямо перед сообщением `before` (шаги не в счёт).
+    pub async fn previous_message(
+        &self,
+        chat_id: i64,
+        before: i64,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT id FROM messages WHERE chat_id = ? AND id < ? AND kind != ? \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(chat_id)
+        .bind(before)
+        .bind(KIND_STEP)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
     /// id сообщений новее `after` по возрастанию (не больше `limit`): догрузка
     /// событий, пропущенных агент-рантаймом, пока он был отключён от Centrifugo.
     pub async fn message_ids_after(&self, after: i64, limit: i64) -> Result<Vec<i64>, sqlx::Error> {

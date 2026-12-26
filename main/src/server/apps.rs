@@ -90,7 +90,9 @@ fn page(status: StatusCode, text: &str) -> Response {
 }
 
 async fn connect(state: &AppState, app: &Publication) -> Result<TcpStream, BoxError> {
-    let host = (state.station_host)(&state.cluster, app.workstation_id);
+    let station = state.chat_store.get_workstation(app.workstation_id).await?;
+    let pod = station.ok_or("станции публикации нет")?.pod;
+    let host = (state.station_host)(&state.cluster, &pod);
     let connecting = TcpStream::connect((host.as_str(), app.port));
     Ok(tokio::time::timeout(CONNECT_TIMEOUT, connecting).await??)
 }

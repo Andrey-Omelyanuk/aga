@@ -1,7 +1,7 @@
 //! Станции: агент-админ, папки, окружение.
 
 use super::*;
-use crate::workstation::Stations;
+use crate::workstation::{Reply, Stations};
 
 pub(super) fn st(id: i64) -> String {
     format!("ws-{id}")
@@ -11,6 +11,14 @@ pub(super) async fn ready_station(chat: &ChatStore, name: &str) -> i64 {
     let ws = chat.create_workstation(name).await.unwrap();
     chat.set_workstation_state(ws.id, "ready").await.unwrap();
     ws.id
+}
+
+/// Ответ инструмента, который согласия не ждёт.
+pub(super) fn text(reply: Reply) -> String {
+    match reply {
+        Reply::Text(text) => text,
+        Reply::Confirm(question) => panic!("ждёт согласия: {question}"),
+    }
 }
 
 const RESTART: &str = "/usr/local/bin/aga-restart";
@@ -47,13 +55,13 @@ impl Stand {
     /// Инструмент станций, который вызвал агент-админ alice в чате сессии.
     pub(super) async fn admin(&self, tool: &str, args: Value) -> String {
         let stations = self.runtime.stations_for(self.alice, self.chat_id, true);
-        stations.call(tool.to_string(), args).await
+        text(stations.call(tool.to_string(), args).await)
     }
 
     /// То же от обычного агента пользователя `user`.
     pub(super) async fn ordinary(&self, user: i64, tool: &str, args: Value) -> String {
         let stations = self.runtime.stations_for(user, self.chat_id, false);
-        stations.call(tool.to_string(), args).await
+        text(stations.call(tool.to_string(), args).await)
     }
 
     /// Место команды обычного агента пользователя `user` на станции.

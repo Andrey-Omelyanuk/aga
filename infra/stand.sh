@@ -9,7 +9,7 @@
 #   seed        сбросить БД стенда и залить тестовый набор
 #   list        стенды кластера
 #   ps          поды стенда
-#   logs        логи ядра и агент-рантайма
+#   logs        логи ядра, агент-рантайма и суперадмина
 #   front-dev   vite с хоста вместо собранного фронта на адресе стенда (Ctrl+C —
 #               вернуть обратно)
 #   llm-up      маленькая LLM (ollama), одна на все стенды; llm-down — остановить
@@ -30,13 +30,13 @@ wait_ready() {
   [ "$rc" = 0 ] || { k get pods; die "стенд '$STAND' не поднялся"; }
 }
 
-# Поместится ли ещё один стенд в лимит inotify (см. lib.sh): 16 контейнеров
+# Поместится ли ещё один стенд в лимит inotify (см. lib.sh): 18 контейнеров
 # стенда поверх уже запущенных и около 48 у Kubernetes и системы.
 check_inotify() {
   [ -z "$(k get pods -o name 2>/dev/null)" ] || return 0
   local running
   running="$(docker exec "$CLUSTER" docker ps -q | wc -l)"
-  [ $((running + 16 + 48)) -le "$(inotify_limit)" ] \
+  [ $((running + 18 + 48)) -le "$(inotify_limit)" ] \
     || die "ещё один стенд не поместится в лимит inotify ($(inotify_limit)): остановите лишний (make stands, make down STAND=…) или $(inotify_help)"
 }
 
@@ -58,6 +58,7 @@ delete() {
   need_stand
   confirm "Удалит стенд '$STAND' ($NS) с БД, файлами, git проектов и станциями."
   kubectl delete namespace "$NS"
+  drop_cluster_access
 }
 
 reset() {
@@ -67,14 +68,18 @@ reset() {
   up
 }
 
-# Сид стирает всю БД стенда, --yes — подтверждение для ядра. Рантайм отвечает на
-# сообщения новее своей отметки старта — без перезапуска принял бы за них
+# Сид стирает всю БД стенда, --yes — подтверждение для ядра. Рантаймы отвечают на
+# сообщения новее своей отметки старта — без перезапуска приняли бы за них
 # переписку сида.
 seed() {
   need_stand
   k exec deploy/aga-core -c aga -- /app/aga seed --yes
-  k rollout restart deploy/aga-agent >/dev/null
+  k rollout restart deploy/aga-agent deploy/aga-superadmin >/dev/null
   k rollout status deploy/aga-agent --timeout=300s >/dev/null
+  k rollout status deploy/aga-superadmin --timeout=300s >/dev/null
+  local created
+  created="$(k get statefulset -l aga/station -o jsonpath='{.items[*].metadata.name}')"
+  [ -z "$created" ] || echo "==> в кластере остались станции, созданные суперадмином, а записей о них больше нет: $created. create_station вернёт их под теми же номерами"
 }
 
 list() {
@@ -91,7 +96,7 @@ list() {
 }
 
 ps() { need_stand; k get pods -o wide; }
-logs() { need_stand; k logs -f --prefix --tail=100 -l 'app in (aga-core, aga-agent)' --all-containers; }
+logs() { need_stand; k logs -f --prefix --tail=100 -l 'app in (aga-core, aga-agent, aga-superadmin)' --all-containers; }
 
 front_backend() {
   k patch ingress aga --type=json \

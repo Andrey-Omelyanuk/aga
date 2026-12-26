@@ -1,0 +1,95 @@
+# Две учётки суперадмина кластера, обе — только в namespace своего стенда; весь
+# кластер открывает 13-rbac-superadmin-cluster.yaml.
+#
+# aga-cluster — оболочка, где идут команды модели: полный доступ, кроме
+# удаления данных. Тома, StatefulSet, секреты, namespace и ресурсы чужих
+# операторов (базы) она удалить не может — запрещает сам API кластера, а не
+# разбор текста команд. Это защита от ошибки, не граница: создать под с чужой
+# учёткой или стереть файлы внутри пода оболочка может.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aga-cluster
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aga-cluster
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # Удалить можно то, что поднимается заново из описания.
+  - apiGroups: [""]
+    resources: ["pods", "services", "endpoints", "configmaps", "events", "serviceaccounts"]
+    verbs: ["delete", "deletecollection"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "daemonsets"]
+    verbs: ["delete", "deletecollection"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["delete", "deletecollection"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "networkpolicies"]
+    verbs: ["delete", "deletecollection"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["delete", "deletecollection"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["delete", "deletecollection"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["delete", "deletecollection"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["delete", "deletecollection"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aga-cluster
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aga-cluster
+subjects:
+  - kind: ServiceAccount
+    name: aga-cluster
+    namespace: __NS__
+---
+# aga-superadmin — его рантайм (`aga superadmin`): создаёт станции и удаляет то,
+# на что согласился суперпользователь. Модель под этой учёткой команд не
+# выполняет.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aga-superadmin
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aga-superadmin
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aga-superadmin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aga-superadmin
+subjects:
+  - kind: ServiceAccount
+    name: aga-superadmin
+    namespace: __NS__

@@ -2,11 +2,10 @@
 
 use serde_json::{json, Value};
 
-use super::actions::{start_thread_spec, tool_specs};
+use super::actions::{ask_human_spec, spec_name, start_thread_spec};
 use super::output::for_model;
 use super::{Agent, BoxError, Step, Turn};
 use crate::mcp::{self, McpClient};
-use crate::workstation::{external_tool_specs, station_tool_specs};
 
 /// MCP-инструмент прогона: клиент сервера, имя у сервера и имя для LLM.
 pub(super) struct McpTool {
@@ -24,8 +23,8 @@ pub(super) struct McpSession {
     pub(super) tools: Vec<McpTool>,
     /// Доступен ли встроенный `start_thread` (агент запущен из чата).
     pub(super) start_thread: bool,
-    /// Доступны ли инструменты внешнего репозитория (агент-админ).
-    pub(super) external: bool,
+    /// Инструменты станций этого агента (`Stations::tools`).
+    pub(super) station_tools: Vec<Value>,
 }
 
 impl Agent {
@@ -33,13 +32,15 @@ impl Agent {
     /// сервер не валит прогон: ошибка — в трассу и пояснением в чат, агент
     /// работает без его инструментов.
     pub(super) async fn connect_mcp(&self, turn: &Turn<'_>) -> Result<McpSession, BoxError> {
-        let mut session = McpSession::default();
-        let builtin: Vec<String> = tool_specs()
-            .into_iter()
-            .chain(std::iter::once(start_thread_spec()))
-            .chain(station_tool_specs())
-            .chain(external_tool_specs())
-            .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+        let mut session = McpSession {
+            station_tools: self.stations.tools(),
+            start_thread: self.thread_starter.is_some(),
+            ..McpSession::default()
+        };
+        let builtin: Vec<String> = [ask_human_spec(), start_thread_spec()]
+            .iter()
+            .chain(&session.station_tools)
+            .map(|t| spec_name(t).to_string())
             .collect();
         let servers = &self.role_config.mcp_servers;
         // stdio-серверы агента живут на первой по номеру станции, где у него

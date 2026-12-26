@@ -105,7 +105,7 @@ pub struct AppState {
     /// Зона публикаций: хосты, по которым открываются приложения станций.
     pub apps_zone: crate::apps::Zone,
     /// Сетевой адрес станции (`Cluster::pod_host`); тесты подставляют свой.
-    pub station_host: fn(&Cluster, i64) -> String,
+    pub station_host: fn(&Cluster, &str) -> String,
 }
 
 /// Ключ из запроса правки: не задан (`null`/нет поля) — оставить прежний,

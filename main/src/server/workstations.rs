@@ -65,9 +65,9 @@ pub(super) async fn list_workstations(
 
 /// Исполнитель команд станции; нет её — 404.
 async fn station(state: &AppState, id: i64) -> Result<crate::agent::Executor, AppError> {
-    state.chat_store.get_workstation(id).await.found()?;
-    Ok(crate::workstation::executor_for_workstation(
-        id,
+    let ws = state.chat_store.get_workstation(id).await.found()?;
+    Ok(crate::workstation::executor_for_pod(
+        &ws.pod,
         &state.cluster,
     ))
 }

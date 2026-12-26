@@ -11,9 +11,10 @@ use serde_json::Value;
 
 use super::stations::{required, station_handle, RuntimeStations};
 use crate::agent::{run_as, BoxError, RunAs};
+use crate::chat::Workstation;
 use crate::platform::{Project, ProjectAction, Publication, PublishError, Published};
 use crate::scope;
-use crate::workstation::executor_for_workstation;
+use crate::workstation::executor_for_pod;
 
 /// Порт из вызова: число или строка с числом.
 fn port_arg(args: &Value) -> Result<u16, String> {
@@ -28,7 +29,7 @@ fn port_arg(args: &Value) -> Result<u16, String> {
 }
 
 /// Где запущено приложение — для модели и истории: `ws-1:3001`.
-fn place(app: &Publication) -> String {
+pub(super) fn place(app: &Publication) -> String {
     format!("{}:{}", station_handle(app.workstation_id), app.port)
 }
 
@@ -76,7 +77,7 @@ impl RuntimeStations {
             workstation_id: ws.id,
             port,
         };
-        self.answers(&app).await?;
+        self.answers(&ws, &app).await?;
         let published = match self.runtime.platform.publish(&app, replace).await {
             Ok(published) => published,
             Err(PublishError::Taken(by)) => return Err(self.taken(&by, project.id).await),
@@ -168,8 +169,8 @@ impl RuntimeStations {
     }
 
     /// Приложение отвечает на своём порту — так, как его увидит ядро.
-    async fn answers(&self, app: &Publication) -> Result<(), BoxError> {
-        let executor = executor_for_workstation(app.workstation_id, &self.runtime.cluster);
+    async fn answers(&self, ws: &Workstation, app: &Publication) -> Result<(), BoxError> {
+        let executor = executor_for_pod(&ws.pod, &self.runtime.cluster);
         let check = scope::port_check_command(app.port);
         let out = run_as(&executor, &check, RunAs::Station)
             .await
@@ -194,6 +195,8 @@ impl RuntimeStations {
     /// Публикация — в историю проекта.
     async fn log_app(&self, project: i64, action: ProjectAction, app: &Publication) {
         let detail = format!("{} ({})", app.name, place(app));
-        self.log_project(project, action, &detail).await;
+        self.runtime
+            .log_project(self.user_id, project, action, &detail)
+            .await;
     }
 }

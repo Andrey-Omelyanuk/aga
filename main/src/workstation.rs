@@ -56,6 +56,16 @@ impl std::fmt::Debug for OnDrop {
     }
 }
 
+/// Чем кончился вызов инструмента станций.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    /// Результат (или отказ) — модели.
+    Text(String),
+    /// Дело начнётся только с согласия человека: вопрос уходит в чат, прогон
+    /// ждёт ответа. Выполнит его рантайм тем же вызовом, а не модель.
+    Confirm(String),
+}
+
 /// Станции агента. Реализует рантайм от имени пользователя, которого
 /// обслуживает агент.
 pub trait Stations: Send + Sync {
@@ -65,12 +75,12 @@ pub trait Stations: Send + Sync {
     /// Станция для stdio MCP-серверов агента: первая готовая станция, где
     /// агент работает; нет — причина.
     fn mcp_place(&self) -> BoxFuture<Result<Placement, String>>;
-    /// Агент-админ: ему, кроме `STATION_TOOLS`, доступны `EXTERNAL_TOOLS`.
-    fn is_admin(&self) -> bool {
-        false
+    /// Инструменты для модели (нативный режим): `shell` и управление станциями.
+    fn tools(&self) -> Vec<serde_json::Value> {
+        agent_tool_specs()
     }
-    /// Инструмент станций (`STATION_TOOLS`, `EXTERNAL_TOOLS`) → текст для модели.
-    fn call(&self, tool: String, args: serde_json::Value) -> BoxFuture<String>;
+    /// Вызов инструмента из `tools`, кроме `shell`.
+    fn call(&self, tool: String, args: serde_json::Value) -> BoxFuture<Reply>;
 }
 
 /// Инструменты станций (нативный режим). Инструменты выдачи доступа,
@@ -117,8 +127,35 @@ pub fn tool(
     })
 }
 
+const AGENT_SHELL: &str = "Выполнить команду bash на станции: доступна любая программа, которая \
+    там установлена. Агент-админ работает на станциях своих команд от root (cwd /work); обычный \
+    агент — в выданных ему папках от своего пользователя станции, без root.";
+
+/// Инструмент `shell`: `what` — где и от кого идут команды этого агента.
+pub fn shell_spec(what: &str, station: &str) -> serde_json::Value {
+    tool(
+        "shell",
+        &format!(
+            "{what} Каждый вызов — новый bash: cd и переменные прошлого не сохраняются. \
+             Возвращает stdout, stderr и код выхода."
+        ),
+        serde_json::json!({
+            "command": {"type": "string", "description": "Команда или скрипт bash"},
+            "station": {"type": "string", "description": station}
+        }),
+        &["command", "station"],
+    )
+}
+
+/// `shell` и инструменты станций агента чатов проектов.
+pub fn agent_tool_specs() -> Vec<serde_json::Value> {
+    let mut specs = vec![shell_spec(AGENT_SHELL, "Станция: ws-<номер>")];
+    specs.extend(station_tool_specs());
+    specs
+}
+
 /// Описания инструментов станций (OpenAI-compatible `tools`).
-pub fn station_tool_specs() -> Vec<serde_json::Value> {
+fn station_tool_specs() -> Vec<serde_json::Value> {
     let station = serde_json::json!({"type": "string", "description": "Станция: ws-<номер>"});
     vec![
         tool(
@@ -266,12 +303,13 @@ pub fn external_tool_specs() -> Vec<serde_json::Value> {
     ]
 }
 
-/// Способ исполнения команд на станции: `kubectl exec` в её под `ws-<id>`.
-pub fn executor_for_workstation(ws_id: i64, cluster: &Cluster) -> Executor {
+/// Способ исполнения команд в поде стенда (станции — `Workstation::pod`):
+/// `kubectl exec`.
+pub fn executor_for_pod(pod: &str, cluster: &Cluster) -> Executor {
     Executor::KubectlExec {
         kubectl: cluster.kubectl.clone(),
         namespace: cluster.namespace.clone(),
-        pod: cluster.pod_name(ws_id),
+        pod: pod.to_string(),
     }
 }
 
@@ -288,7 +326,7 @@ mod tests {
 
     #[test]
     fn workstation_executor_targets_its_pod() {
-        match executor_for_workstation(5, &cluster()) {
+        match executor_for_pod("ws-5", &cluster()) {
             Executor::KubectlExec { namespace, pod, .. } => {
                 assert_eq!(namespace, "aga");
                 assert_eq!(pod, "ws-5");

@@ -90,6 +90,14 @@ impl PlatformStore {
         Ok(removed > 0)
     }
 
+    /// Снять все публикации станции; возвращает снятые.
+    pub async fn unpublish_station(&self, id: i64) -> Result<Vec<Publication>, sqlx::Error> {
+        sqlx::query_as("DELETE FROM publications WHERE workstation_id = ? RETURNING *")
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+    }
+
     pub async fn publication(&self, name: &str) -> Result<Option<Publication>, sqlx::Error> {
         sqlx::query_as("SELECT * FROM publications WHERE name = ?")
             .bind(name)

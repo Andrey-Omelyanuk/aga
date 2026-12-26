@@ -104,6 +104,13 @@ CREATE TABLE IF NOT EXISTS station_teams (
     team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE
 );
 
+-- Под станции, которую создал суперадмин. Строки нет — станция стенда: её под
+-- называется `ws-<id>`.
+CREATE TABLE IF NOT EXISTS station_pods (
+    workstation_id INTEGER PRIMARY KEY REFERENCES workstations(id) ON DELETE CASCADE,
+    pod TEXT NOT NULL
+);
+
 -- Доступ обычного агента к папке в любом месте станции (с дочерними).
 CREATE TABLE IF NOT EXISTS workstation_folders (
     workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
@@ -383,6 +390,13 @@ CREATE TABLE IF NOT EXISTS human_requests (
     agent_name TEXT NOT NULL DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     answered_at DATETIME
+);
+
+-- Вызов инструмента, который ждёт согласия человека (`human_requests` — вопрос):
+-- выполнит его рантайм, а не модель. JSON `{"name", "arguments"}`.
+CREATE TABLE IF NOT EXISTS confirmations (
+    request_id TEXT PRIMARY KEY REFERENCES human_requests(id) ON DELETE CASCADE,
+    tool_call TEXT NOT NULL
 );
 
 -- Идущие прогоны: по ним чат показывает, кто сейчас работает.
