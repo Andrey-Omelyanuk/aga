@@ -546,6 +546,108 @@ fn common_prompt_tells_not_to_publish_what_was_asked_to_run() {
     assert!(prompt.contains("обычный агент просит его"), "{prompt}");
 }
 
+#[test]
+fn common_prompt_tells_not_to_ask_human_which_branch_or_station_to_use() {
+    assert!(
+        COMMON_PROMPT.contains("не спрашивай человека, какую ветку или станцию взять"),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_work_with_branch_or_station_human_named() {
+    assert!(
+        COMMON_PROMPT.contains("Человек сам назвал ветку или станцию — работай с ней"),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_finish_with_what_changed_for_user_and_offer_to_show() {
+    let prompt = COMMON_PROMPT;
+    assert!(
+        prompt.contains("напиши, что изменилось для пользователя"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("и предложи показать"), "{prompt}");
+    // Без @имени агента не позовут: человек должен увидеть, что писать.
+    assert!(prompt.contains("«@<твоё имя> покажи»"), "{prompt}");
+    assert!(prompt.contains("«@<твоё имя> принимаем»"), "{prompt}");
+}
+
+#[test]
+fn common_prompt_tells_to_send_result_of_this_chat_on_show() {
+    let prompt = COMMON_PROMPT;
+    assert!(
+        prompt.contains("«Покажи» — пришли результат работы этого чата: приложение — ссылкой"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("документ — файлом (`aga chat attach`)"),
+        "{prompt}"
+    );
+    // «Покажи» — тоже просьба опубликовать, иначе агент-админ откажет.
+    assert!(
+        prompt.contains("отдельной просьбой («опубликуй …», «покажи»)"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_merge_work_of_this_chat_into_main_version_on_accept() {
+    assert!(
+        COMMON_PROMPT.contains(
+            "принял работу этого чата: влей её в основную ветку проекта (`main`), запушь"
+        ),
+        "{COMMON_PROMPT}"
+    );
+}
+
+/// Кто пишет, человек или бот, агенту не говорят (`context.rs`), поэтому
+/// приёмка — это слово, которого боты сами не пишут.
+#[test]
+fn common_prompt_tells_approval_of_another_bot_is_not_acceptance() {
+    let prompt = COMMON_PROMPT;
+    assert!(
+        prompt.contains(
+            "Одобрение другого агента («можно показывать», «замечаний нет») — не приёмка"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("сам «принимаем» за людей не пиши"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_name_unfixed_important_review_remarks_before_acceptance() {
+    assert!(
+        COMMON_PROMPT
+            .contains("неисправленные важные замечания ревью — сначала назови их человеку"),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_resolve_conflicts_and_ask_human_only_how_program_should_work() {
+    assert!(
+        COMMON_PROMPT.contains(
+            "Конфликт при слиянии разреши сам; человека спроси, только если неясно, как должна \
+             работать программа"
+        ),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_ask_which_of_several_works_is_accepted_in_words_of_task() {
+    assert!(
+        COMMON_PROMPT.contains("неясно, какую принимают, — спроси, называя их словами задачи"),
+        "{COMMON_PROMPT}"
+    );
+}
+
 /// Имя без просьбы выбирает модель: инструмент его требует и объясняет, каким
 /// оно должно быть.
 #[test]

@@ -546,7 +546,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
              проверки: «завтра» или 2027-99-99 попадут в базу. Нужен ответ 400 и тест.\n\
              - мелочь, backend/src/lib.rs:159 — убрать срок нельзя: null в PATCH не \
              отличается от отсутствия поля.\n\n\
-             Сливать рано: сначала исправить проверку даты.",
+             Показывать рано: сначала исправить проверку даты.",
         ),
     ] {
         let sent = chat
@@ -585,7 +585,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         bob,
         NewMessage {
             hidden: &review_note,
-            .."После исправления посмотрю сам перед слиянием /review".into()
+            .."После исправления проверьте ещё раз /review и покажите, как работает".into()
         },
     )
     .await?;
@@ -906,6 +906,15 @@ mod tests {
         let skill = skill("video-edit");
         assert!(skill.contains("Правь план, а не `montage.py`"));
         assert!(skill.contains("новую версию пришли новым сообщением"));
+    }
+
+    #[test]
+    fn git_workflow_merges_into_main_only_work_accepted_by_human() {
+        let workflow = skill("git-workflow");
+        assert!(workflow.contains("В `main` вливай только работу, которую принял человек"));
+        assert!(!workflow.contains("В `main` не пушь"));
+        // Ревьюер говорит, готово ли к показу: слияние решает человек.
+        assert!(!skill("code-review").contains("можно сливать"));
     }
 
     /// Сценарии и планы коммитят боты, а автора git на станции не знает.
