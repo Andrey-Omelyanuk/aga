@@ -13,6 +13,7 @@ import {
   openProjectFolder,
   openSpace,
   openStep,
+  openTechDetails,
   openUser,
   replyTo,
   send,
@@ -156,7 +157,11 @@ test('projects: site keeps its git in core, a new project has none; only the adm
 
   const alice = await as(browser, 'alice');
   await alice.goto('/config/projects/1/git');
-  await expect(alice.getByTestId('project-1')).toContainText('/git/1.git');
+  // Участнику путь в ядре и ветки не показаны сразу, но доступны.
+  const path = alice.getByTestId('project-1').getByText('/git/1.git');
+  await expect(path).toBeHidden();
+  await openTechDetails(alice.getByTestId('project-1'));
+  await expect(path).toBeVisible();
   await expect(alice.getByRole('button', { name: 'Завести git' })).toHaveCount(0);
   await expect(alice.getByRole('button', { name: 'Отправить во внешний' })).toHaveCount(0);
 });
@@ -562,8 +567,11 @@ nohup setsid nc -lk -p 3001 -e /tmp/shop.sh >/dev/null 2>&1 </dev/null &`,
   const app = alice.getByTestId('project-app').filter({ hasText: 'shop-e2e' });
   await expect(app.getByRole('link')).toHaveAttribute('href', link);
   await expect(app).not.toContainText('не отвечает');
+  await expect(app).not.toContainText(`${WS}:3001`);
+  await expect(await openTechDetails(alice.getByTestId('project-apps'))).toContainText(`${WS}:3001`);
   await alice.goto('/config/projects/1/history');
   await expect(alice.getByTestId('project-history')).toContainText('@alice: опубликовал приложение shop-e2e');
+  await expect(alice.getByTestId('project-history')).not.toContainText(`${WS}:3001`);
 
   await inSession(bob);
   await send(bob, '@alice сними магазин');

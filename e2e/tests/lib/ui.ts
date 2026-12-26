@@ -123,6 +123,14 @@ export async function openChat(page: Page, chat: { project: string; title: strin
   await expect(composer(page)).toBeVisible();
 }
 
+/** Раскрыть «Технические детали»: ветки и станции у участника свёрнуты. */
+export async function openTechDetails(within: Page | Locator): Promise<Locator> {
+  const details = within.getByTestId('tech-details');
+  await expect(details).not.toHaveAttribute('open', /.*/);
+  await details.locator('summary').click();
+  return details;
+}
+
 /** Станция на странице Spaces: выбрать в списке, вернуть её детали. Станция
  *  `ws-1` в интерфейсе называется `space-1`. */
 export async function openSpace(page: Page, ws = 'ws-1'): Promise<Locator> {

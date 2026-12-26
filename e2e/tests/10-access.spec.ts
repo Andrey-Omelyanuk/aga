@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { as, loginViaLocal, openSpace, profileLink } from './lib/ui';
+import { as, loginViaLocal, openSpace, openTechDetails, profileLink } from './lib/ui';
 
 // Доступ и сессия входа в браузере: роль из БД ограничивает действия,
 // просроченный токен обновляется молча, выход возвращает на экран входа.
@@ -16,6 +16,23 @@ test('stations are read-only: neither participant nor admin gets station control
   const bobWs1 = await openSpace(bob);
   await expect(bobWs1).toContainText('site');
   await expect(bobWs1.getByRole('button')).toHaveCount(0);
+});
+
+test('settings: a participant starts with projects and finds Spaces in the technical details, the admin sees them at once', async ({ browser }) => {
+  const alice = await as(browser, 'alice');
+  await alice.goto('/settings');
+  await expect(alice).toHaveURL(/\/config\/projects/);
+  const spaces = alice.getByRole('link', { name: 'Spaces' });
+  await expect(spaces).toBeHidden();
+  await openTechDetails(alice.getByTestId('sidebar'));
+  await spaces.click();
+  await expect(alice).toHaveURL(/\/spaces/);
+  await expect(alice.locator('[data-testid^="station-"]').first()).toBeVisible();
+
+  const bob = await as(browser, 'bob');
+  await bob.goto('/settings');
+  await expect(bob).toHaveURL(/\/spaces/);
+  await expect(bob.getByRole('link', { name: 'Spaces' })).toBeVisible();
 });
 
 test('expired access token is refreshed silently — no login screen', async ({ browser }) => {
