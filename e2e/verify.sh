@@ -118,7 +118,8 @@ if [ "$whole" = 1 ]; then
 else
   for who in shell runtime; do
     refuse "$who: соседние стенды закрыты" "$who" kubectl auth can-i get pods -n default
-    refuse "$who: ресурсы кластера закрыты" "$who" kubectl auth can-i get nodes
+    # Запросом, а не can-i: тот проверил бы узлы внутри namespace и ошибся.
+    refuse "$who: ресурсы кластера закрыты" "$who" kubectl get nodes
   done
 fi
 

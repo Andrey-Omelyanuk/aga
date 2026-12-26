@@ -36,7 +36,7 @@ export function agentReply(page: Page, text?: string | RegExp, author = 'alice')
 
 /** Раскрыть последний блок шагов агента и вернуть шаг с этим текстом
  *  (команда — в заголовке шага, вывод — внутри). */
-export async function openStep(page: Page, text: string, author: UserName = 'alice'): Promise<Locator> {
+export async function openStep(page: Page, text: string, author = 'alice'): Promise<Locator> {
   const step = page.locator(`[data-testid="step"][data-author="${author}"]`).filter({ hasText: text }).last();
   await expect(step).toBeAttached({ timeout: 2 * 60_000 });
   await step.locator('xpath=..').locator('> summary').click();
@@ -136,4 +136,21 @@ export async function send(page: Page, body: string) {
   await composer(page).getByRole('textbox').fill(body);
   await composer(page).getByRole('button', { name: 'Отправить' }).click();
   await expect(messages(page, body)).toBeVisible();
+}
+
+/** Строка пользователя в левом списке страницы «Users». */
+export function userRow(page: Page, name: string) {
+  return page.getByTestId('user').filter({ hasText: new RegExp(`\\b${name}\\b`) });
+}
+
+/** Детали выбранного пользователя справа. */
+export function userDetails(page: Page) {
+  return page.locator('[data-testid^="user-details-"]');
+}
+
+/** Открыть пользователя на странице «Users» (агент настраивается в его деталях). */
+export async function openUser(page: Page, name: string) {
+  await page.goto('/config/users');
+  await userRow(page, name).click();
+  return userDetails(page);
 }

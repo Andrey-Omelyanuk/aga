@@ -13,10 +13,13 @@ import {
   openProjectFolder,
   openSpace,
   openStep,
+  openUser,
   replyTo,
   send,
   sidebar,
   threadLink,
+  userDetails,
+  userRow,
 } from './lib/ui';
 
 // Рабочий цикл агентов через веб-клиент: alice и bob — два браузера на одном
@@ -38,23 +41,6 @@ function fixture(name: string): any {
 async function inSession(page: Page) {
   test.skip(!chatPath, 'нет сессии из первого шага');
   await page.goto(chatPath);
-}
-
-/** Строка пользователя в левом списке страницы «Users». */
-function userRow(page: Page, name: string) {
-  return page.getByTestId('user').filter({ hasText: new RegExp(`\\b${name}\\b`) });
-}
-
-/** Детали выбранного пользователя справа. */
-function userDetails(page: Page) {
-  return page.locator('[data-testid^="user-details-"]');
-}
-
-/** Открыть пользователя на странице «Users» (агент настраивается в его деталях). */
-async function openUser(page: Page, name: string) {
-  await page.goto('/config/users');
-  await userRow(page, name).click();
-  return userDetails(page);
 }
 
 /** Строка команды в левом списке страницы «Teams». */

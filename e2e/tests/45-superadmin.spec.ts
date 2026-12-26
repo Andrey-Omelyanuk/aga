@@ -1,0 +1,92 @@
+import { expect, test, type Page } from '@playwright/test';
+import { api, workloads } from './lib/stand';
+import { agentReply, as, chatRow, composer, openSpace, openStep, openUser, send, sidebar } from './lib/ui';
+
+// Суперадмин кластера: bob (суперпользователь) просит его в закрытом чате, и он
+// меняет настоящий кластер — своим процессом (`aga superadmin`) и под своей
+// учёткой. Проверяем то, чего нет в тестах ядра: кнопку, чужой браузер, права
+// подов и станцию, которая правда поднялась. Нужно подключение e2e-mock из
+// 40-agent-cycle: настоящая модель сида здесь ни к чему.
+test.describe.configure({ mode: 'serial' });
+
+const BOT = 'superadmin';
+let chatPath = '';
+let station = '';
+
+const reply = (page: Page, text: string | RegExp) => agentReply(page, text, BOT).last();
+/** Ответ на вопрос в закрытом чате. Не `send`: «да» есть внутри других реплик. */
+async function say(page: Page, word: string) {
+  await composer(page).getByRole('textbox').fill(word);
+  await composer(page).getByRole('button', { name: 'Отправить' }).click();
+}
+/** Станция в списке страницы Spaces. */
+const inList = (page: Page) =>
+  page.locator('[data-testid^="station-"]').filter({ hasText: station.replace('ws-', 'space-') });
+
+test('superadmin: bob points it at the mock LLM; alice cannot appoint one', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  const details = await openUser(bob, BOT);
+  await expect(details).toContainText('суперадмин');
+  await details.getByLabel('Подключение к LLM').selectOption({ label: 'e2e-mock' });
+  await details.getByRole('button', { name: 'Сохранить агента' }).click();
+  await expect(bob.getByText('Агент сохранён').last()).toBeVisible();
+
+  const alice = await as(browser, 'alice');
+  const seen = await openUser(alice, BOT);
+  await expect(seen).toContainText('суперадмин');
+  await expect(seen.getByRole('button', { name: /суперадмин/i })).toHaveCount(0);
+});
+
+test('private chat: bob runs a command in the cluster, alice sees nothing of it', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await bob.goto('/chat');
+  await sidebar(bob).getByRole('button', { name: 'Чат с суперадмином' }).click();
+  await expect(bob).toHaveURL(/\/chat\/\d+/);
+  chatPath = new URL(bob.url()).pathname;
+
+  await send(bob, 'покажи поды стенда');
+  await expect(reply(bob, /Готово \(e2e mock\).*pod\/ws-1/s)).toBeVisible({ timeout: 2 * 60_000 });
+  await openStep(bob, 'cluster$ kubectl get pods -o name', BOT);
+
+  // Чужой браузер: чата нет в списке, по ссылке он не открывается.
+  const alice = await as(browser, 'alice');
+  await alice.goto('/chat');
+  await expect(sidebar(alice).getByRole('button', { name: 'Новый чат' })).toBeVisible();
+  await expect(sidebar(alice).getByRole('button', { name: 'Чат с суперадмином' })).toHaveCount(0);
+  await expect(chatRow(alice, 'покажи поды стенда')).toHaveCount(0);
+  await alice.goto(chatPath);
+  await expect(alice.getByText('покажи поды стенда')).toHaveCount(0);
+  await expect(composer(alice)).toHaveCount(0);
+});
+
+test('station: created for a team on request, deleted only after «да»', async ({ browser }) => {
+  test.skip(!chatPath, 'нет закрытого чата из прошлого шага');
+  const bob = await as(browser, 'bob');
+  await bob.goto(chatPath);
+
+  await send(bob, 'создай станцию для команды ollama');
+  const created = reply(bob, /Станция ws-\d+ готова/);
+  await expect(created).toBeVisible({ timeout: 6 * 60_000 });
+  station = (await created.innerText()).match(/ws-\d+/)![0];
+  await expect(await openSpace(bob, station)).toContainText('ollama');
+  expect(workloads()).toContain(`statefulset.apps/${station}`);
+
+  // Без согласия станция на месте.
+  await bob.goto(chatPath);
+  await send(bob, `удали станцию ${station}`);
+  await expect(reply(bob, `Удалить станцию ${station}`)).toBeVisible({ timeout: 2 * 60_000 });
+  await say(bob, 'нет');
+  await expect(reply(bob, /Не выполнено/)).toBeVisible({ timeout: 2 * 60_000 });
+  const ids = async () => (await api<{ id: number }[]>('bob', 'GET', '/workstations')).map((w) => `ws-${w.id}`);
+  expect(await ids()).toContain(station);
+
+  // Согласие — «да» следующим сообщением.
+  await send(bob, `удали станцию ${station} всё-таки`);
+  await expect(agentReply(bob, `Удалить станцию ${station}`, BOT)).toHaveCount(2, { timeout: 2 * 60_000 });
+  await say(bob, 'да');
+  await expect(reply(bob, `Станция ${station} удалена вместе с томом`)).toBeVisible({ timeout: 5 * 60_000 });
+  await bob.goto('/spaces');
+  await expect(bob.locator('[data-testid^="station-"]').first()).toBeVisible();
+  await expect(inList(bob)).toHaveCount(0);
+  expect(workloads()).not.toContain(station);
+});

@@ -72,3 +72,6 @@ export function start(workload: string): void {
 /** Команда на станции от root — подготовка и проверка мимо агентов. */
 export const onStation = (station: string, command: string) =>
   kubectl('exec', station, '--', 'sh', '-c', command);
+
+/** Наборы и тома стенда — мимо aga: что на самом деле есть в кластере. */
+export const workloads = () => kubectl('get', 'statefulset,pvc', '-o', 'name');

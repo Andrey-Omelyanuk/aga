@@ -19,6 +19,9 @@
 //   «покажи окружение»     → shell: echo переменной и секрета проекта;
 //   «сделай ролик»         → shell: скачать фото, приложенные к сообщению, и прислать в чат clip.webm;
 //   «запусти curl»         → shell: curl … (нет в списке инструментов — отказ);
+//   «покажи поды»          → shell в кластере (суперадмин): kubectl get pods;
+//   «создай станцию»       → create_station e2e-lab для команды ollama;
+//   «удали станцию»        → delete_station (вопрос «да/нет» задаёт aga);
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
 //   иначе                  → финал «Готово (e2e mock): <текст без @>».
 //
@@ -69,6 +72,9 @@ const TOOLS = [
   ['забери файл', (st) => shell(st, 'aga files get project:docs/e2e.md - && echo e2e-bob > /tmp/bob.md && aga files put /tmp/bob.md project:docs/bob.md')],
   ['сделай ролик', makeClip],
   ['запиши файл', (st) => shell(st, 'echo bob-wrote > /work/project/bob.txt && cat /work/project/bob.txt && id -un')],
+  ['покажи поды', () => shell('cluster', 'kubectl get pods -o name')],
+  ['создай станцию', () => call('create_station', { name: 'e2e-lab', team: 'ollama' })],
+  ['удали станцию', (st) => call('delete_station', { station: st })],
   ['покажи окружение', (st) => shell(st, 'echo "mode=$E2E_MODE token=$E2E_TOKEN"')],
 ];
 
