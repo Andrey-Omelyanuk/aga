@@ -1,18 +1,22 @@
 //! Станции агента: место его команд и инструменты станций.
 //!
-//! # Станции: агенты-админы и папки доступа
+//! # Станции: команда, агенты-админы и папки доступа
 //!
-//! Держателя и гостей больше нет — станция не привязана к проекту, чату и
-//! пользователю. `workstation_folders` (станция, пользователь, папка) — доступ
+//! Держателя и гостей нет — к проекту, чату и пользователю станция не
+//! привязана, она выделена команде (`Workstation::team_id`; выделяет суперадмин).
+//! Агент видит станции команд, где состоит его пользователь, и только на них
+//! работает: все инструменты берут станцию через `RuntimeStations::station`,
+//! там и проверка. `workstation_folders` (станция, пользователь, папка) — доступ
 //! обычного агента к папке станции и всем её дочерним
-//! (`ChatStore::station_folders`, `StationAccess::Folders`); агент-админ имеет
-//! `StationAccess::Admin` на любой `ready` станции. Инструменты (нативный
-//! режим): `stations` (все станции: `ws-<id>`, имя, состояние, описание;
-//! обычному — его папки или что доступа нет и у кого его просить; тот же список
-//! — в системном промпте прогона, `runtime/job.rs`),
+//! (`ChatStore::station_folders`, `StationAccess::Folders`); вышел из команды —
+//! выданные папки не действуют. Агент-админ (админ команды) имеет
+//! `StationAccess::Admin` на каждой `ready` станции своих команд. Инструменты
+//! (нативный режим): `stations` (`ws-<id>`, имя, состояние, описание; обычному —
+//! его папки или что доступа нет и у кого его просить; тот же список — в
+//! системном промпте прогона, `runtime/job.rs`),
 //! `grant_station_folder`/`revoke_station_folder` (только `is_admin`:
-//! выдать/отозвать папку пользователю — и права на самой станции, и запись;
-//! папка — абсолютный путь в любом месте станции, без `..` и ссылок),
+//! выдать/отозвать папку члену команды станции — и права на самой станции, и
+//! запись; папка — абсолютный путь в любом месте станции, без `..` и ссылок),
 //! `describe_station` (админ; не длиннее `MAX_STATION_DESCRIPTION`),
 //! `apply_station_variable`/`apply_station_secret` (админ: записать значение в
 //! `/etc/aga/env` и `workstation_env`; секрет — только по имени, значение
@@ -49,6 +53,16 @@ use crate::workstation::{
 };
 
 impl AgentRuntime {
+    /// Станция по имени из вызова (`ws-<id>`, номер или имя) или отказ текстом.
+    pub(super) async fn find_station(&self, handle: &str) -> Result<Workstation, BoxError> {
+        let found = self.chat_store.find_workstation(handle).await;
+        found
+            .map_err(|e| format!("станция `{handle}`: {e}"))?
+            .ok_or_else(|| {
+                format!("станция `{handle}` не найдена (список — инструмент stations)").into()
+            })
+    }
+
     pub(super) fn stations_for(
         &self,
         user_id: i64,
@@ -74,7 +88,7 @@ pub(super) struct RuntimeStations {
     user_id: i64,
     /// Чат, где агент работает: по нему — проект для переменных и секретов.
     chat_id: i64,
-    /// Агент-админ: root на любой станции и управление доступом к папкам.
+    /// Агент-админ: root на станциях своих команд и управление доступом к папкам.
     pub(super) is_admin: bool,
 }
 
@@ -203,14 +217,35 @@ impl RuntimeStations {
         Ok((Some(CoreAccess { url, token }), Some(Arc::new(revoke))))
     }
 
-    /// Станция по имени из вызова или отказ текстом.
+    /// Станция команды агента по имени из вызова или отказ текстом. Через неё
+    /// идут все инструменты и команды: чужую станцию не открыть ни одним.
     pub(super) async fn station(&self, handle: &str) -> Result<Workstation, BoxError> {
-        let found = self.runtime.chat_store.find_workstation(handle).await;
-        found
-            .map_err(|e| format!("станция `{handle}`: {e}"))?
-            .ok_or_else(|| {
-                format!("станция `{handle}` не найдена (список — инструмент stations)").into()
-            })
+        let ws = self.runtime.find_station(handle).await?;
+        if self.is_ours(&ws).await? {
+            Ok(ws)
+        } else {
+            Err(format!("{}: {}", station_handle(ws.id), StationError::OtherTeam).into())
+        }
+    }
+
+    /// Выделена ли станция команде, где состоит пользователь агента.
+    async fn is_ours(&self, ws: &Workstation) -> Result<bool, sqlx::Error> {
+        let Some(team) = ws.team_id else {
+            return Ok(false);
+        };
+        let platform = &self.runtime.platform;
+        platform.is_team_member(team, self.user_id).await
+    }
+
+    /// Станции команд агента: остальных он не видит.
+    async fn our_stations(&self) -> Result<Vec<Workstation>, sqlx::Error> {
+        let mut ours = Vec::new();
+        for ws in self.runtime.chat_store.list_workstations().await? {
+            if self.is_ours(&ws).await? {
+                ours.push(ws);
+            }
+        }
+        Ok(ours)
     }
 
     /// Участник по имени (`@имя` или `имя`).
@@ -337,13 +372,19 @@ impl RuntimeStations {
         }
     }
 
-    /// Агенты-админы, которые ответят обычному агенту в этом чате (`@имя`):
-    /// остальных просить без толку — они промолчат.
-    async fn answering_admins(&self) -> Vec<String> {
+    /// Агенты-админы станций `stations`, которые ответят обычному агенту в этом
+    /// чате (`@имя`): остальных просить без толку — они промолчат или откажут.
+    async fn answering_admins(&self, stations: &[Workstation]) -> Vec<String> {
         let mut names = Vec::new();
         let (store, platform) = (&self.runtime.chat_store, &self.runtime.platform);
         for agent in platform.list_admin_agents().await.unwrap_or_default() {
+            let mut in_team = false;
+            for team in stations.iter().filter_map(|ws| ws.team_id) {
+                let member = platform.is_team_member(team, agent.user_id).await;
+                in_team |= member.unwrap_or(false);
+            }
             if agent.user_id == self.user_id
+                || !in_team
                 || !agent_answers(store, platform, self.chat_id, &agent, self.user_id).await
             {
                 continue;
@@ -355,11 +396,11 @@ impl RuntimeStations {
         names
     }
 
-    /// У кого просить доступ — или что в этом чате просить некого.
-    async fn whom_to_ask(&self) -> String {
-        match self.answering_admins().await.as_slice() {
-            [] => "попросить доступ некого: в этом чате не ответит ни один агент-админ \
-                   (нет их, выключены, не в команде проекта или не в одной команде с тобой) — скажи об этом людям"
+    /// У кого просить доступ к `stations` — или что в этом чате просить некого.
+    async fn whom_to_ask(&self, stations: &[Workstation]) -> String {
+        match self.answering_admins(stations).await.as_slice() {
+            [] => "попросить доступ некого: в этом чате не ответит ни один агент-админ команды \
+                   станции (нет их, выключены или не в команде проекта) — скажи об этом людям"
                 .to_string(),
             names => format!(
                 "попроси агента-админа выдать доступ к папке: {}",
@@ -368,13 +409,17 @@ impl RuntimeStations {
         }
     }
 
-    /// Все станции с описаниями: обычный агент по ним выбирает, где работать и
-    /// куда просить доступ. Они же — в системном промпте прогона.
+    /// Станции своих команд с описаниями: обычный агент по ним выбирает, где
+    /// работать и куда просить доступ. Они же — в системном промпте прогона.
     pub(super) async fn list_stations(&self) -> Result<String, BoxError> {
         let store = &self.runtime.chat_store;
-        let list = store.list_workstations().await?;
+        let list = self.our_stations().await?;
         if list.is_empty() {
-            return Ok("Станций нет.".to_string());
+            return Ok(
+                "Станций у твоих команд нет. Команде их выделяет администратор aga — если без \
+                 станции не обойтись, скажи об этом людям."
+                    .to_string(),
+            );
         }
         let mut lines = Vec::new();
         for ws in &list {
@@ -388,10 +433,36 @@ impl RuntimeStations {
         if !self.is_admin {
             lines.push(format!(
                 "Нужна другая папка — {}.",
-                self.whom_to_ask().await
+                self.whom_to_ask(&list).await
             ));
         }
         Ok(lines.join("\n"))
+    }
+
+    /// Папки станции получают только члены её команды: чужому агенту доступ всё
+    /// равно не дал бы работать на ней.
+    async fn only_team_member(
+        &self,
+        ws: &Workstation,
+        user_id: i64,
+        name: &str,
+    ) -> Result<(), BoxError> {
+        let platform = &self.runtime.platform;
+        let team = match ws.team_id {
+            Some(id) => platform.get_team(id).await?,
+            None => None,
+        };
+        match team {
+            Some(team) if team.members.contains(&user_id) => Ok(()),
+            Some(team) => Err(format!(
+                "@{name} не в команде «{}», которой выделена {}, — папки станции выдают только её \
+                 членам",
+                team.name,
+                station_handle(ws.id)
+            )
+            .into()),
+            None => Err(StationError::OtherTeam.into()),
+        }
     }
 
     /// Выдать папку: сначала права на самой станции, потом запись — иначе в
@@ -405,6 +476,7 @@ impl RuntimeStations {
             return Err(refuse(StationError::NotReady(ws.state.clone())).into());
         }
         let user_id = self.user(agent).await?;
+        self.only_team_member(ws, user_id, agent).await?;
         let folder =
             scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
         self.root(
@@ -543,7 +615,8 @@ impl RuntimeStations {
         match access {
             Ok(access) => self.placement_for(&ws, access).await,
             Err(e @ StationError::NotYours) => {
-                Err(format!("{name}: {e} — {}", self.whom_to_ask().await).into())
+                let ask = self.whom_to_ask(std::slice::from_ref(&ws)).await;
+                Err(format!("{name}: {e} — {ask}").into())
             }
             Err(e) => Err(format!("{name}: {e}").into()),
         }
@@ -551,7 +624,7 @@ impl RuntimeStations {
 
     async fn stdio_place(&self) -> Result<Placement, BoxError> {
         let store = &self.runtime.chat_store;
-        let stations = store.list_workstations().await?;
+        let stations = self.our_stations().await?;
         for ws in stations.iter().filter(|ws| ws.state == "ready") {
             if self.is_admin {
                 return self.placement_for(ws, StationAccess::Admin).await;
@@ -565,9 +638,9 @@ impl RuntimeStations {
             }
         }
         if self.is_admin {
-            return Err("stdio MCP-серверу нужна готовая станция, а их нет".into());
+            return Err("stdio MCP-серверу нужна готовая станция, а у твоих команд их нет".into());
         }
-        let ask = self.whom_to_ask().await;
+        let ask = self.whom_to_ask(&stations).await;
         Err(format!("stdio MCP-серверу нужна станция с доступной папкой — {ask}").into())
     }
 }

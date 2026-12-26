@@ -32,7 +32,10 @@ export const WorkstationList = observer((props: WorkstationListProps) => {
             <SideTitle>{ws.displayName}</SideTitle>
             <Badge variant={ws.isReady ? 'ok' : 'warn'}>{ws.state}</Badge>
           </div>
-          <div className="mt-0.5 text-[11px] text-muted-foreground">{ws.handle}</div>
+          <div className="mt-0.5 flex justify-between gap-2 text-[11px] text-muted-foreground">
+            <span className="shrink-0">{ws.handle}</span>
+            <span className="truncate">{ws.team_name ?? t('workstations.noTeam')}</span>
+          </div>
         </>
       )}
     </SideList>

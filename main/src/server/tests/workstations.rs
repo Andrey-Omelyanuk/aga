@@ -16,6 +16,24 @@ async fn workstations_listed_with_state() {
 }
 
 #[tokio::test]
+async fn station_team_is_shown_in_station_list() {
+    let state = test_state(true).await;
+    let alice = alice(&state);
+    let team = alice.team().await;
+    let chat = &state.chat_store;
+    let given = chat.create_workstation("ws-1").await.unwrap().id;
+    chat.create_workstation("ws-2").await.unwrap();
+    chat.set_station_team(given, team).await.unwrap();
+    let (_, body) = alice.get("/workstations").await;
+    let list = parse(&body);
+    assert_eq!(list[0]["team_id"], team);
+    let (_, teams) = alice.get("/teams").await;
+    assert_eq!(list[0]["team_name"], parse(&teams)[0]["name"]);
+    assert!(list[1]["team_id"].is_null(), "{body}");
+    assert!(list[1]["team_name"].is_null(), "{body}");
+}
+
+#[tokio::test]
 async fn station_list_has_no_holder_guests_or_project() {
     let state = test_state(true).await;
     state.chat_store.create_workstation("ws-1").await.unwrap();

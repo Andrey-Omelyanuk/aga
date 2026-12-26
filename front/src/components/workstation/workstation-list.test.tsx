@@ -6,6 +6,22 @@ import { WorkstationList } from './WorkstationList';
 import { renderLoaded } from '@/test/render';
 
 describe('WorkstationList', () => {
+  it('команда станции видна в списке станций', async () => {
+    const given = new Workstation({ id: 5, name: 'ws-5', state: 'ready', team_name: 'shop' });
+    const free = new Workstation({ id: 6, name: 'ws-6', state: 'ready' });
+    const { container } = await renderLoaded(
+      <WorkstationList
+        title="Spaces"
+        workstations={[given, free]}
+        selectedId={null}
+        onSelect={vi.fn()}
+      />,
+    );
+    const row = (id: number) => container.querySelector(`[data-testid="station-${id}"]`)!;
+    expect(row(5).textContent).toContain('shop');
+    expect(row(6).textContent).toContain('workstations.noTeam');
+  });
+
   it('список станций как сайдбар: имя, handle, состояние; выбор отдаётся наверх', async () => {
     const ws = new Workstation({ id: 3, name: 'ws-3', state: 'ready', description: 'Rust 1.98' });
     const free = new Workstation({ id: 4, name: 'spare', state: 'down', description: '' });

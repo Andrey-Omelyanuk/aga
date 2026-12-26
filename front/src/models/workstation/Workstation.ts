@@ -1,8 +1,8 @@
 import { Model, model, field, id, NUMBER, STRING } from 'mobx-model-ui';
 import { api } from '@/services/http-adapter';
 
-/** Станция: под/контейнер. Держателя и гостей нет; агент-админ заходит на
- *  любую станцию от root, обычный агент — только в выданные папки. */
+/** Станция: под/контейнер, выделенный команде. Работают на ней агенты этой
+ *  команды: агент-админ — от root, обычный — только в выданных папках. */
 @api('workstations')
 @model
 export class Workstation extends Model {
@@ -10,6 +10,8 @@ export class Workstation extends Model {
   @field(STRING()) name!: string;
   @field(STRING()) state!: string;
   @field(STRING()) description: string = '';
+  /** Команда станции; null — ничья. */
+  @field(STRING()) team_name: string | null = null;
 
   get isReady(): boolean {
     return this.state === 'ready';

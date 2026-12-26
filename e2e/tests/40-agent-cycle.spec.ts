@@ -283,7 +283,7 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
     await details.getByRole('button', { name: 'Сохранить агента' }).click();
     await expect(page.getByText('Агент сохранён').last()).toBeVisible();
   }
-  // Дальше админ станций — агент alice на mock. ops-lite из сида ходит в
+  // Дальше админ команды — агент alice на mock. ops-lite из сида ходит в
   // настоящую модель и отвечал бы вместе с ним — админ его выключает.
   const ops = await openUser(bob, 'ops-lite');
   await ops.getByRole('button', { name: 'Выключить' }).click();
@@ -291,11 +291,11 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
   // Глобальный админ bob назначает агента alice агентом-админом; у alice
   // кнопки назначения нет.
   let aliceDetails = await openUser(bob, 'alice');
-  await aliceDetails.getByRole('button', { name: 'Сделать админом станций' }).click();
-  await expect(aliceDetails).toContainText('админ станций');
+  await aliceDetails.getByRole('button', { name: 'Сделать админом команды' }).click();
+  await expect(aliceDetails).toContainText('админ команды');
   aliceDetails = await openUser(alice, 'alice');
   await expect(
-    aliceDetails.getByRole('button', { name: 'Сделать админом станций' }),
+    aliceDetails.getByRole('button', { name: 'Сделать админом команды' }),
   ).toHaveCount(0);
 
   // Агент alice у bob — только просмотр.
@@ -303,13 +303,13 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
   await expect(userDetails(bob).getByRole('button', { name: 'Сохранить агента' })).toHaveCount(0);
 
   // После перезагрузки агенты на месте: состояние, у alice —
-  // флаг админа станций.
+  // флаг админа команды.
   await bob.reload();
   for (const agent of agents) {
     await userRow(bob, agent.user).click();
     const details = userDetails(bob);
     await expect(details).toContainText('включён');
-    if (agent.user === 'alice') await expect(details).toContainText('админ станций');
+    if (agent.user === 'alice') await expect(details).toContainText('админ команды');
   }
 });
 

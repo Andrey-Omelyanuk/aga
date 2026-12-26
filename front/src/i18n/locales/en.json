@@ -293,10 +293,10 @@
     "save": "Save agent",
     "saved": "Agent saved",
     "saveFailed": "Failed to save agent",
-    "adminBadge": "station admin",
-    "makeAdmin": "Make station admin",
-    "removeAdmin": "Remove station admin",
-    "adminError": "Failed to change station admin"
+    "adminBadge": "team admin",
+    "makeAdmin": "Make team admin",
+    "removeAdmin": "Remove team admin",
+    "adminError": "Failed to change team admin"
   },
   "history": {
     "historyTitle": "Change history",
@@ -312,6 +312,8 @@
     "empty": "No spaces yet",
     "allWorkstations": "Spaces",
     "selectSpace": "Select a space to view its details",
+    "team": "Team",
+    "noTeam": "no team",
     "description": "Description",
     "noDescription": "No description",
     "files": "Files",

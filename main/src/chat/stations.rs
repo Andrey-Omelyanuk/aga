@@ -1,9 +1,13 @@
-//! Станции: держателя и гостей нет. Агент-админ работает на любой станции от
-//! root и выдаёт обычным агентам доступ к папкам в любом месте станции; папка
-//! открывает и все дочерние. Станция не привязана к проекту или чату.
+//! Станции: держателя и гостей нет. Станция выделена команде (`station_teams`,
+//! не больше одной): агент-админ этой команды работает на ней от root и выдаёт
+//! её членам доступ к папкам в любом месте станции; папка открывает и все
+//! дочерние. К проекту или чату станция не привязана.
 
 use super::*;
 use chrono::Utc;
+
+const SELECT_STATION: &str = "SELECT w.*, t.team_id FROM workstations w \
+     LEFT JOIN station_teams t ON t.workstation_id = w.id";
 
 impl ChatStore {
     /// Создать запись о станции: пустой, без описания.
@@ -19,7 +23,7 @@ impl ChatStore {
     }
 
     pub async fn get_workstation(&self, id: i64) -> Result<Option<Workstation>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM workstations WHERE id = ?")
+        sqlx::query_as(&format!("{SELECT_STATION} WHERE w.id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -27,7 +31,7 @@ impl ChatStore {
 
     /// Все станции.
     pub async fn list_workstations(&self) -> Result<Vec<Workstation>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM workstations ORDER BY id")
+        sqlx::query_as(&format!("{SELECT_STATION} ORDER BY w.id"))
             .fetch_all(&self.pool)
             .await
     }
@@ -47,7 +51,7 @@ impl ChatStore {
             }
         }
         let same_name: Vec<Workstation> =
-            sqlx::query_as("SELECT * FROM workstations WHERE name = ?")
+            sqlx::query_as(&format!("{SELECT_STATION} WHERE w.name = ?"))
                 .bind(handle)
                 .fetch_all(&self.pool)
                 .await?;
@@ -55,6 +59,20 @@ impl ChatStore {
             [one] => Some(one.clone()),
             _ => None,
         })
+    }
+
+    /// Выделить станцию команде; прежняя команда её теряет. Доступы и окружение
+    /// прежней команды снимает вызывающий: они и на самой станции, а не только в БД.
+    pub async fn set_station_team(&self, id: i64, team_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO station_teams (workstation_id, team_id) VALUES (?, ?) \
+             ON CONFLICT(workstation_id) DO UPDATE SET team_id = excluded.team_id",
+        )
+        .bind(id)
+        .bind(team_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn set_workstation_state(&self, id: i64, state: &str) -> Result<(), sqlx::Error> {

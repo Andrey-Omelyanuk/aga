@@ -1,11 +1,11 @@
 //! Станции (воркстейшны): список с описаниями, просмотр содержимого и
 //! изменений проекта на станции (только чтение) и трасса задач агента.
-//! Держателя и гостей нет; агент-админ работает на любой станции, обычный —
+//! Держателя и гостей нет; агент-админ работает на станциях своих команд, обычный —
 //! в выданных папках. Человек-админ станциями сам не управляет.
 //!
 //! # Станциями из интерфейса не управляют
 //!
-//! У `/workstations` — только `GET` (список: id, имя, состояние, описание);
+//! У `/workstations` — только `GET` (список: id, имя, состояние, описание, команда);
 //! `POST`/`DELETE`/`/release`/`/down` — 405/404. Участники видят список (`GET
 //! /workstations`) и читают содержимое/изменения любой станции; человек-админ
 //! станциями сам не управляет — просит агента-админа.
@@ -16,9 +16,10 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{AppError, AppState, Found, User};
+use crate::chat::Workstation;
 use crate::trace::TaskTrace;
 
 pub(super) async fn get_trace(
@@ -29,11 +30,29 @@ pub(super) async fn get_trace(
     Ok(Json(state.trace_store.get_trace(&task_id).await.found()?))
 }
 
+/// Станция в списке: чья она, видно всем.
+#[derive(Serialize)]
+pub struct StationView {
+    #[serde(flatten)]
+    pub station: Workstation,
+    /// Команда станции; None — ничья.
+    pub team_name: Option<String>,
+}
+
 pub(super) async fn list_workstations(
     _: User,
     State(state): State<AppState>,
-) -> Result<Json<Vec<crate::chat::Workstation>>, AppError> {
-    Ok(Json(state.chat_store.list_workstations().await?))
+) -> Result<Json<Vec<StationView>>, AppError> {
+    let teams = state.platform.list_teams().await?;
+    let stations = state.chat_store.list_workstations().await?;
+    let view = |station: Workstation| StationView {
+        team_name: teams
+            .iter()
+            .find(|t| Some(t.id) == station.team_id)
+            .map(|t| t.name.clone()),
+        station,
+    };
+    Ok(Json(stations.into_iter().map(view).collect()))
 }
 
 // === Просмотр содержимого проекта в воркстейшне ===

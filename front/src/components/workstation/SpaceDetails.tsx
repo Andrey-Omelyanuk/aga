@@ -9,7 +9,8 @@ export interface SpaceDetailsProps {
   ws: Workstation;
 }
 
-/** Детали выбранного space: имя, состояние, описание, файлы и изменения станции. */
+/** Детали выбранного space: имя, состояние, команда, описание, файлы и изменения
+ *  станции. */
 export const SpaceDetails = observer((props: SpaceDetailsProps) => {
   const { ws } = props;
   const { t } = useTranslation();
@@ -22,6 +23,10 @@ export const SpaceDetails = observer((props: SpaceDetailsProps) => {
       </div>
       <Card>
         <CardTitle>{ws.handle}</CardTitle>
+        <CardMeta>{t('workstations.team')}</CardMeta>
+        <p className="mb-3 mt-1.5 text-sm text-foreground">
+          {ws.team_name ?? <span className="text-muted-foreground">{t('workstations.noTeam')}</span>}
+        </p>
         <CardMeta>{t('workstations.description')}</CardMeta>
         <p className="mt-1.5 whitespace-pre-wrap text-sm text-foreground">
           {ws.description || (

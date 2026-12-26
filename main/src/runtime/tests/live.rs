@@ -81,21 +81,21 @@ async fn live() -> Live {
     stand.admin_agent("ops").await;
     // ops — бот: он отвечает только тем, с кем состоит в одной команде.
     let asker = human(&stand.chat, "asker").await;
-    let project = stand.platform.get_project(stand.project).await.unwrap();
-    let team = project.unwrap().team_ids[0];
+    let team = stand.team().await;
     let joined = stand.platform.add_team_member(team, asker, "asker", by(1));
     joined.await.unwrap();
 
     // Номер станции — имя её пода: случайный, чтобы не совпасть со станциями
     // стенда и соседними тестами.
     let ws = 1_000_000 + (uuid::Uuid::new_v4().as_u128() % 1_000_000_000) as i64;
-    let row = stand.station("live").await;
+    let row = super::stations::ready_station(&stand.chat, "live").await;
     sqlx::query("UPDATE workstations SET id = ? WHERE id = ?")
         .bind(ws)
         .bind(row)
         .execute(stand.chat.pool())
         .await
         .unwrap();
+    stand.give(ws, team).await;
 
     // Без своего kubeconfig стенда поды ушли бы в текущий контекст kubectl — а
     // это может быть любой кластер, в том числе рабочий.

@@ -46,6 +46,22 @@ async fn on_request_admin_agent_publishes_app_on_subdomain() {
     );
 }
 
+#[tokio::test]
+async fn team_admin_publishes_apps_only_from_stations_of_its_team() {
+    let s = fixture("Готово").await;
+    let ours = s.station("build").await;
+    let foreign = s.foreign_station("docs").await;
+    let refused = s
+        .admin("publish_app", publish_args(foreign, 3001, "docs"))
+        .await;
+    assert!(refused.contains("не выделена твоей команде"), "{refused}");
+    assert_eq!(s.platform.publications().await.unwrap(), []);
+    let published = s
+        .admin("publish_app", publish_args(ours, 3001, "shop"))
+        .await;
+    assert!(published.starts_with("Опубликовано"), "{published}");
+}
+
 /// LLM, которая один раз вызывает `call`, а получив результат, пересказывает
 /// его в ответе — так видно, что дошло до модели и попало в чат.
 async fn retelling_llm(call: Value) -> String {

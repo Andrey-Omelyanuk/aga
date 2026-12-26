@@ -26,7 +26,7 @@
 //!   делят команды: на смену его переменных отвечали бы оба агента-админа.
 //!   `blog` (studio) — программа монтажа и сценарий, по которому пора снимать
 //!   (`seed/blog/`).
-//! - **Станции:** `ws-2` — команды opencode, `ws-1` — ollama, `ws-3` — studio; ботам выдана
+//! - **Станции** выделены командам: `ws-2` — opencode, `ws-1` — ollama, `ws-3` — studio; ботам выдана
 //!   `/work/project`, но проект и инструменты на станцию ставит агент-админ.
 //! - **Каталог:** скиллы (`seed/skills/`) — по ролям, у `-lite` один `lite`;
 //!   сокращения `review`, `deploy-check`, `bug` — чек-листы людям, агенты их
@@ -424,6 +424,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     ] {
         let team = platform.create_team(team, by_bob).await?;
         teams.push(team);
+        chat.set_station_team(station, team).await?;
         let mut members = vec![(alice, "alice")];
         for bot in roles {
             let user = chat.create_bot(bot.name).await?;
@@ -764,6 +765,7 @@ mod tests {
         // Номер пода — id станции: станция команды обязана быть третьей.
         let ws3 = stations.iter().find(|w| w.name == "ws-3").unwrap();
         assert_eq!(ws3.id, 3);
+        assert_eq!(ws3.team_id, Some(studio.id));
 
         let mut bots = Vec::new();
         for user in &studio.members {

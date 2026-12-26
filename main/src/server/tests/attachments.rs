@@ -356,6 +356,8 @@ impl Studio {
         let ws = state.chat_store.create_workstation("build").await.unwrap();
         let ready = state.chat_store.set_workstation_state(ws.id, "ready");
         ready.await.unwrap();
+        let given = state.chat_store.set_station_team(ws.id, team);
+        given.await.unwrap();
         let core = serve(&state).await;
         let runtime = AgentRuntime::new(
             crate::llm::LlmClient::new(),

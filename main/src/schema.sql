@@ -95,6 +95,14 @@ CREATE TABLE IF NOT EXISTS workstations (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Команда, которой станция выделена, — не больше одной. Строки нет — станция
+-- ничья: на ней работает только суперадмин. Таблицей, а не колонкой станции: её
+-- старая БД получит без сброса стенда.
+CREATE TABLE IF NOT EXISTS station_teams (
+    workstation_id INTEGER PRIMARY KEY REFERENCES workstations(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE
+);
+
 -- Доступ обычного агента к папке в любом месте станции (с дочерними).
 CREATE TABLE IF NOT EXISTS workstation_folders (
     workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
@@ -311,7 +319,7 @@ CREATE TABLE IF NOT EXISTS agents (
     max_iterations INTEGER NOT NULL DEFAULT 3,
     llm_id INTEGER REFERENCES llm_connections(id) ON DELETE SET NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
-    -- Агент-админ: root на любой станции и раздача доступа к папкам.
+    -- Агент-админ: root на станциях своих команд и раздача доступа к папкам.
     is_admin INTEGER NOT NULL DEFAULT 0
 );
 
