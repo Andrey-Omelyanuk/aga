@@ -12,7 +12,8 @@
 //! правит любой участник, и это был бы путь к кластеру (как скиллы каталога).
 //!
 //! У сообщения с файлами перечислены их пути для `aga files get`, у ответа на
-//! такое сообщение — на какие файлы ответили. О файлах своих сообщений говорит
+//! такое сообщение — на какие файлы ответили. Записи голоса, чей текст уже в
+//! сообщении, среди них нет: модель отвечала бы, что звука не слышит. О файлах своих сообщений говорит
 //! отдельная `user`-строка: в тексте `assistant` модель приняла бы её за способ
 //! приложить файл и повторяла бы вместо `aga chat attach`.
 //!
@@ -143,18 +144,17 @@ fn shortcut_note(m: &ChatMessage) -> String {
     }
 }
 
-/// Пути файлов сообщения — такие, какими их берёт `aga files get`.
-fn file_paths(m: &ChatMessage) -> String {
-    let paths: Vec<String> = m.files.iter().map(|f| format!("chat:{}", f.path)).collect();
-    paths.join(", ")
+/// Пути файлов сообщения — такие, какими их берёт `aga files get`. Показать
+/// агенту нечего — None.
+fn file_paths(m: &ChatMessage) -> Option<String> {
+    let files = m.files.iter().filter(|f| !f.voice);
+    let paths: Vec<String> = files.map(|f| format!("chat:{}", f.path)).collect();
+    (!paths.is_empty()).then(|| paths.join(", "))
 }
 
 /// Приписка к тексту сообщения о его файлах; нет файлов — пусто.
 fn attached(m: &ChatMessage) -> String {
-    match m.files.is_empty() {
-        true => String::new(),
-        false => format!("\n(приложено: {})", file_paths(m)),
-    }
+    file_paths(m).map_or_else(String::new, |paths| format!("\n(приложено: {paths})"))
 }
 
 /// Пометка ответа на сообщение с файлами: версий ролика в чате бывает много, и
@@ -169,10 +169,8 @@ async fn answered_files(
         Some(m) => Some(m.clone()),
         None => store.get_message(parent).await?,
     };
-    Ok(match parent {
-        Some(m) if !m.files.is_empty() => format!(" (в ответ на {})", file_paths(&m)),
-        _ => String::new(),
-    })
+    let paths = parent.as_ref().and_then(file_paths);
+    Ok(paths.map_or_else(String::new, |paths| format!(" (в ответ на {paths})")))
 }
 
 /// Своё сообщение: шаг — вызов инструмента и его вывод, иначе — ответ ассистента.
@@ -184,8 +182,8 @@ fn own_unit(m: &ChatMessage, native: bool, own_steps: &mut usize) -> Vec<Message
         .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok());
     let Some(call) = call else {
         let mut unit = vec![Message::assistant(&visible_text(m))];
-        if !m.files.is_empty() {
-            let note = format!("(к твоему сообщению приложено: {})", file_paths(m));
+        if let Some(paths) = file_paths(m) {
+            let note = format!("(к твоему сообщению приложено: {paths})");
             unit.push(Message::user(&note));
         }
         return unit;
@@ -412,6 +410,103 @@ mod tests {
         };
         let sent = store.send_message(chat, author, message).await;
         sent.unwrap().unwrap()
+    }
+
+    /// Надиктованное сообщение: запись голоса и файлы `names`.
+    async fn dictated(
+        store: &ChatStore,
+        chat: i64,
+        author: i64,
+        body: &str,
+        names: &[&str],
+    ) -> ChatMessage {
+        let mut uploads = Vec::new();
+        for name in [&["voice-1.weba"], names].concat() {
+            // Нити делят файлы с корнем: чат тестов — корневой.
+            let upload = store.upload(1, author, name, 1, "audio/webm").await;
+            uploads.push(upload.unwrap().id);
+        }
+        let message = NewMessage {
+            uploads: &uploads,
+            voices: &uploads[..1],
+            ..body.into()
+        };
+        let sent = store.send_message(chat, author, message).await;
+        sent.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn agent_does_not_see_voice_recording_whose_text_is_in_message() {
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap().id;
+        let voice = dictated(&store, chat, alice, "Почини вход", &[]).await;
+        // Человек, за которого отвечает агент, тоже диктует.
+        dictated(&store, chat, bot, "Сейчас", &[]).await;
+        dictated(&store, chat, alice, "Вот снимок", &["a.jpg"]).await;
+        let reply = NewMessage {
+            parent_id: Some(voice.id),
+            .."@bot и выход".into()
+        };
+        let reply = store.send_message(chat, alice, reply).await;
+        let reply = reply.unwrap().unwrap();
+        let ctx = build_context(&store, chat, bot, reply.id, true).await;
+        let ctx = ctx.unwrap();
+        let said: Vec<&str> = ctx.iter().map(|m| m.content.as_str()).collect();
+        let photo = format!("chat:m{}/a.jpg", voice.id + 2);
+        assert_eq!(
+            said,
+            [
+                "alice: Почини вход",
+                "Сейчас",
+                &format!("alice: Вот снимок\n(приложено: {photo})"),
+                "alice → тебе: @bot и выход"
+            ]
+        );
+        // Люди запись слушают: у самого сообщения она есть.
+        assert_eq!(voice.files[0].name, "voice-1.weba");
+
+        // В шапке нити её тоже нет.
+        let (thread, first) = start_thread(&store, voice.id, alice, "Вход", "@bot ну?").await;
+        let ctx = build_context(&store, thread.id, bot, first.id, true).await;
+        let source = &ctx.unwrap()[0].content;
+        assert!(source.ends_with("alice: Почини вход"), "{source}");
+    }
+
+    #[tokio::test]
+    async fn voice_recording_stays_hidden_from_agent_in_copy_posted_to_parent() {
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap().id;
+        let start = say(&store, chat, alice, "вход").await;
+        let (thread, _) = start_thread(&store, start.id, alice, "Вход", "обсудим").await;
+        let voice = dictated(&store, thread.id, alice, "@bot почини", &[]).await;
+        let copy = store.post_to_parent(voice.id).await.unwrap().unwrap();
+        assert_eq!(copy.files.len(), 1);
+        let ctx = build_context(&store, chat, bot, copy.id, true).await;
+        let last = ctx.unwrap().pop().unwrap().content;
+        assert_eq!(last, "alice → тебе: @bot почини");
+    }
+
+    #[tokio::test]
+    async fn agent_sees_attached_sound_and_voice_recording_without_text() {
+        let store = chat_store().await;
+        let alice = human(&store, "alice").await;
+        let bot = human(&store, "bot").await;
+        let chat = store.open_session(1, Some("s"), alice).await.unwrap().id;
+        let names = ["song.mp3", "voice-1.weba"];
+        let sent = with_files(&store, chat, alice, "@bot послушай", &names, false).await;
+        let ctx = build_context(&store, chat, bot, sent.id, true).await;
+        let id = sent.id;
+        assert_eq!(
+            ctx.unwrap()[0].content,
+            format!(
+                "alice → тебе: @bot послушай\n\
+                 (приложено: chat:m{id}/song.mp3, chat:m{id}/voice-1.weba)"
+            )
+        );
     }
 
     #[tokio::test]

@@ -303,6 +303,31 @@ async fn agent_downloads_to_station_file_attached_to_message() {
 }
 
 #[tokio::test]
+async fn voice_recordings_are_not_listed_among_chat_files_on_station() {
+    let state = test_state(true).await;
+    let (_, chat) = project_with_session(&state).await;
+    let alice = alice(&state);
+    let mut files = Vec::new();
+    for name in ["voice-1.weba", "song.mp3"] {
+        files.push(upload(&alice, chat, name, b"sound").await);
+    }
+    let message = json!({"body": "Вот песня", "files": files, "voices": [files[0]]});
+    let uri = format!("/chats/{chat}/messages");
+    let (status, body) = alice.post(uri, message).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Люди видят оба файла.
+    let message = parse(&body)["message"].clone();
+    assert_eq!(names(&message), ["voice-1.weba", "song.mp3"]);
+    let core = serve(&state).await;
+    let user = alice.id().await;
+    let dir = format!("m{}", message["id"]);
+    let list = format!("aga files ls chat: && aga files ls chat:{dir}");
+    let (ok, out) = on_station(&state, &core, user, chat, &list).await;
+    assert!(ok, "{out}");
+    assert_eq!(out, format!("{dir}/song.mp3\t5\nsong.mp3\t5\n"));
+}
+
+#[tokio::test]
 async fn new_video_version_comes_as_new_message_and_previous_stays_in_chat() {
     let state = test_state(true).await;
     let (_, chat) = project_with_session(&state).await;

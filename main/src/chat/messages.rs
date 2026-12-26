@@ -44,7 +44,8 @@ impl ChatStore {
         }
         let mut tx = self.pool.begin().await?;
         let id = insert(&mut tx, chat_id, author_id, &message).await?;
-        if !attach_uploads(&mut tx, chat.root_id, id, author_id, message.uploads).await? {
+        let (uploads, voices) = (message.uploads, message.voices);
+        if !attach_uploads(&mut tx, chat.root_id, id, author_id, uploads, voices).await? {
             return Ok(None);
         }
         if let Some(original) = message.files_of {

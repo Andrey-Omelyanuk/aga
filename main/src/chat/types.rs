@@ -186,6 +186,8 @@ pub struct NewMessage<'a> {
     pub thread_of_id: Option<i64>,
     /// Файлы, загруженные к этому сообщению (`ChatStore::upload`).
     pub uploads: &'a [i64],
+    /// Какие из `uploads` — записи голоса, чей текст уже в `body`: агент их не видит.
+    pub voices: &'a [i64],
     /// Сообщение, чьи файлы несёт и это, — у копии из нити в родителе.
     pub files_of: Option<i64>,
 }

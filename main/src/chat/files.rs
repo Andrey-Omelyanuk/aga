@@ -12,6 +12,11 @@
 //! `chat_uploads`) и попадает в папку `m<id>` вместе с ним, одной транзакцией.
 //! Загруженный, но не отправленный среди файлов чата не виден. Копия сообщения
 //! в родителе нити делит байты с оригиналом: у её файлов тот же секрет.
+//!
+//! Запись голоса, чей текст уже в сообщении, помечена (`voice_files`,
+//! `FileEntry::voice`): людям она — файл как файл, агенту не показывается ни в
+//! контексте, ни в списке файлов чата. Помечает отправитель (`NewMessage::voices`):
+//! только он знает, что расшифровка дошла до текста.
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -75,6 +80,9 @@ pub struct FileEntry {
     /// Сообщение, к которому прикреплён файл (файлы чата).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<i64>,
+    /// Запись голоса, чей текст уже в сообщении: агенту не показывается.
+    #[serde(skip)]
+    pub voice: bool,
     #[serde(skip)]
     pub blob_key: String,
 }
@@ -175,14 +183,15 @@ async fn message_dir(
     Ok(dir.last_insert_rowid())
 }
 
-/// Прикрепить к новому сообщению файлы, которые его автор загрузил в этот чат.
-/// Чужой, прикреплённый раньше или неизвестный — false: отменяет вызывающий.
+/// Прикрепить к новому сообщению файлы, которые его автор загрузил в этот чат;
+/// `voices` из них — записи голоса, чей текст уже в сообщении. Чужой, прикреплённый раньше или неизвестный — false: отменяет вызывающий.
 pub(super) async fn attach_uploads(
     db: &mut SqliteConnection,
     root_chat_id: i64,
     message_id: i64,
     author_id: i64,
     uploads: &[i64],
+    voices: &[i64],
 ) -> Result<bool, sqlx::Error> {
     if uploads.is_empty() {
         return Ok(true);
@@ -202,6 +211,12 @@ pub(super) async fn attach_uploads(
         let Some((name, secret, size, content_type)) = taken else {
             return Ok(false);
         };
+        if voices.contains(upload) {
+            sqlx::query("INSERT INTO voice_files (secret) VALUES (?)")
+                .bind(&secret)
+                .execute(&mut *db)
+                .await?;
+        }
         let name = free_name(&name, &names);
         sqlx::query(
             "INSERT INTO file_nodes (area_kind, area_id, parent_id, name, is_dir, secret, size, \
@@ -297,7 +312,8 @@ impl ChatStore {
     ) -> Result<Vec<FileEntry>, sqlx::Error> {
         let area_secret = self.area_secret(area).await?;
         let rows = sqlx::query(
-            "SELECT id, name, is_dir, secret, size, content_type, message_id FROM file_nodes \
+            "SELECT id, name, is_dir, secret, size, content_type, message_id, \
+             secret IN (SELECT secret FROM voice_files) AS voice FROM file_nodes \
              WHERE area_kind = ? AND area_id = ? AND parent_id = ? ORDER BY is_dir DESC, name",
         )
         .bind(area.kind())
@@ -325,6 +341,7 @@ impl ChatStore {
                     content_type: r.get("content_type"),
                     address,
                     message_id: r.get("message_id"),
+                    voice: r.get("voice"),
                     blob_key: format!("{area_secret}/{secret}"),
                 }
             })
@@ -535,7 +552,8 @@ impl ChatStore {
     /// Прикреплённые к сообщениям файлы по условию, в порядке прикрепления.
     async fn attached(&self, filter: &str, id: i64) -> Result<Vec<FileEntry>, sqlx::Error> {
         let rows = sqlx::query(&format!(
-            "SELECT f.*, d.name AS dir, d.secret AS dir_secret, a.secret AS area_secret \
+            "SELECT f.*, d.name AS dir, d.secret AS dir_secret, a.secret AS area_secret, \
+             f.secret IN (SELECT secret FROM voice_files) AS voice \
              FROM file_nodes f JOIN file_nodes d ON d.id = f.parent_id \
              JOIN file_areas a ON a.kind = f.area_kind AND a.owner_id = f.area_id \
              WHERE f.area_kind = 'chat' AND f.is_dir = 0 AND {filter} ORDER BY f.id"
@@ -561,6 +579,7 @@ impl ChatStore {
                     address_segment(&name, &secret)
                 ),
                 message_id: r.get("message_id"),
+                voice: r.get("voice"),
                 blob_key: format!("{area_secret}/{secret}"),
                 name,
             }

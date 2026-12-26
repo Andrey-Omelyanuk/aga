@@ -172,6 +172,13 @@ CREATE TABLE IF NOT EXISTS file_nodes (
 );
 CREATE INDEX IF NOT EXISTS idx_file_nodes_message ON file_nodes(message_id);
 
+-- Запись голоса, текст которой уже в сообщении: люди её слушают, агент не видит.
+-- По секрету файла: у копии сообщения в родителе нити он тот же. Таблицей, а не
+-- колонкой: её старая БД получит без сброса стенда.
+CREATE TABLE IF NOT EXISTS voice_files (
+    secret TEXT PRIMARY KEY
+);
+
 -- Файл к сообщению, которое ещё не отправлено: байты уже в хранилище, а среди
 -- файлов чата он появится вместе с сообщением.
 CREATE TABLE IF NOT EXISTS chat_uploads (

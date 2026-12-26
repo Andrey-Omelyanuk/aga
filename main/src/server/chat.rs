@@ -453,6 +453,9 @@ pub struct SendMessageRequest {
     /// Файлы, загруженные в этот чат (`PUT /chats/:id/files`).
     #[serde(default)]
     pub files: Vec<i64>,
+    /// Какие из `files` — записи голоса, чей текст уже в `body`: агент их не видит.
+    #[serde(default)]
+    pub voices: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -474,6 +477,7 @@ pub(super) async fn send_message(
         hidden: &hidden_from_shortcuts(&state, &payload.body).await,
         parent_id: payload.parent_id,
         uploads: &payload.files,
+        voices: &payload.voices,
         ..payload.body.as_str().into()
     };
     let sent = state.chat_store.send_message(chat_id, user_id, new).await?;
