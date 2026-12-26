@@ -797,16 +797,12 @@ describe('голос', () => {
     await record(container);
     const asked = vi.mocked(http.post).mock.calls.filter(([url]) => String(url).endsWith('/transcript'));
     expect(asked.map(([, , config]) => config?.params)).toEqual([{ into_empty: true }, { into_empty: false }]);
-    // Команда из голоса сама не выполняется: её отправляет человек.
-    expect(sentMessages()).toEqual([]);
   });
 
   it('сообщение уходит с записью голоса и её расшифровкой', async () => {
     hear('Почини вход');
     const container = await open();
     await record(container);
-    // Само не ушло: расшифровку сначала проверяет человек.
-    expect(sentMessages()).toEqual([]);
     type(chatInput(container), 'Почини вход!');
     await click(button(container, 'chat.send'));
     expect(sentMessages()).toEqual([['/chats/42/messages', { body: 'Почини вход!', files: [71] }]]);

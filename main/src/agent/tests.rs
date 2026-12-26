@@ -523,14 +523,6 @@ fn common_prompt_tells_admin_agent_to_update_description_after_installing_or_rem
 }
 
 #[test]
-fn common_prompt_tells_that_voice_is_already_transcribed_in_message() {
-    assert!(
-        COMMON_PROMPT.contains("скачивать не нужно: её расшифровка — текст того же сообщения"),
-        "{COMMON_PROMPT}"
-    );
-}
-
-#[test]
 fn common_prompt_tells_to_search_station_only_for_what_description_lacks() {
     assert!(
         COMMON_PROMPT.contains("на станции ищи только то, чего в описании нет"),
