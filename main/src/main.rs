@@ -75,19 +75,21 @@ async fn refresh_jwks_loop(url: String, verifier: Arc<RwLock<Option<auth::JwtVer
 }
 
 /// Режимы одного бинаря: HTTP-сервер ядра (`aga`), восстановление тестового
-/// набора (`aga seed`) и агент-рантайм (`aga agent`) — отдельный процесс,
-/// подписанный на Centrifugo.
+/// набора (`aga seed`), агент-рантайм (`aga agent`) и суперадмин кластера
+/// (`aga superadmin`) — отдельные процессы, подписанные на Centrifugo.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunMode {
     Server,
     Seed,
     Agent,
+    Superadmin,
 }
 
 pub fn mode_from_args(args: &[String]) -> RunMode {
     match args.get(1).map(String::as_str) {
         Some("seed") => RunMode::Seed,
         Some("agent") => RunMode::Agent,
+        Some("superadmin") => RunMode::Superadmin,
         _ => RunMode::Server,
     }
 }
@@ -112,7 +114,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_path = env::var("AGA_DB_PATH").unwrap_or_else(|_| "./data/trace.db".to_string());
 
     let args: Vec<String> = std::env::args().collect();
-    match mode_from_args(&args) {
+    let mode = mode_from_args(&args);
+    match mode {
         // `aga seed --yes` — стереть БД и восстановить тестовый набор (seed.rs).
         RunMode::Seed => {
             if !seed_confirmed(&args) {
@@ -128,11 +131,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // (см. runtime.rs).
         // Начатые запуски при остановке обрываются: следующий старт отметит их
         // прерванными, а новых сообщений за время ожидания не потеряется.
-        RunMode::Agent => {
+        RunMode::Agent | RunMode::Superadmin => {
+            let serves = match mode {
+                RunMode::Superadmin => runtime::Serves::Superadmin,
+                _ => runtime::Serves::Projects,
+            };
             return tokio::select! {
-                result = runtime::agent_main(&db_path) => result,
+                result = runtime::agent_main(&db_path, serves) => result,
                 _ = terminated() => Ok(()),
-            }
+            };
         }
         RunMode::Server => {}
     }
@@ -328,6 +335,11 @@ mod tests {
     #[test]
     fn agent_arg_selects_runtime_not_http_server() {
         assert_eq!(mode_from_args(&args(&["agent"])), RunMode::Agent);
+    }
+
+    #[test]
+    fn superadmin_arg_selects_superadmin_runtime() {
+        assert_eq!(mode_from_args(&args(&["superadmin"])), RunMode::Superadmin);
     }
 
     #[test]

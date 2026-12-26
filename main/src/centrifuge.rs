@@ -7,6 +7,13 @@
 //! прогонов агентов (`publish_lifecycle`) — только в общий. Слушают общий: и веб-клиент, и агент-рантайм. Каналы чата и
 //! пользователя пока никто не слушает — они публикуются на будущее.
 //!
+//! События закрытого чата (`Chat::is_private`) идут только в свой канал
+//! (`private_channel`): право на него в токене получают лишь суперпользователи, а
+//! слушает его ещё суперадмин. Самого сообщения в них нет — только id: токен
+//! живёт час, и бывший админ получал бы вывод команд кластера; чат же
+//! перечитывается через API, где права проверяются заново. Куда публиковать,
+//! решает сам `publish_*` по чату: вызывающему забыть об этом нельзя.
+//!
 //! Событие сообщения несёт его целиком, вместе с файлами: веб показывает его сразу, не
 //! перечитывая чат. По остальным событиям чат перечитывается.
 //!
@@ -16,8 +23,8 @@
 //! # Токены (connection-JWT, HS256)
 //!
 //! - Вебу — `GET /connection-jwt/`: `sub` = `chat_users.id` (не SSO-`sub`) и
-//!   право на общий канал в claims (`channels`). Отдельного channel-токена нет:
-//!   гейт — сам факт входа.
+//!   право на общий канал в claims (`channels`), суперпользователю — ещё и на
+//!   канал закрытых чатов. Отдельного channel-токена нет: гейт — сам факт входа.
 //! - Рантайм — доверенный процесс: подписывает `subscriber_jwt` сам тем же
 //!   HMAC-секретом из конфига (серверная подписка `subscriptions`).
 //!
@@ -28,7 +35,7 @@
 use serde_json::json;
 use thiserror::Error;
 
-use crate::chat::Message;
+use crate::chat::{ChatStore, Message};
 use crate::config::CentrifugeConfig;
 
 #[derive(Error, Debug)]
@@ -160,15 +167,20 @@ impl CentrifugeClient {
 
     /// Connection-JWT для аутентифицированного пользователя (sub = chat_users.id).
     /// Право подписки на общий канал — в claims `channels`, отдельного
-    /// channel-токена нет: канал общий для всех аутентифицированных.
-    pub fn connection_jwt(&self, user_id: i64) -> Result<String, CentrifugeError> {
+    /// channel-токена нет: канал общий для всех аутентифицированных. С
+    /// `private` — ещё и на канал закрытых чатов.
+    pub fn connection_jwt(&self, user_id: i64, private: bool) -> Result<String, CentrifugeError> {
         let inner = self.inner.as_ref().ok_or(CentrifugeError::NotConfigured)?;
+        let mut channels = vec![self.channel()];
+        if private {
+            channels.push(self.private_channel());
+        }
         let token = sign_jwt(
             &inner.secret,
             &json!({
                 "sub": user_id.to_string(),
                 "exp": now_secs() + TOKEN_TTL_SECS,
-                "channels": [inner.channel],
+                "channels": channels,
             }),
         )?;
         Ok(token)
@@ -232,10 +244,16 @@ impl CentrifugeClient {
     }
 
     /// Публикует событие нового сообщения в три канала: общий (его слушают
-    /// веб-клиент и рантайм), канал чата и канал автора (на будущее).
+    /// веб-клиент и рантайм), канал чата и канал автора (на будущее);
+    /// закрытого чата — только в его канал и без самого сообщения.
     /// Best-effort, как `publish`.
-    pub async fn publish_message(&self, message: &Message) {
-        let payload = message_payload(message);
+    pub async fn publish_message(&self, chats: &ChatStore, message: &Message) {
+        let mut payload = message_payload(message);
+        if chats.is_private(message.chat_id).await {
+            payload["message"].take();
+            self.publish(&self.private_channel(), payload).await;
+            return;
+        }
         self.publish(&self.channel(), payload.clone()).await;
         self.publish(&chat_channel(message.chat_id), payload.clone())
             .await;
@@ -243,11 +261,16 @@ impl CentrifugeClient {
             .await;
     }
 
-    /// Публикует в общий канал, что в чате изменилось что-то кроме сообщений:
-    /// веб перечитывает чат и список чатов. Best-effort, как `publish`.
-    pub async fn publish_lifecycle(&self, action: &str, chat_id: i64) {
+    /// Публикует в общий канал (закрытого чата — в его канал), что в чате
+    /// изменилось что-то кроме сообщений: веб перечитывает чат и список чатов.
+    /// Best-effort, как `publish`.
+    pub async fn publish_lifecycle(&self, chats: &ChatStore, action: &str, chat_id: i64) {
         let payload = json!({ "type": "chat", "action": action, "chat_id": chat_id });
-        self.publish(&self.channel(), payload).await;
+        let channel = match chats.is_private(chat_id).await {
+            true => self.private_channel(),
+            false => self.channel(),
+        };
+        self.publish(&channel, payload).await;
     }
 
     /// Имя общего канала из конфига (`common` по умолчанию).
@@ -256,6 +279,11 @@ impl CentrifugeClient {
             .as_ref()
             .map(|i| i.channel.clone())
             .unwrap_or_else(crate::config::default_channel)
+    }
+
+    /// Канал закрытых чатов: слушают суперпользователи и суперадмин.
+    pub fn private_channel(&self) -> String {
+        format!("{}-private", self.channel())
     }
 
     /// Открывает unidirectional-SSE соединение Centrifugo с готовым
@@ -296,7 +324,7 @@ mod tests {
     #[test]
     fn connection_jwt_has_sub_and_common_channel() {
         let client = CentrifugeClient::from_config(&config());
-        let token = client.connection_jwt(42).unwrap();
+        let token = client.connection_jwt(42, false).unwrap();
         let data = decode::<Value>(
             &token,
             &DecodingKey::from_secret(b"secret"),
@@ -305,7 +333,7 @@ mod tests {
         .unwrap();
         let claims = data.claims;
         assert_eq!(claims["sub"], "42");
-        assert_eq!(claims["channels"][0], "common");
+        assert_eq!(claims["channels"], json!(["common"]));
         assert!(claims["exp"].as_u64().unwrap() > 0);
     }
 
@@ -351,7 +379,7 @@ mod tests {
         let client = CentrifugeClient::disabled();
         assert!(!client.is_configured());
         assert!(matches!(
-            client.connection_jwt(1),
+            client.connection_jwt(1, true),
             Err(CentrifugeError::NotConfigured)
         ));
     }
@@ -427,10 +455,13 @@ mod tests {
             secret: "secret".into(),
             channel: "common".into(),
         });
-        client.publish_message(&message("привет")).await;
+        let chats = crate::testing::chat_store().await;
+        let author = crate::testing::human(&chats, "alice").await;
+        let chat = chats.open_session(1, None, author).await.unwrap().id;
+        let message = crate::testing::say(&chats, chat, author, "привет").await;
+        client.publish_message(&chats, &message).await;
         let channels = recorded.lock().unwrap().clone();
-        assert!(channels.contains(&"common".to_string()), "{channels:?}");
-        assert!(channels.contains(&"chat:42".to_string()), "{channels:?}");
-        assert!(channels.contains(&"user:5".to_string()), "{channels:?}");
+        let expected = ["common", &chat_channel(chat), &user_channel(author)];
+        assert_eq!(channels, expected);
     }
 }

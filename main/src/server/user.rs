@@ -41,10 +41,11 @@ pub(super) struct Station {
 }
 
 impl Station {
-    /// Проект чата, где работает агент.
+    /// Проект чата, где работает агент; у закрытого чата его нет — 404.
     pub async fn project(&self, state: &AppState) -> Result<Project, AppError> {
         let chat = state.chat_store.get_chat(self.chat_id).await.found()?;
-        state.platform.get_project(chat.project_id).await.found()
+        let project = chat.project_id.ok_or(StatusCode::NOT_FOUND)?;
+        state.platform.get_project(project).await.found()
     }
 }
 

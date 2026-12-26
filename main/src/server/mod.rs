@@ -273,6 +273,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/agents/:id/enabled", post(agents::set_agent_enabled))
         .route("/agents/:id/admin", post(agents::set_agent_admin))
+        .route("/agents/:id/superadmin", post(agents::set_superadmin))
         // === Подключения к LLM ===
         // Имя, url API, ключ и модель. Агент ссылается на подключение;
         // без него агент ходит к дефолтной LLM (одно из подключений отмечается
@@ -320,6 +321,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/chats/:id/read", post(chat::mark_chat_read))
         // Сессия — чат проекта; станцию под работу занимает агент.
         .route("/sessions", post(chat::open_session))
+        // Закрытый чат суперпользователя с суперадмином — без проекта.
+        .route("/private-chats", post(chat::open_private_chat))
         .route(
             "/chats/:id/messages",
             get(chat::list_chat_messages).post(chat::send_message),

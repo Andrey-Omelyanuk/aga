@@ -29,6 +29,16 @@
 //!   автора вопроса. Ответить он не может (выключен, X больше не пишет в этот
 //!   чат) — запрос остаётся открытым.
 //!
+//! # Суперадмин — отдельный процесс
+//!
+//! Суперадмин кластера работает в своём процессе (`aga superadmin`, `Serves`):
+//! учётка Kubernetes с полными правами есть только у его пода, и рантайм обычных
+//! агентов до неё не достаёт. Код один, делят они чаты: закрытые
+//! (`Chat::is_private`) — суперадмину, остальные — `aga agent`; каждый слушает
+//! свой канал, при старте убирает следы только своего прошлого процесса.
+//! В закрытом чате суперадмина звать по имени не нужно: на каждое сообщение
+//! суперпользователя, и в нити тоже, отвечает он.
+//!
 //! Своё сообщение X своего агента не вызывает, шаги (`kind='step'`) — никого;
 //! одно сообщение может вызвать нескольких агентов. Сообщения агентов вызывают
 //! других агентов так же, как сообщения людей. Инструмент `start_thread`
@@ -182,8 +192,18 @@ pub struct Stores {
     pub git: crate::git_host::GitHost,
 }
 
+/// Чьи чаты обслуживает процесс.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Serves {
+    /// `aga agent`: чаты проектов.
+    Projects,
+    /// `aga superadmin`: закрытые чаты.
+    Superadmin,
+}
+
 #[derive(Clone)]
 pub struct AgentRuntime {
+    serves: Serves,
     llm_client: LlmClient,
     platform: PlatformStore,
     trace_store: TraceStore,
@@ -209,6 +229,7 @@ impl AgentRuntime {
         apps_zone: crate::apps::Zone,
     ) -> Self {
         Self {
+            serves: Serves::Projects,
             llm_client,
             platform: stores.platform,
             trace_store: stores.trace,
@@ -230,15 +251,31 @@ impl AgentRuntime {
         self
     }
 
+    /// Рантайм суперадмина: закрытые чаты вместо чатов проектов.
+    pub fn for_superadmin(mut self) -> Self {
+        self.serves = Serves::Superadmin;
+        self
+    }
+
+    /// Обслуживает ли процесс закрытые чаты — и только их.
+    fn serves_private(&self) -> bool {
+        self.serves == Serves::Superadmin
+    }
+
     /// Каналы для подписки: общий канал (туда публикуется каждое сообщение
-    /// любого чата и нити — упоминание `@X` может прийти откуда угодно). Нет ни
+    /// любого чата проекта и нити — упоминание `@X` может прийти откуда угодно),
+    /// у суперадмина — канал закрытых чатов. Нет ни
     /// одного агента — слушать нечего. Выключенные агенты считаются: иначе
     /// после включения догрузка подняла бы всё, что накопилось с простоя.
     pub async fn listen_channels(&self) -> Result<Vec<String>, sqlx::Error> {
         if !self.platform.has_agents().await? {
             return Ok(Vec::new());
         }
-        Ok(vec![self.centrifuge.channel()])
+        Ok(vec![if self.serves_private() {
+            self.centrifuge.private_channel()
+        } else {
+            self.centrifuge.channel()
+        }])
     }
 
     /// Главный цикл процесса: подписка на Centrifugo, разбор событий,
@@ -247,7 +284,11 @@ impl AgentRuntime {
     pub async fn run(&self) {
         self.mark_start().await;
         // Прогоны прошлого процесса оборвались вместе с ним.
-        if let Err(e) = self.trace_store.clear_agent_runs().await {
+        if let Err(e) = self
+            .trace_store
+            .clear_agent_runs(self.serves_private())
+            .await
+        {
             tracing::warn!("agent runtime: старые отметки о прогонах не сняты: {e}");
         }
         loop {
@@ -396,6 +437,10 @@ impl AgentRuntime {
         if msg.kind == KIND_STEP {
             return Vec::new(); // шаги работы — лог, а не реплики
         }
+        // Догрузка (`catch_up`) приносит сообщения всех чатов, не только своего канала.
+        if self.chat_store.is_private(msg.chat_id).await != self.serves_private() {
+            return Vec::new();
+        }
         // Предохранитель от бесконечного пинг-понга агентов (и в корневом
         // чате, где лимитов нитей нет): после `AGA_MAX_AGENT_CHAIN` сообщений
         // агентов подряд следующее агентское никого не вызывает — нужен человек.
@@ -424,6 +469,12 @@ impl AgentRuntime {
         }
         // Кого спрашивают: упомянутые пользователи с привязанным агентом.
         let mut asked: Vec<i64> = Vec::new();
+        // В закрытом чате, кроме суперадмина, спрашивать некого.
+        if self.serves_private() {
+            if let Ok(Some(agent)) = self.platform.superadmin().await {
+                asked.push(agent.user_id);
+            }
+        }
         let text = format!("{} {}", msg.title.clone().unwrap_or_default(), msg.body);
         for name in mentioned_names(&text) {
             if let Ok(Some(user)) = self.chat_store.find_user_by_name(&name).await {
@@ -520,7 +571,10 @@ impl AgentRuntime {
             .trace_store
             .start_agent_run(job.chat_id, job.author_id)
             .await;
-        events.publish_lifecycle("agent_started", job.chat_id).await;
+        let chats = &self.chat_store;
+        events
+            .publish_lifecycle(chats, "agent_started", job.chat_id)
+            .await;
         let result = std::panic::AssertUnwindSafe(self.perform_job(job))
             .catch_unwind()
             .await;
@@ -533,7 +587,7 @@ impl AgentRuntime {
             Err(e) => tracing::warn!("runtime: отметка о прогоне не поставлена: {e}"),
         }
         events
-            .publish_lifecycle("agent_finished", job.chat_id)
+            .publish_lifecycle(chats, "agent_finished", job.chat_id)
             .await;
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
@@ -562,9 +616,10 @@ impl AgentRuntime {
     }
 }
 
-/// Точка входа режима `aga agent`: конфиг, БД, подписка. SSO/JWKS не нужны —
-/// процесс серверный, HTTP не раздаёт.
-pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
+/// Точка входа режимов `aga agent` и `aga superadmin`: конфиг, БД, подписка.
+/// SSO/JWKS не нужны — процесс серверный, HTTP не раздаёт.
+pub async fn agent_main(db_path: &str, serves: Serves) -> Result<(), Box<dyn std::error::Error>> {
+    let private = serves == Serves::Superadmin;
     let config_path =
         std::env::var("AGA_CONFIG_PATH").unwrap_or_else(|_| "./config/roles.yaml".to_string());
     let config = Config::load(&config_path)?;
@@ -582,15 +637,17 @@ pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>>
     let cluster = Cluster::from_env();
     // Прогоны прошлого процесса (падение, рестарт пода) не продолжатся —
     // отмечаем их прерванными, а не `running` навсегда.
-    match trace_store.interrupt_running_tasks().await {
+    match trace_store.interrupt_running_tasks(private).await {
         Ok(0) => {}
         Ok(n) => tracing::warn!("aga agent: {n} задач прошлого запуска отмечены interrupted"),
         Err(e) => tracing::warn!("aga agent: не удалось отметить прерванные задачи: {e}"),
     }
     // Доступы команд прошлого процесса к ядру отзываются: эти команды уже
-    // не идут.
-    if let Err(e) = chat_store.revoke_all_station_tokens().await {
-        tracing::warn!("aga agent: доступы прошлых команд не отозваны: {e}");
+    // не идут. Суперадмин доступов не выдаёт, а отозвал бы чужие.
+    if !private {
+        if let Err(e) = chat_store.revoke_all_station_tokens().await {
+            tracing::warn!("aga agent: доступы прошлых команд не отозваны: {e}");
+        }
     }
     tokio::spawn(heartbeat_loop(heartbeat_path()));
     let runtime = AgentRuntime::new(
@@ -606,7 +663,11 @@ pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>>
         crate::apps::Zone::from_env()?,
     )
     .with_station_core_url(std::env::var("AGA_STATION_CORE_URL").ok());
-    tracing::info!("aga agent: рантайм запущен, HTTP-сервер не поднят");
+    let runtime = match serves {
+        Serves::Projects => runtime,
+        Serves::Superadmin => runtime.for_superadmin(),
+    };
+    tracing::info!("aga agent: рантайм запущен ({serves:?}), HTTP-сервер не поднят");
     runtime.run().await;
     Ok(())
 }

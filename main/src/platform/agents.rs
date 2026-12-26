@@ -6,6 +6,14 @@
 //! Человек-админ станциями сам не управляет: настраивает секреты, ведёт команды
 //! и просит агента-админа о работах (в чате).
 //!
+//! # Суперадмин кластера (`superadmin`, `POST /agents/:id/superadmin`)
+//!
+//! Агент с полным доступом к кластеру — один на стенд: назначение другого
+//! снимает прежнего. Назначает его суперпользователь и только на боте: агент
+//! человека настраивает сам человек, а суперадмина — суперпользователь.
+//! Админом команды он быть не может: в чатах проектов он не отвечает
+//! (`access::agent_answers`), и просьбы команды остались бы без ответа.
+//!
 //! # Агент привязан к пользователю
 //!
 //! `agents.user_id` уникален — у пользователя не больше одного агента
@@ -135,6 +143,41 @@ impl PlatformStore {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Назначить агента суперадмином вместо прежнего или снять с него эту роль.
+    /// Агента нет — false.
+    pub async fn set_superadmin(&self, id: i64, on: bool) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = ?)")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !known {
+            return Ok(false);
+        }
+        if on {
+            sqlx::query("INSERT OR REPLACE INTO superadmin (id, agent_id) VALUES (1, ?)")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE agents SET is_admin = 0 WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM superadmin WHERE agent_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Суперадмин кластера, если он назначен.
+    pub async fn superadmin(&self) -> Result<Option<AgentDef>, sqlx::Error> {
+        Ok(self.agents_where("is_superadmin = ?", 1).await?.pop())
+    }
+
     /// Все агенты-админы.
     pub async fn list_admin_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
         self.agents_where("is_admin = ?", 1).await
@@ -161,8 +204,12 @@ impl PlatformStore {
         value: i64,
     ) -> Result<Vec<AgentDef>, sqlx::Error> {
         let mut agents: Vec<AgentDef> = sqlx::query_as(&format!(
-            "SELECT id, user_id, description, max_iterations, llm_id, enabled, is_admin \
-             FROM agents WHERE {condition} ORDER BY id"
+            "SELECT * FROM ( \
+                SELECT id, user_id, description, max_iterations, llm_id, enabled, is_admin, \
+                       EXISTS (SELECT 1 FROM superadmin s WHERE s.agent_id = agents.id) \
+                           AS is_superadmin \
+                FROM agents \
+             ) WHERE {condition} ORDER BY id"
         ))
         .bind(value)
         .fetch_all(&self.pool)

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta, CardTitle } from '@/components/ui/card';
+import { ConfirmButton } from '@/components/ui/ConfirmButton';
 import { Field } from '@/components/ui/Field';
 import { NameForm } from '@/components/core/NameForm';
 import { SideList, SideSection, SideTitle } from '@/components/core/SideList';
@@ -180,6 +181,8 @@ export const UserDetails = observer(
     const setActive = () => act(() => userApi.setActive(user.id, !user.active), null, 'users.activeError');
     const toggleAgent = (a: Agent) => act(() => agentApi.setEnabled(a.id, !a.enabled), null, 'agents.toggleError');
     const toggleAdmin = (a: Agent) => act(() => agentApi.setAdmin(a.id, !a.is_admin), null, 'agents.adminError');
+    const setSuperadmin = (a: Agent, on: boolean) =>
+      act(() => agentApi.setSuperadmin(a.id, on), null, 'agents.superadminError');
     const bindAgent = () => act(() => agentApi.create(newBotAgent(user.id)), 'agents.bound', 'agents.bindError');
 
     return (
@@ -220,6 +223,9 @@ export const UserDetails = observer(
                   {agent.is_admin && (
                     <Badge variant="warn">{t('agents.adminBadge')}</Badge>
                   )}
+                  {agent.is_superadmin && (
+                    <Badge variant="warn">{t('agents.superadminBadge')}</Badge>
+                  )}
                 </>
               )}
             </div>
@@ -232,10 +238,27 @@ export const UserDetails = observer(
                         {t(agent.enabled ? 'agents.turnOff' : 'agents.turnOn')}
                       </Button>
                     )}
-                    {isAdmin && (
+                    {isAdmin && !agent.is_superadmin && (
                       <Button variant="outline" size="sm" onClick={() => void toggleAdmin(agent)}>
                         {t(agent.is_admin ? 'agents.removeAdmin' : 'agents.makeAdmin')}
                       </Button>
+                    )}
+                    {isAdmin && agent.is_superadmin && (
+                      <Button variant="outline" size="sm" onClick={() => void setSuperadmin(agent, false)}>
+                        {t('agents.removeSuperadmin')}
+                      </Button>
+                    )}
+                    {isAdmin && user.isBot && !agent.is_superadmin && (
+                      <ConfirmButton
+                        variant="outline"
+                        size="sm"
+                        dialogTitle={t('agents.superadminConfirmTitle', { name: user.name })}
+                        dialogMessage={t('agents.superadminConfirmMessage')}
+                        confirmLabel={t('agents.makeSuperadmin')}
+                        onConfirm={() => setSuperadmin(agent, true)}
+                      >
+                        {t('agents.makeSuperadmin')}
+                      </ConfirmButton>
                     )}
                   </div>
                 )}

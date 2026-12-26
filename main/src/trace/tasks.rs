@@ -52,13 +52,36 @@ impl TraceStore {
         Ok(())
     }
 
-    /// Задачи, оставшиеся `running` после падения/рестарта агент-рантайма
-    /// (единственный процесс, который их исполняет), — `interrupted`.
+    /// Записать, в каком чате идёт задача, — до её начала: трасса появляется
+    /// с первым шагом, и чужой закрытый чат выдала бы она.
+    pub async fn link_task_chat(&self, task_id: &str, chat_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO task_chats (task_id, chat_id) VALUES (?, ?)")
+            .bind(task_id)
+            .bind(chat_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Чат задачи; None — задача старше записи о чатах.
+    pub async fn task_chat(&self, task_id: &str) -> Result<Option<i64>, sqlx::Error> {
+        sqlx::query_scalar("SELECT chat_id FROM task_chats WHERE task_id = ?")
+            .bind(task_id)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// Задачи, оставшиеся `running` после падения/рестарта рантайма, —
+    /// `interrupted`. Рантаймов два: задачи закрытых чатов (`private`) исполняет
+    /// суперадмин, остальные — `aga agent`; каждый прерывает только свои.
     /// Возвращает число таких задач. Ждущие ответа человека не трогаются.
-    pub async fn interrupt_running_tasks(&self) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
-            "UPDATE tasks SET status = 'interrupted', completed_at = CURRENT_TIMESTAMP WHERE status = 'running'",
-        )
+    pub async fn interrupt_running_tasks(&self, private: bool) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(&format!(
+            "UPDATE tasks SET status = 'interrupted', completed_at = CURRENT_TIMESTAMP \
+             WHERE status = 'running' AND (id IN ( \
+                 SELECT task_id FROM task_chats WHERE chat_id IN ({PRIVATE_CHATS}))) = ?"
+        ))
+        .bind(private)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())

@@ -1,5 +1,5 @@
 import { observer } from 'mobx-react-lite';
-import { MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
+import { MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -44,8 +44,16 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
   // чатов нет — место отдано стартовому экрану.
   const chatListMode = chatMode && !noProjects;
   const collapsed = isMobile ? !chatListMode : collapsedChoice;
-  const { chats, currentChatId, activeProject, hasProjects, frozen, canCreate, createChat } =
-    useProjectChats(chatMode);
+  const {
+    chats,
+    currentChatId,
+    activeProject,
+    hasProjects,
+    frozen,
+    canCreate,
+    createChat,
+    createPrivateChat,
+  } = useProjectChats(chatMode);
   // Переходы сохраняют проект в адресе (`?project=`).
   const go = (pathname: string) => navigate({ pathname, search: location.search });
   const toggleMode = () => go(chatMode ? '/spaces' : '/chat');
@@ -103,10 +111,10 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
       </div>
 
       {chatListMode && (
-        <div className={cn('p-2 pb-0', collapsed && 'flex justify-center')}>
+        <div className={cn('flex gap-1.5 p-2 pb-0', collapsed && 'flex-col items-center')}>
           <Button
             variant="outline"
-            className={collapsed ? undefined : 'w-full'}
+            className={collapsed ? undefined : 'min-w-0 flex-1'}
             size={collapsed ? 'icon' : 'default'}
             aria-label={t('chat.newChat')}
             title={frozen ? t('sessions.projectFrozen') : t('chat.newChat')}
@@ -115,6 +123,18 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
           >
             {collapsed ? <Plus className="h-4 w-4" /> : t('chat.newChat')}
           </Button>
+          {me.is_admin && (
+            <Button
+              variant="outline"
+              size="icon"
+              className="shrink-0"
+              aria-label={t('chat.newPrivateChat')}
+              title={t('chat.newPrivateChat')}
+              onClick={() => void createPrivateChat()}
+            >
+              <ShieldCheck className="h-4 w-4" />
+            </Button>
+          )}
         </div>
       )}
       {chatMode ? (

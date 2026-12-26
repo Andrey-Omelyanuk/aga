@@ -99,6 +99,11 @@ async function open(fields: object = {}, id = 42): Promise<HTMLElement> {
   return container;
 }
 
+it('в шапке закрытого чата сказано, кто его видит', async () => {
+  const container = await open({ project_id: null });
+  expect(container.querySelector('header')?.textContent).toContain('chat.privateNote');
+});
+
 /** Событие общего канала. */
 const emit = (event: PubSubEvent) => act(async () => eventHandler!(event));
 

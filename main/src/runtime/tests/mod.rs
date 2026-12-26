@@ -15,6 +15,7 @@ mod apps;
 mod external;
 mod live;
 mod stations;
+mod superadmin;
 
 /// Актор правок команды в тестах (имя для истории не важно).
 fn by(id: i64) -> Actor<'static> {

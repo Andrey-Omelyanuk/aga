@@ -220,7 +220,10 @@
     "transcribe": "Transcribe",
     "transcribing": "Transcribing…",
     "transcribeFailed": "The voice is recorded but not transcribed",
-    "micUnavailable": "The microphone is unavailable — allow it in the browser"
+    "micUnavailable": "The microphone is unavailable — allow it in the browser",
+    "newPrivateChat": "Chat with the superadmin",
+    "groupPrivate": "With the superadmin",
+    "privateNote": "Chat with the superadmin, only admins see it"
   },
   "sessions": {
     "failedToOpen": "Failed to open session",
@@ -296,7 +299,14 @@
     "adminBadge": "team admin",
     "makeAdmin": "Make team admin",
     "removeAdmin": "Remove team admin",
-    "adminError": "Failed to change team admin"
+    "adminError": "Failed to change team admin",
+    "superadminBadge": "superadmin",
+    "makeSuperadmin": "Make superadmin",
+    "removeSuperadmin": "Remove superadmin",
+    "superadminError": "Could not change the superadmin",
+    "superadminConfirmTitle": "Make {{name}} the superadmin?",
+    "superadminConfirmMessage": "The bot gets full access to the cluster: it can create stations and assign them to teams. Only admins can talk to it. The previous superadmin loses the role.",
+    "superadminNoSkills": "The superadmin does not read skills: any participant can edit them"
   },
   "history": {
     "historyTitle": "Change history",

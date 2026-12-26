@@ -16,6 +16,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{ActiveUser, Admin, AppError, AppState, Found, User};
+use crate::chat::USER_BOT;
 use crate::platform::{AgentDef, AgentSpec};
 
 /// Агент в API: настройки плюс имя пользователя, за которого он отвечает.
@@ -45,7 +46,7 @@ async fn can_configure(state: &AppState, me: i64, owner: i64) -> Result<bool, Ap
     if owner == me {
         return Ok(true);
     }
-    Ok(user.kind == crate::chat::USER_BOT && state.chat_store.is_super_user(me).await?)
+    Ok(user.kind == USER_BOT && state.chat_store.is_super_user(me).await?)
 }
 
 pub(super) async fn list_agents(
@@ -142,7 +143,37 @@ pub(super) async fn set_agent_admin(
     State(state): State<AppState>,
     Json(payload): Json<SetAgentAdminRequest>,
 ) -> Result<Json<AgentView>, AppError> {
+    let agent = state.platform.get_agent(id).await.found()?;
+    if payload.admin && agent.is_superadmin {
+        let reason = "суперадмин не бывает админом команды: в чатах проектов он не отвечает";
+        return Err(AppError::Text(StatusCode::CONFLICT, reason.into()));
+    }
     let changed = state.platform.set_agent_admin(id, payload.admin);
+    changed.await.found()?;
+    agent_view(&state, id).await
+}
+
+#[derive(Deserialize)]
+pub struct SetSuperadminRequest {
+    pub superadmin: bool,
+}
+
+/// Назначить бота суперадмином кластера (вместо прежнего) или снять его: только
+/// суперпользователь. Агента человека назначить нельзя — 400: настраивает его сам
+/// человек, и полный доступ к кластеру получил бы участник.
+pub(super) async fn set_superadmin(
+    _: Admin,
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(payload): Json<SetSuperadminRequest>,
+) -> Result<Json<AgentView>, AppError> {
+    let agent = state.platform.get_agent(id).await.found()?;
+    let user = state.chat_store.get_user(agent.user_id).await.found()?;
+    if payload.superadmin && user.kind != USER_BOT {
+        let reason = "суперадмином назначают только бота: агента человека настраивает он сам";
+        return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
+    }
+    let changed = state.platform.set_superadmin(id, payload.superadmin);
     changed.await.found()?;
     agent_view(&state, id).await
 }

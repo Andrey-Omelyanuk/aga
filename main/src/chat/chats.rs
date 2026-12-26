@@ -1,8 +1,8 @@
 use super::*;
 
-/// Чат с проектом: проект знает только сессия корневого чата.
+/// Чат с проектом: проект знает только сессия корневого чата, у закрытого её нет.
 const SELECT_CHAT: &str =
-    "SELECT c.*, s.project_id FROM chats c JOIN sessions s ON s.chat_id = c.root_id";
+    "SELECT c.*, s.project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.root_id";
 
 impl ChatStore {
     pub async fn is_owner(&self, chat_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
@@ -20,9 +20,9 @@ impl ChatStore {
             .await
     }
 
-    /// Список чатов — одинаковый для всех: персональной видимости нет. В нём
-    /// только корневые чаты: нити (дочерние чаты) живут внутри родителя,
-    /// свёрнутые у сообщения.
+    /// Все корневые чаты, вместе с закрытыми: кому какие показать, решает
+    /// вызывающий (`access::can_read`). Нити (дочерние чаты) живут внутри
+    /// родителя, свёрнутые у сообщения.
     pub async fn list_chats(&self) -> Result<Vec<Chat>, sqlx::Error> {
         sqlx::query_as(&format!(
             "{SELECT_CHAT} WHERE c.root_id = c.id ORDER BY c.updated_at DESC"
@@ -39,6 +39,15 @@ impl ChatStore {
         .bind(parent_chat_id)
         .fetch_all(&self.pool)
         .await
+    }
+
+    /// Закрыт ли чат от участников (`Chat::is_private`). Чата нет или БД не
+    /// ответила — закрыт: его событие лучше потерять, чем показать всем.
+    pub async fn is_private(&self, chat_id: i64) -> bool {
+        match self.get_chat(chat_id).await {
+            Ok(Some(chat)) => chat.is_private(),
+            _ => true,
+        }
     }
 
     /// Добавить участника, если его ещё нет.

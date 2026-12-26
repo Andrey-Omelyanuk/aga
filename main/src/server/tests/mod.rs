@@ -22,6 +22,7 @@ mod git;
 mod llm;
 mod local_auth;
 mod mcp;
+mod private_chat;
 mod projects;
 mod router;
 mod sso;

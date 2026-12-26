@@ -302,6 +302,7 @@ impl RuntimeStations {
     pub(super) async fn chat_project(&self) -> Result<Project, BoxError> {
         let chat = self.runtime.chat_store.get_chat(self.chat_id).await?;
         let id = chat.ok_or("чата нет")?.project_id;
+        let id = id.ok_or("у закрытого чата проекта нет")?;
         let project = self.runtime.platform.get_project(id).await?;
         Ok(project.ok_or("проекта чата нет")?)
     }

@@ -7,7 +7,18 @@ import type { Project } from '@/models/project';
 import { AppSidebar } from './AppSidebar';
 import { renderLoaded } from '@/test/render';
 
-const chats = [
+const { me, openPrivateChat } = vi.hoisted(() => ({
+  me: { is_admin: false, user: null },
+  openPrivateChat: vi.fn(async () => ({ id: 77 })),
+}));
+vi.mock('@/services/me', () => ({ default: me }));
+vi.mock('@/models/chat', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/models/chat')>()),
+  openPrivateChat,
+}));
+
+let chats: object[];
+const projectChats = [
   { id: 10, title: 'Бэкенд', state: 'OPEN', project_id: 1 },
   { id: 20, title: 'Мобильный', state: 'OPEN', project_id: 2 },
 ];
@@ -50,7 +61,11 @@ async function renderAt(url: string, project?: number) {
 }
 
 describe('AppSidebar: чаты', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    me.is_admin = false;
+    chats = projectChats;
+  });
 
   it('видны чаты проекта; переход в чат сохраняет проект в адресе', async () => {
     const { rows, titles } = await renderAt('/chat?project=2', 2);
@@ -66,6 +81,25 @@ describe('AppSidebar: чаты', () => {
     expect(titles()[0]).toContain('Мобильный');
     await act(async () => activeProject.set(1));
     expect(activeProject.value).toBe(1);
+  });
+
+  it('закрытый чат виден при любом проекте и проекта не меняет', async () => {
+    chats = [...projectChats, { id: 30, title: 'Базы', state: 'OPEN', project_id: null }];
+    const { container, activeProject, titles } = await renderAt('/chat/30?project=2', 2);
+    expect(titles().map((title) => title?.slice(0, 4))).toEqual(['Базы', 'Моби']);
+    expect(container.textContent).toContain('chat.groupPrivate');
+    expect(activeProject.value).toBe(2);
+  });
+
+  it('суперпользователь открывает закрытый чат с суперадмином, участнику кнопки нет', async () => {
+    const button = (root: HTMLElement) =>
+      root.querySelector<HTMLElement>('[aria-label="chat.newPrivateChat"]');
+    expect(button((await renderAt('/chat?project=2', 2)).container)).toBeNull();
+    me.is_admin = true;
+    const { container } = await renderAt('/chat?project=2', 2);
+    await act(async () => button(container)!.click());
+    expect(openPrivateChat).toHaveBeenCalledOnce();
+    expect(place).toBe('/chat/77?project=2');
   });
 });
 

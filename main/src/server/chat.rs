@@ -1,5 +1,8 @@
 //! Модель чата: пользователи (`/users`, `/users/me`), connection-JWT
 //! Centrifugo, чаты, сообщения и команды, нити.
+//!
+//! Чат в хендлер попадает через `visible_chat`: закрытого чата для участника нет
+//! (404) — ни страницы, ни сообщений, ни отметки о прочтении.
 
 use axum::{
     extract::{Path, State},
@@ -11,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::projects::refuse_frozen;
 use super::{can_write, can_write_project, ActiveUser, Admin, AppError, AppState, Found, User};
+use crate::access::can_read;
 use crate::auth::hash_password;
 use crate::chat::{
     parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, NewMessage, SessionError,
@@ -180,8 +184,25 @@ pub(super) async fn connection_jwt(
     if !state.centrifuge.is_configured() {
         return Err(StatusCode::NOT_FOUND.into());
     }
-    let token = state.centrifuge.connection_jwt(user_id)?;
+    // Те же, кто видит закрытые чаты: суперпользователь и не деактивирован.
+    let user = state.chat_store.get_user(user_id).await.found()?;
+    let private = user.is_super_user && user.active;
+    let token = state.centrifuge.connection_jwt(user_id, private)?;
     Ok(Json(ConnectionJwtResponse { token }))
+}
+
+/// Чат, который пользователь видит (`access::can_read`); нет его или он закрыт от
+/// этого пользователя — 404: о закрытом чате участник не узнаёт и по ответу.
+pub(super) async fn visible_chat(
+    state: &AppState,
+    id: i64,
+    user_id: i64,
+) -> Result<Chat, AppError> {
+    let chat = state.chat_store.get_chat(id).await.found()?;
+    if !can_read(&state.chat_store, &chat, user_id).await {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    Ok(chat)
 }
 
 /// Строка списка чатов: чат и то, по чему его узнают, не открывая. Нити
@@ -202,7 +223,12 @@ pub(super) async fn list_chats(
     User(user_id): User,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ChatListItem>>, AppError> {
-    let chats = state.chat_store.list_chats().await?;
+    let mut chats = Vec::new();
+    for chat in state.chat_store.list_chats().await? {
+        if can_read(&state.chat_store, &chat, user_id).await {
+            chats.push(chat);
+        }
+    }
     let mut last = state.chat_store.last_messages().await?;
     let unread = state.chat_store.unread_counts(user_id).await?;
     let activity = Activity::load(&state).await?;
@@ -271,7 +297,7 @@ pub(super) async fn mark_chat_read(
     State(state): State<AppState>,
     Json(payload): Json<MarkReadRequest>,
 ) -> Result<StatusCode, AppError> {
-    let chat = state.chat_store.get_chat(id).await.found()?;
+    let chat = visible_chat(&state, id, user_id).await?;
     state
         .chat_store
         .mark_read(chat.root_id, user_id, payload.message_id)
@@ -308,7 +334,7 @@ pub(super) async fn get_chat(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<ChatDetail>, AppError> {
-    let chat = state.chat_store.get_chat(id).await.found()?;
+    let chat = visible_chat(&state, id, user_id).await?;
     let activity = Activity::load(&state).await?;
     let mut detail = chat_detail(&state, &activity, chat).await?;
     detail.can_write = Some(can_write(&state, id, user_id).await);
@@ -367,7 +393,40 @@ pub(super) async fn open_session(
         .open_session(payload.project_id, payload.title.as_deref(), user_id)
         .await?;
     let events = &state.centrifuge;
-    events.publish_lifecycle("session_opened", chat.id).await;
+    events
+        .publish_lifecycle(&state.chat_store, "session_opened", chat.id)
+        .await;
+    Ok(Json(chat))
+}
+
+#[derive(Deserialize)]
+pub struct OpenPrivateChatRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Открыть закрытый чат с суперадмином — без проекта: только суперпользователь
+/// (иначе 403). Суперадмин не назначен — 409: отвечать в чате было бы некому.
+pub(super) async fn open_private_chat(
+    Admin(user_id): Admin,
+    State(state): State<AppState>,
+    Json(payload): Json<OpenPrivateChatRequest>,
+) -> Result<Json<Chat>, AppError> {
+    let Some(superadmin) = state.platform.superadmin().await? else {
+        let reason = "суперадмин не назначен: назначь им бота на странице «Агенты»";
+        return Err(AppError::Text(StatusCode::CONFLICT, reason.into()));
+    };
+    let chats = &state.chat_store;
+    let chat = chats
+        .open_private_chat(payload.title.as_deref(), user_id)
+        .await?;
+    chats
+        .ensure_participant(chat.id, superadmin.user_id)
+        .await?;
+    let events = &state.centrifuge;
+    events
+        .publish_lifecycle(chats, "session_opened", chat.id)
+        .await;
     Ok(Json(chat))
 }
 
@@ -377,9 +436,12 @@ pub(super) async fn close_chat(
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<StatusCode, AppError> {
+    visible_chat(&state, id, user_id).await?;
     state.chat_store.close_session(id, user_id).await?;
     let events = &state.centrifuge;
-    events.publish_lifecycle("session_closed", id).await;
+    events
+        .publish_lifecycle(&state.chat_store, "session_closed", id)
+        .await;
     Ok(StatusCode::OK)
 }
 
@@ -427,9 +489,11 @@ pub(super) async fn send_message(
     // Чат не знает про агентов: только публикует событие в каналы. Подписчик
     // (`aga agent`) сам решает, запускать ли агента по привязке к автору.
     let events = &state.centrifuge;
-    events.publish_message(&message).await;
+    events.publish_message(&state.chat_store, &message).await;
     if closed {
-        events.publish_lifecycle("session_closed", chat_id).await;
+        events
+            .publish_lifecycle(&state.chat_store, "session_closed", chat_id)
+            .await;
     }
     Ok(Json(SendMessageResponse { message }))
 }
@@ -469,9 +533,9 @@ pub(super) async fn start_message_thread(
     // Родитель узнаёт, что в нём появилась свёрнутая нить.
     let events = &state.centrifuge;
     events
-        .publish_lifecycle("thread_started", origin.chat_id)
+        .publish_lifecycle(&state.chat_store, "thread_started", origin.chat_id)
         .await;
-    events.publish_message(&message).await;
+    events.publish_message(&state.chat_store, &message).await;
     Ok(Json(StartThreadResponse { chat, message }))
 }
 
@@ -490,16 +554,20 @@ pub(super) async fn post_message_to_parent(
     }
     let posted = state.chat_store.post_to_parent(message_id).await?;
     let message = posted.ok_or(StatusCode::BAD_REQUEST)?;
-    state.centrifuge.publish_message(&message).await;
+    state
+        .centrifuge
+        .publish_message(&state.chat_store, &message)
+        .await;
     Ok(Json(message))
 }
 
 pub(super) async fn list_chat_messages(
-    _: User,
+    User(user_id): User,
     Path(chat_id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<Message>>, AppError> {
-    Ok(Json(state.chat_store.list_messages(chat_id).await?))
+    let chat = visible_chat(&state, chat_id, user_id).await?;
+    Ok(Json(state.chat_store.list_messages(chat.id).await?))
 }
 
 /// Скрытая часть сообщения из сокращений: каждое слово `/имя` в тексте

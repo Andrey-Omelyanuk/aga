@@ -7,6 +7,12 @@
 //! работу выбирает агент. Закрытие (`close_session`, только владелец или
 //! суперпользователь локального режима) закрывает чат.
 //! Проект чата, в том числе нити, — `Chat::project_id` (у корня — из сессии).
+//!
+//! # Закрытый чат — без проекта
+//!
+//! `open_private_chat` создаёт корневой чат без сессии: проекта у него нет, а
+//! значит, нет и команд, чьи права решали бы, кто его видит. Видят его и пишут
+//! в нём суперпользователи и суперадмин (`access.rs`).
 
 use super::chats::add_participant;
 use super::*;
@@ -23,26 +29,27 @@ impl ChatStore {
         created_by_id: i64,
     ) -> Result<Chat, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        let result = sqlx::query(
-            "INSERT INTO chats (root_id, parent_id, level, title, created_by_id) VALUES (0, NULL, 0, ?, ?)",
-        )
-        .bind(title)
-        .bind(created_by_id)
-        .execute(&mut *tx)
-        .await?;
-        let chat_id = result.last_insert_rowid();
-        sqlx::query("UPDATE chats SET root_id = ? WHERE id = ?")
-            .bind(chat_id)
-            .bind(chat_id)
-            .execute(&mut *tx)
-            .await?;
-        add_participant(&mut *tx, chat_id, created_by_id).await?;
+        let chat_id = insert_root_chat(&mut tx, title, created_by_id).await?;
         sqlx::query("INSERT INTO sessions (chat_id, project_id, owner_id) VALUES (?, ?, ?)")
             .bind(chat_id)
             .bind(project_id)
             .bind(created_by_id)
             .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
+        self.get_chat(chat_id)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)
+    }
+
+    /// Открыть закрытый чат: корневой чат без сессии и проекта.
+    pub async fn open_private_chat(
+        &self,
+        title: Option<&str>,
+        created_by_id: i64,
+    ) -> Result<Chat, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let chat_id = insert_root_chat(&mut tx, title, created_by_id).await?;
         tx.commit().await?;
         self.get_chat(chat_id)
             .await?
@@ -75,4 +82,27 @@ impl ChatStore {
         .fetch_optional(&self.pool)
         .await
     }
+}
+
+/// Корневой чат (`root_id` — он сам) с автором-участником.
+async fn insert_root_chat(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    title: Option<&str>,
+    created_by_id: i64,
+) -> Result<i64, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO chats (root_id, parent_id, level, title, created_by_id) VALUES (0, NULL, 0, ?, ?)",
+    )
+    .bind(title)
+    .bind(created_by_id)
+    .execute(&mut **tx)
+    .await?;
+    let chat_id = result.last_insert_rowid();
+    sqlx::query("UPDATE chats SET root_id = ? WHERE id = ?")
+        .bind(chat_id)
+        .bind(chat_id)
+        .execute(&mut **tx)
+        .await?;
+    add_participant(&mut **tx, chat_id, created_by_id).await?;
+    Ok(chat_id)
 }

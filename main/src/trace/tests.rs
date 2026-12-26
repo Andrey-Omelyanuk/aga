@@ -54,12 +54,37 @@ async fn running_tasks_of_previous_process_become_interrupted() {
     store.wait_human_task("t-wait").await.unwrap();
     store.create_task("t-done", "dev").await.unwrap();
     store.complete_task("t-done", "completed").await.unwrap();
-    assert_eq!(store.interrupt_running_tasks().await.unwrap(), 1);
+    assert_eq!(store.interrupt_running_tasks(false).await.unwrap(), 1);
     // Ждущая ответа человека и завершённая не тронуты.
     assert_eq!(
         store.task_statuses().await.unwrap(),
         vec!["interrupted", "waiting_human", "completed"]
     );
+}
+
+/// Рантаймов два: перезапуск одного не обрывает работу другого.
+#[tokio::test]
+async fn restart_of_one_runtime_leaves_tasks_of_the_other() {
+    let db = crate::testing::temp_db();
+    let store = TraceStore::new(&db).await.unwrap();
+    let chats = crate::chat::ChatStore::new(&db).await.unwrap();
+    let admin = crate::testing::human(&chats, "admin").await;
+    let project = chats.open_session(1, None, admin).await.unwrap().id;
+    let private = chats.open_private_chat(None, admin).await.unwrap().id;
+    for (task, chat) in [("t-project", project), ("t-private", private)] {
+        store.link_task_chat(task, chat).await.unwrap();
+        store.create_task(task, "bot").await.unwrap();
+        store.start_agent_run(chat, admin).await.unwrap();
+    }
+    assert_eq!(store.interrupt_running_tasks(true).await.unwrap(), 1);
+    store.clear_agent_runs(true).await.unwrap();
+    let statuses = store.task_statuses().await.unwrap();
+    assert_eq!(statuses, ["running", "interrupted"]);
+    let runs = store.active_agent_runs().await.unwrap();
+    assert_eq!(runs, [(project, admin)]);
+    assert_eq!(store.interrupt_running_tasks(false).await.unwrap(), 1);
+    store.clear_agent_runs(false).await.unwrap();
+    assert!(store.active_agent_runs().await.unwrap().is_empty());
 }
 
 #[tokio::test]

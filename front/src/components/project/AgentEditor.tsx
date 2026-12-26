@@ -99,10 +99,14 @@ export const AgentEditor = observer((props: AgentEditorProps) => {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="space-y-1">
             <div className="text-xs font-medium text-muted-foreground">{t('agents.skills')}</div>
-            {skills.length === 0 && (
-              <div className="text-xs text-muted-foreground">{t('agents.skillsEmpty')}</div>
+            {agent.is_superadmin ? (
+              <div className="text-xs text-muted-foreground">{t('agents.superadminNoSkills')}</div>
+            ) : (
+              skills.length === 0 && (
+                <div className="text-xs text-muted-foreground">{t('agents.skillsEmpty')}</div>
+              )
             )}
-            {skills.map((item) => (
+            {!agent.is_superadmin && skills.map((item) => (
               <label key={item.name} className="flex items-center gap-2 text-xs">
                 <input
                   type="checkbox"

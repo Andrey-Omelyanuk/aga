@@ -186,6 +186,33 @@ describe('user details', () => {
     expect(disabled.textContent).toContain('agents.off');
   });
 
+  it('суперпользователь назначает бота суперадмином — после подтверждения', async () => {
+    const container = show({ user: coder, agent: botAgent });
+    await press(container, 'agents.makeSuperadmin');
+    expect(http.post).not.toHaveBeenCalled();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await press(dialog, 'agents.makeSuperadmin');
+    expect(http.post).toHaveBeenCalledWith('/agents/1/superadmin', { superadmin: true });
+  });
+
+  it('агента человека суперадмином не назначить: кнопки нет', () => {
+    const texts = buttonTexts(show({ user: alice, agent: aliceAgentEnabled }));
+    expect(texts).toContain('agents.makeAdmin');
+    expect(texts).not.toContain('agents.makeSuperadmin');
+  });
+
+  it('у суперадмина нет админства команды и скиллов каталога', async () => {
+    const agent = agentOf(9, coder);
+    agent.is_superadmin = true;
+    const review = { name: 'review' } as UserDetailsProps['skills'][number];
+    const container = show({ user: coder, agent, skills: [review] });
+    expect(container.textContent).toContain('agents.superadminBadge');
+    expect(buttonTexts(container)).not.toContain('agents.makeAdmin');
+    expect(container.querySelector('[aria-label="skill review"]')).toBeNull();
+    await press(container, 'agents.removeSuperadmin');
+    expect(http.post).toHaveBeenCalledWith('/agents/9/superadmin', { superadmin: false });
+  });
+
   it('пароль меняет только админ и только человеку: у бота входа нет', async () => {
     expect(field(show({ user: alice, isAdmin: false }), 'users.newPassword')).toBeNull();
     expect(field(show({ user: coder }), 'users.newPassword')).toBeNull();

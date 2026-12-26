@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS chats (
 );
 CREATE INDEX IF NOT EXISTS idx_chats_root ON chats(root_id);
 
--- Сессия — корневой чат проекта (1:1).
+-- Сессия — корневой чат проекта (1:1). Корневой чат без сессии — закрытый: его
+-- видят и пишут в нём только суперпользователи и суперадмин.
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id),
@@ -323,6 +324,13 @@ CREATE TABLE IF NOT EXISTS agents (
     is_admin INTEGER NOT NULL DEFAULT 0
 );
 
+-- Суперадмин кластера — не больше одного на стенд. Таблицей, а не колонкой
+-- агента: её старая БД получит без сброса стенда.
+CREATE TABLE IF NOT EXISTS superadmin (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS agent_capabilities (
     agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     capability_id INTEGER NOT NULL REFERENCES capabilities(id) ON DELETE CASCADE,
@@ -345,6 +353,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME
+);
+
+-- Чат, в котором идёт задача: по нему решается, кому видна её трасса.
+CREATE TABLE IF NOT EXISTS task_chats (
+    task_id TEXT PRIMARY KEY,
+    chat_id INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS trace_entries (

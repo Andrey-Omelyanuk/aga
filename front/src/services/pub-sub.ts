@@ -5,23 +5,24 @@ import http from './http';
 import me from './me';
 import { wsUrl } from './endpoints';
 
-// Канал обновлений чата: один общий для всех аутентифицированных (см. историю
-// chat-websocket-centrifuge). Пока без пер-чатовых каналов.
-const CHANNEL = 'common';
+// Каналы обновлений чата: один общий для всех аутентифицированных (см. историю
+// chat-websocket-centrifuge) и закрытые чаты — на него ядро подписывает только
+// админов. Пока без пер-чатовых каналов.
+const CHANNELS = ['common', 'common-private'];
 
-/** Событие общего канала. `chat` — в чате изменилось что-то кроме сообщений.
+/** Событие чата. `chat` — в чате изменилось что-то кроме сообщений.
  *  `connected` — связь установлена, в том числе заново: пока её не было,
  *  события пропали. */
 export type PubSubEvent =
   | { type: 'connected' }
   | { type: 'chat'; action: string; chat_id: number }
-  /** Слишком длинное сообщение приходит как null. */
+  /** Слишком длинное сообщение и сообщение закрытого чата приходят как null. */
   | { type: 'message'; chat_id: number; message_id: number; message: ChatMessage | null };
 
 type EventHandler = (event: PubSubEvent) => void;
 
-/** Клиент Centrifuge для реального времени: общий канал `common`, токен на
- *  подключение ядро выдаёт на `/connection-jwt/`. Подключается только у
+/** Клиент Centrifuge для реального времени: общий канал `common`, у админов —
+ *  ещё и закрытых чатов, токен на подключение ядро выдаёт на `/connection-jwt/`. Подключается только у
  *  вошедшего (или в локальном режиме без SSO) и отключается при выходе. */
 class PubSub {
   centrifuge: Centrifuge | null = null;
@@ -45,13 +46,13 @@ class PubSub {
       },
     });
     this.centrifuge.on('error', (ctx: any) => console.error(ctx));
-    // Подписка серверная: connection-JWT несёт `channels: [common]`, и
+    // Подписка серверная: connection-JWT несёт `channels`, и
     // Centrifugo сам подписывает соединение — в том числе заново после
     // переподключения. Клиентская подписка на тот же канал отвергалась
     // («already subscribed», 105), и после рестарта Centrifugo события в чат
     // переставали приходить (пойман e2e: 50-resilience).
     this.centrifuge.on('publication', (ctx: any) => {
-      if (ctx.channel === CHANNEL) this.emit(ctx.data);
+      if (CHANNELS.includes(ctx.channel)) this.emit(ctx.data);
     });
     this.centrifuge.on('connected', () => this.emit({ type: 'connected' }));
     this.centrifuge.connect();
@@ -72,7 +73,7 @@ class PubSub {
     this.centrifuge = null;
   }
 
-  /// Подписка на события общего канала. Возвращает функцию отписки.
+  /// Подписка на события чатов. Возвращает функцию отписки.
   on_event(handler: EventHandler): () => void {
     this.handlers.push(handler);
     return () => {

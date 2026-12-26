@@ -1,9 +1,19 @@
-//! Права пользователя: кто пишет в чат и в проект. Общие для
+//! Права пользователя: кто видит чат, кто пишет в чат и в проект. Общие для
 //! HTTP-сервера (хендлеры) и агент-рантайма: агент наследует права своего
 //! пользователя — отвечает только туда, куда тот может писать.
 //!
-//! Видимость открытая — читать любой чат может любой участник; права
-//! ограничивают только запись и правку.
+//! Видимость открытая — читать любой чат проекта может любой участник; права
+//! ограничивают только запись и правку. Исключение одно — закрытые чаты.
+//!
+//! # Закрытый чат
+//!
+//! Чат без проекта (`Chat::is_private`) — разговор суперпользователя с
+//! суперадмином: в нём вывод команд кластера. Видят его активные
+//! суперпользователи (`can_read`), пишут они же и сам суперадмин; для остальных
+//! его нет — 404, а не 403. Правило одно на список, страницу, сообщения, файлы и
+//! трассу; события идут в отдельный канал (`centrifuge.rs`). Отвечает в нём
+//! только суперадмин и только человеку-суперпользователю, а в чатах проектов
+//! суперадмин не отвечает никому: иначе просьбу ему передал бы любой участник.
 //!
 //! # Видимость открытая, запись — по правам
 //!
@@ -12,7 +22,7 @@
 //! суперпользователь тоже); закрытый чат и чат замороженного проекта — никто;
 //! остальные чаты — суперпользователь и член любой из команд проекта, участники
 //! чата не важны.
-//! Чатов без проекта нет. Деактивированный не заводит и чатов, сессий, не
+//! Деактивированный не заводит и чатов, сессий, не
 //! закрывает их (`ActiveUser`, 403). Тем же `access::can_write` рантайм
 //! решает, отвечать ли агенту за пользователя.
 //!
@@ -24,8 +34,19 @@
 //! ни для ботов других команд, ни для ответа на вопрос бота. Агента человека
 //! это не касается: он отвечает всем, кто пишет в чат.
 
-use crate::chat::{ChatStore, USER_BOT};
+use crate::chat::{Chat, ChatStore, USER_BOT, USER_HUMAN};
 use crate::platform::{AgentDef, PlatformStore};
+
+/// Видит ли пользователь чат: чат проекта — любой, закрытый — только активный
+/// суперпользователь.
+pub async fn can_read(chat: &ChatStore, target: &Chat, user_id: i64) -> bool {
+    !target.is_private() || is_active_super_user(chat, user_id).await
+}
+
+async fn is_active_super_user(chat: &ChatStore, user_id: i64) -> bool {
+    chat.is_active(user_id).await.unwrap_or(false)
+        && chat.is_super_user(user_id).await.unwrap_or(false)
+}
 
 /// Может ли пользователь писать в чат: чат открыт, его проект не заморожен, а
 /// сам он может писать в проект. Закрытый и замороженный только читают — даже
@@ -39,15 +60,28 @@ pub async fn can_write(
     let Ok(Some(target)) = chat.get_chat(chat_id).await else {
         return false;
     };
-    let frozen = platform.project_frozen(target.project_id).await;
-    target.state == "OPEN"
-        && !frozen.unwrap_or(true)
-        && can_write_project(chat, platform, target.project_id, user_id).await
+    if target.state != "OPEN" {
+        return false;
+    }
+    let Some(project) = target.project_id else {
+        return is_active_super_user(chat, user_id).await
+            || (is_superadmin(platform, user_id).await
+                && chat.is_active(user_id).await.unwrap_or(false));
+    };
+    let frozen = platform.project_frozen(project).await;
+    !frozen.unwrap_or(true) && can_write_project(chat, platform, project, user_id).await
+}
+
+/// Отвечает ли за пользователя суперадмин кластера.
+async fn is_superadmin(platform: &PlatformStore, user_id: i64) -> bool {
+    let superadmin = platform.superadmin().await;
+    superadmin.is_ok_and(|agent| agent.is_some_and(|a| a.user_id == user_id))
 }
 
 /// Ответит ли агент в чате, если его пользователя там спросит `asker`: он
 /// включён, наследует право пользователя писать в чат, а бот — ещё и состоит с
-/// `asker` в одной команде.
+/// `asker` в одной команде. В закрытом чате отвечает только суперадмин и только
+/// человеку-суперпользователю, в чатах проектов суперадмин молчит.
 pub async fn agent_answers(
     chat: &ChatStore,
     platform: &PlatformStore,
@@ -55,9 +89,18 @@ pub async fn agent_answers(
     agent: &AgentDef,
     asker: i64,
 ) -> bool {
-    agent.enabled
-        && can_write(chat, platform, chat_id, agent.user_id).await
-        && serves(chat, platform, agent.user_id, asker).await
+    let private = chat.is_private(chat_id).await;
+    if private != agent.is_superadmin {
+        return false;
+    }
+    let served = if private {
+        let person = chat.get_user(asker).await;
+        person.is_ok_and(|u| u.is_some_and(|u| u.kind == USER_HUMAN))
+            && is_active_super_user(chat, asker).await
+    } else {
+        serves(chat, platform, agent.user_id, asker).await
+    };
+    agent.enabled && served && can_write(chat, platform, chat_id, agent.user_id).await
 }
 
 /// Отвечает ли агент пользователя `user_id` автору `asker`: бот — только членам

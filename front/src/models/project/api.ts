@@ -75,6 +75,10 @@ export const agentApi = {
   setEnabled: (id: number, enabled: boolean) => http.post(`/agents/${id}/enabled`, { enabled }),
   /** Назначить/снять агента-админа: только глобальный админ. */
   setAdmin: (id: number, admin: boolean) => http.post(`/agents/${id}/admin`, { admin }),
+  /** Назначить бота суперадмином кластера (вместо прежнего) или снять: только
+   *  глобальный админ. */
+  setSuperadmin: (id: number, superadmin: boolean) =>
+    http.post(`/agents/${id}/superadmin`, { superadmin }),
 };
 
 const varUrl = (id: number, secret: boolean, name: string) =>

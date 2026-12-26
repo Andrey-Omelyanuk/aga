@@ -18,15 +18,21 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::chat::visible_chat;
 use super::{AppError, AppState, Found, User};
 use crate::chat::Workstation;
 use crate::trace::TaskTrace;
 
+/// Трасса задачи агента — тому, кто видит чат, где она шла: в трассе закрытого
+/// чата полный вывод команд кластера.
 pub(super) async fn get_trace(
-    _: User,
+    User(user_id): User,
     Path(task_id): Path<String>,
     State(state): State<AppState>,
 ) -> Result<Json<TaskTrace>, AppError> {
+    if let Some(chat) = state.trace_store.task_chat(&task_id).await? {
+        visible_chat(&state, chat, user_id).await?;
+    }
     Ok(Json(state.trace_store.get_trace(&task_id).await.found()?))
 }
 

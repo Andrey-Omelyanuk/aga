@@ -30,7 +30,7 @@
 //! Права по входу: `GET/PUT /files/:area/:owner?path=` — проект читает любой,
 //! пишет активный член команды (или глобальный админ); `user` — только сам
 //! (чужие — 404); `chat` — список вложений корневого чата (PUT — 400: файл чата
-//! приходит с сообщением).
+//! приходит с сообщением), закрытого чата — только тому, кто его видит (404).
 //!
 //! `PUT /chats/:id/files?name=` — файл к сообщению, которое ещё не отправлено:
 //! ответ несёт `id`, его передают в `POST /chats/:id/messages` (`files`), и файл
@@ -67,6 +67,7 @@ use axum::{
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 
+use super::chat::visible_chat;
 use super::projects::refuse_frozen;
 use super::{can_write, can_write_project, AppError, AppState, Found, Station, User};
 use crate::chat::files::split_path;
@@ -159,8 +160,9 @@ async fn upload(
 
 // === Люди: по правам ===
 
-/// Папка (с адресами детей) или запись файла. Файлы проекта и чата видит любой
-/// участник, личные — только сам пользователь (чужие — 404, их не видно).
+/// Папка (с адресами детей) или запись файла. Файлы проекта и его чатов видит
+/// любой участник, закрытого чата — тот, кто видит сам чат, личные — только сам
+/// пользователь (чужие — 404, их не видно).
 pub(super) async fn list_files(
     User(user_id): User,
     State(state): State<AppState>,
@@ -189,6 +191,9 @@ async fn own_area(
 ) -> Result<FileArea, AppError> {
     if kind == "user" && owner != user_id {
         return Err(StatusCode::NOT_FOUND.into());
+    }
+    if kind == "chat" {
+        visible_chat(state, owner, user_id).await?;
     }
     area_of(state, kind, owner).await
 }
@@ -512,7 +517,10 @@ pub(super) async fn station_attach(
     };
     let sent = state.chat_store.send_message(chat_id, user_id, message);
     let message = sent.await?.ok_or_else(denied)?;
-    state.centrifuge.publish_message(&message).await;
+    state
+        .centrifuge
+        .publish_message(&state.chat_store, &message)
+        .await;
     let id = message.id;
     Ok(format!(
         "прикреплено к сообщению #{id}: chat:m{id}/{name}\n"

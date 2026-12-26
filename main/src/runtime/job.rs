@@ -60,6 +60,11 @@ impl AgentRuntime {
         let (tx, poster) = self.step_poster(job);
 
         let task_id = uuid::Uuid::new_v4().to_string();
+        // Без записи о чате трасса закрытого чата была бы видна всем.
+        if let Err(e) = self.trace_store.link_task_chat(&task_id, job.chat_id).await {
+            tracing::error!("runtime: чат задачи не записан: {e}");
+            return false;
+        }
         let text = match runner.run(&task_id, context, Some(tx)).await {
             Ok(AgentOutcome::Question {
                 request_id,
@@ -74,7 +79,9 @@ impl AgentRuntime {
                     .trace_store
                     .link_human_request_chat(&request_id, job.chat_id, message.id, &user_name)
                     .await;
-                self.centrifuge.publish_message(&message).await;
+                self.centrifuge
+                    .publish_message(&self.chat_store, &message)
+                    .await;
                 return true;
             }
             // Пользователь деактивирован посреди работы: шаг доделан, ответа
@@ -97,7 +104,9 @@ impl AgentRuntime {
         let Some(reply) = self.say(job, &text).await else {
             return false;
         };
-        self.centrifuge.publish_message(&reply).await;
+        self.centrifuge
+            .publish_message(&self.chat_store, &reply)
+            .await;
         true
     }
 
@@ -138,7 +147,7 @@ impl AgentRuntime {
                 };
                 let sent = chat_store.send_message(chat_id, author_id, message).await;
                 if let Ok(Some(step)) = sent {
-                    centrifuge.publish_message(&step).await;
+                    centrifuge.publish_message(&chat_store, &step).await;
                 }
             }
         });
@@ -176,7 +185,7 @@ impl AgentRuntime {
     async fn project_note(&self, chat_id: i64) -> Option<String> {
         self.station_core_url.as_ref()?;
         let chat = self.chat_store.get_chat(chat_id).await.ok()??;
-        let project = self.platform.get_project(chat.project_id).await.ok()??;
+        let project = self.platform.get_project(chat.project_id?).await.ok()??;
         if !project.has_git {
             return None;
         }
@@ -215,9 +224,9 @@ impl AgentRuntime {
                 {
                     Ok(Some((_, first))) => {
                         centrifuge
-                            .publish_lifecycle("thread_started", chat_id)
+                            .publish_lifecycle(&chat_store, "thread_started", chat_id)
                             .await;
-                        centrifuge.publish_message(&first).await;
+                        centrifuge.publish_message(&chat_store, &first).await;
                         Ok(format!(
                             "Нить «{title}» начата. Ответы в ней придут тебе отдельно — \
                              сейчас закончи текущий ответ."
