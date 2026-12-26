@@ -7,6 +7,7 @@ import { Card, CardTitle } from '@/components/ui/card';
 const TOPICS = [
   { title: 'help.startTitle', text: 'help.start' },
   { title: 'help.chatTitle', text: 'help.chat' },
+  { title: 'help.resultTitle', text: 'help.result' },
   { title: 'help.agentsTitle', text: 'help.agents' },
   { title: 'help.projectsTitle', text: 'help.projects' },
   { title: 'help.spacesTitle', text: 'help.spaces' },

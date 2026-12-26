@@ -10,7 +10,7 @@ import http from '@/services/http';
 import { toaster } from '@/utils/toaster';
 import { ProjectDetails, type ProjectTab } from './ProjectDetails';
 import { Project, Team } from '@/models/project';
-import { button, field, press, renderLoaded, type } from '@/test/render';
+import { button, field, openTechDetails, press, renderLoaded, techDetails, type } from '@/test/render';
 
 const URL = 'git@github.com:acme/app.git';
 const branches = {
@@ -134,6 +134,28 @@ describe('Git', () => {
     }
   });
 
+  it('на вкладке Git участник видит ветки, раскрыв «Технические детали»', async () => {
+    const { container } = await render({ has_git: true, git_path: '/git/1.git' }, false, 'git');
+    const details = techDetails(container)!;
+    expect(details.open).toBe(false);
+    const branch = container.querySelector('[data-testid="project-branch"]')!;
+    expect(details.contains(branch)).toBe(true);
+    // Путь в ядре — адрес для станций: он там же.
+    const visible = container.textContent!.replace(details.textContent!, '');
+    expect(visible).not.toContain('/git/1.git');
+    expect(visible).not.toContain('trunk');
+
+    await openTechDetails(container);
+    expect(details.open).toBe(true);
+    expect(branch.textContent).toContain('trunk');
+  });
+
+  it('админ видит ветки сразу, ничего не раскрывая', async () => {
+    const { container } = await render({ has_git: true, git_path: '/git/1.git' }, true, 'git');
+    expect(container.querySelector('[data-testid="project-branch"]')).not.toBeNull();
+    expect(techDetails(container)).toBeNull();
+  });
+
   it('ветки не прочитались — об этом сказано, а не «веток нет»', async () => {
     vi.mocked(http.get).mockRejectedValue(new Error('boom'));
     const { container } = await render({ has_git: true, git_path: '/git/1.git' }, true, 'git');
@@ -224,6 +246,26 @@ describe('Публикации', () => {
     expect(silent.textContent).toContain('projects.appSilent');
   });
 
+  it('у публикации участник видит ссылку, а станцию и порт — в «Технических деталях»', async () => {
+    vi.mocked(http.get).mockResolvedValue({ data: apps });
+    const { container } = await render({}, false, 'apps');
+    const row = container.querySelector('[data-testid="project-app"]')!;
+    expect(row.textContent).toBe('http://shop-demo.app.localhost');
+    const details = techDetails(container)!;
+    expect(details.open).toBe(false);
+    await openTechDetails(container);
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain('shop-demo ws-1:3001');
+    expect(details.textContent).toContain('shop-old ws-2:3000');
+  });
+
+  it('админ видит станцию и порт публикации сразу, ничего не раскрывая', async () => {
+    vi.mocked(http.get).mockResolvedValue({ data: apps });
+    const { container } = await render({}, true, 'apps');
+    expect(container.querySelector('[data-testid="project-app"]')!.textContent).toContain('ws-1:3001');
+    expect(techDetails(container)).toBeNull();
+  });
+
   it('сбой загрузки не выглядит как «публикаций нет»', async () => {
     vi.mocked(http.get).mockRejectedValue(new Error('boom'));
     const { container } = await render({}, false, 'apps');
@@ -244,6 +286,25 @@ describe('История', () => {
     const entries = [...container.querySelectorAll('[data-testid="project-history-entry"]')].map((e) => e.textContent);
     expect(entries[0]).toContain('@bob: projects.log.secretSet TOKEN');
     expect(entries[1]).toContain('@alice: projects.log.created');
+  });
+
+  it('в истории проекта участник видит публикации без станции и порта', async () => {
+    const entry = { actor_id: 1, actor_name: 'ops', created_at: '2026-12-20T10:00:00Z' };
+    vi.mocked(http.get).mockResolvedValue({
+      data: [
+        { ...entry, id: 2, action: 'app_published', detail: 'shop (ws-1:3001)' },
+        { ...entry, id: 1, action: 'renamed', detail: 'app (старый)' },
+      ],
+    });
+    const participant = await render({}, false, 'history');
+    expect(participant.container.textContent).toContain('projects.log.appPublished shop');
+    expect(participant.container.textContent).not.toContain('ws-1');
+    // Скобки в других записях — не станция.
+    expect(participant.container.textContent).toContain('app (старый)');
+    participant.unmount();
+
+    const admin = await render({}, true, 'history');
+    expect(admin.container.textContent).toContain('shop (ws-1:3001)');
   });
 
   it('сбой загрузки не выдаётся за пустую историю', async () => {

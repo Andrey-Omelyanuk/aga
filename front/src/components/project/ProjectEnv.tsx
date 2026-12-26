@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { TechDetails } from '@/components/core/TechDetails';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta } from '@/components/ui/card';
@@ -23,7 +24,31 @@ export interface ProjectEnvProps {
   canSetVariables: boolean;
   /** Секреты — только админ. */
   canSetSecrets: boolean;
+  /** Станции админ видит у каждой переменной, участник — в «Технических деталях». */
+  isAdmin: boolean;
 }
+
+interface OnStation {
+  station: number;
+  state: StationVarState;
+}
+
+/** На каких станциях какое значение переменной. */
+const StationBadges = ({ stations }: { stations: OnStation[] }) => {
+  const { t } = useTranslation();
+  const labels: Record<StationVarState, string> = {
+    current: t('projects.onStation.current'),
+    stale: t('projects.onStation.stale'),
+    missing: t('projects.onStation.missing'),
+    deleted: t('projects.onStation.deleted'),
+    other_project: t('projects.onStation.otherProject'),
+  };
+  return stations.map(({ station, state }) => (
+    <Badge key={station} variant={state === 'current' ? 'ok' : 'warn'}>
+      space-{station}: {labels[state]}
+    </Badge>
+  ));
+};
 
 /** Поле значения: многострочное (ключи, PEM, JSON), у секрета — скрытое. */
 const ValueInput = ({
@@ -91,16 +116,18 @@ const VarForm = ({
 };
 
 /** Строка переменной: значение (секрет — по «Показать», и только у админа),
- *  автор последней правки, состояние на станциях, правка и удаление. */
+ *  автор последней правки, действует ли значение, правка и удаление. */
 const VarRow = ({
   item,
   stations,
+  isAdmin,
   canEdit,
   onSave,
   onDelete,
 }: {
   item: ProjectVar;
-  stations: Array<{ station: number; state: StationVarState }>;
+  stations: OnStation[];
+  isAdmin: boolean;
   canEdit: boolean;
   onSave: (value: string) => Promise<boolean>;
   onDelete: () => void;
@@ -109,13 +136,8 @@ const VarRow = ({
   const [shown, setShown] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const hidden = item.is_secret && !shown;
-  const stateLabels: Record<StationVarState, string> = {
-    current: t('projects.onStation.current'),
-    stale: t('projects.onStation.stale'),
-    missing: t('projects.onStation.missing'),
-    deleted: t('projects.onStation.deleted'),
-    other_project: t('projects.onStation.otherProject'),
-  };
+  // Проекта ещё нет ни на одной станции — значение никуда не дошло.
+  const applied = stations.length > 0 && stations.every(({ state }) => state === 'current');
 
   return (
     <li className="border-t border-border py-2 first:border-t-0" data-testid={`project-var-${item.name}`}>
@@ -174,11 +196,13 @@ const VarRow = ({
           {item.updated_by && `@${item.updated_by}, `}
           {formatDateTime(item.updated_at)}
         </span>
-        {stations.map(({ station, state }) => (
-          <Badge key={station} variant={state === 'current' ? 'ok' : 'warn'}>
-            space-{station}: {stateLabels[state]}
+        {isAdmin ? (
+          <StationBadges stations={stations} />
+        ) : (
+          <Badge variant={applied ? 'ok' : 'warn'}>
+            {applied ? t('projects.applied') : t('projects.notApplied')}
           </Badge>
-        ))}
+        )}
       </div>
     </li>
   );
@@ -186,9 +210,9 @@ const VarRow = ({
 
 /** Переменные окружения и секреты проекта. Переменные видны всем, значения
  *  секретов — только админу. На станции новые значения приносит агент-админ:
- *  страница показывает, где они ещё прежние, и предупреждает, если сообщение
+ *  страница показывает, применены ли они, и предупреждает, если сообщение
  *  об изменении до него не дойдёт. */
-export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: ProjectEnvProps) => {
+export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets, isAdmin }: ProjectEnvProps) => {
   const { t } = useTranslation();
   const { act } = useAction();
   const [notice, setNotice] = useState<EnvNotice>('sent');
@@ -209,9 +233,14 @@ export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: Projec
   const remove = (secret: boolean, name: string) =>
     change(() => projectApi.deleteVar(projectId, secret, name), 'projects.varDeleted', 'projects.varDeleteError');
 
+  const onStations = (name: string): OnStation[] =>
+    stations.flatMap((s) =>
+      s.vars.filter((v) => v.name === name).map((v) => ({ station: s.workstation_id, state: v.state })),
+    );
   const leftovers = stations.flatMap((s) =>
     s.vars.filter((v) => v.state === 'deleted').map((v) => ({ station: s.workstation_id, name: v.name })),
   );
+  const leftoverNames = [...new Set(leftovers.map((l) => l.name))];
 
   return (
     <div className="text-sm" data-testid={`project-env-${projectId}`}>
@@ -239,11 +268,8 @@ export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: Projec
               <VarRow
                 key={v.name}
                 item={v}
-                stations={stations.flatMap((s) =>
-                  s.vars
-                    .filter((sv) => sv.name === v.name)
-                    .map((sv) => ({ station: s.workstation_id, state: sv.state })),
-                )}
+                stations={onStations(v.name)}
+                isAdmin={isAdmin}
                 canEdit={v.is_secret ? canSetSecrets : canSetVariables}
                 onSave={(value) => save(v.is_secret, v.name, value)}
                 onDelete={() => void remove(v.is_secret, v.name)}
@@ -254,12 +280,30 @@ export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets }: Projec
         {leftovers.length > 0 && (
           <div className="mt-2 border-t border-border pt-2 text-xs text-muted-foreground">
             {t('projects.leftovers')}{' '}
-            {leftovers.map((l) => (
-              <Badge key={`${l.station}-${l.name}`} variant="warn">
-                space-{l.station}: {l.name}
-              </Badge>
-            ))}
+            {isAdmin
+              ? leftovers.map((l) => (
+                  <Badge key={`${l.station}-${l.name}`} variant="warn">
+                    space-{l.station}: {l.name}
+                  </Badge>
+                ))
+              : leftoverNames.map((name) => (
+                  <Badge key={name} variant="warn">
+                    {name}
+                  </Badge>
+                ))}
           </div>
+        )}
+        {!isAdmin && stations.length > 0 && (
+          <TechDetails>
+            <ul className="space-y-1">
+              {[...(vars ?? []).map((v) => v.name), ...leftoverNames].map((name) => (
+                <li key={name} className="flex flex-wrap items-center gap-1">
+                  <code className="mr-1 text-xs">{name}</code>
+                  <StationBadges stations={onStations(name)} />
+                </li>
+              ))}
+            </ul>
+          </TechDetails>
         )}
       </Card>
       {(canSetVariables || canSetSecrets) && (

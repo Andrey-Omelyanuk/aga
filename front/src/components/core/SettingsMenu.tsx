@@ -1,4 +1,5 @@
 import {
+  ChevronRight,
   CircleQuestionMark,
   Cpu,
   Folder,
@@ -14,8 +15,8 @@ import { useTranslation } from 'react-i18next';
 import { NavLink, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 
+const SPACES = { to: '/spaces', label: 'navigation.spaces', Icon: PanelsTopLeft };
 const ITEMS = [
-  { to: '/spaces', label: 'navigation.spaces', Icon: PanelsTopLeft },
   { to: '/config/projects', label: 'navigation.projects', Icon: Folder },
   { to: '/config/users', label: 'navigation.users', Icon: Users },
   { to: '/config/teams', label: 'navigation.teams', Icon: UsersRound },
@@ -27,31 +28,54 @@ const ITEMS = [
   { to: '/config/help', label: 'navigation.help', Icon: CircleQuestionMark },
 ];
 
+export interface SettingsMenuProps {
+  collapsed: boolean;
+  /** Админу Spaces — первым пунктом, участнику — в «Технических деталях». */
+  isAdmin: boolean;
+}
+
 /** Разделы настроек; в свёрнутом сайдбаре — одни значки. */
-export const SettingsMenu = ({ collapsed }: { collapsed: boolean }) => {
+export const SettingsMenu = ({ collapsed, isAdmin }: SettingsMenuProps) => {
   const { t } = useTranslation();
-  const { search } = useLocation();
+  const { pathname, search } = useLocation();
+  // Человек на странице станции или её файлов — его раздел меню раскрыт.
+  const onStation = /^\/(spaces|workstations|files)(\/|$)/.test(pathname);
+  const row = cn(
+    'flex items-center rounded-md text-sm font-medium transition-colors',
+    collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2',
+  );
+  const idle = 'text-muted-foreground hover:bg-muted/50 hover:text-foreground';
+  const link = ({ to, label, Icon }: (typeof ITEMS)[number]) => (
+    <NavLink
+      key={to}
+      to={{ pathname: to, search }}
+      title={collapsed ? t(label) : undefined}
+      className={({ isActive }) => cn(row, isActive ? 'bg-muted text-foreground' : idle)}
+    >
+      <Icon className="h-4 w-4 shrink-0" />
+      {!collapsed && <span>{t(label)}</span>}
+    </NavLink>
+  );
   return (
     <nav className="flex-1 overflow-y-auto p-2">
-      {ITEMS.map(({ to, label, Icon }) => (
-        <NavLink
-          key={to}
-          to={{ pathname: to, search }}
-          title={collapsed ? t(label) : undefined}
-          className={({ isActive }) =>
-            cn(
-              'flex items-center rounded-md text-sm font-medium transition-colors',
-              collapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2',
-              isActive
-                ? 'bg-muted text-foreground'
-                : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
-            )
-          }
+      {isAdmin && link(SPACES)}
+      {ITEMS.map(link)}
+      {!isAdmin && (
+        <details
+          data-testid="tech-details"
+          open={onStation}
+          className="group/tech mt-2 border-t border-border pt-2"
         >
-          <Icon className="h-4 w-4 shrink-0" />
-          {!collapsed && <span>{t(label)}</span>}
-        </NavLink>
-      ))}
+          <summary
+            title={collapsed ? t('common.techDetails') : undefined}
+            className={cn(row, idle, 'cursor-pointer')}
+          >
+            <ChevronRight className="h-4 w-4 shrink-0 transition-transform group-open/tech:rotate-90" />
+            {!collapsed && <span>{t('common.techDetails')}</span>}
+          </summary>
+          {link(SPACES)}
+        </details>
+      )}
     </nav>
   );
 };

@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Loading } from './components/core/Loading';
 import './index.css';
 import './i18n/config';
+import { settingsHome } from './utils/settingsHome';
 import { theme } from './utils/theme';
 
 const AppLayout = lazy(() => import('./pages/app/layout'));
@@ -20,6 +21,9 @@ const FilesPage = lazy(() => import('./pages/app/files'));
 const ChangesPage = lazy(() => import('./pages/app/changes'));
 const ChatPage = lazy(() => import('./pages/app/chat'));
 const ProfilePage = lazy(() => import('./pages/app/profile'));
+
+/** Рисуется внутри AppLayout, когда вход уже проверен и роль известна. */
+const SettingsHome = () => <Navigate to={settingsHome()} replace />;
 
 theme.init();
 
@@ -56,7 +60,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
           <Route path="chat" element={<ChatPage />} />
           <Route path="chat/:id" element={<ChatPage />} />
           <Route path="profile" element={<ProfilePage />} />
-          <Route path="settings" element={<Navigate to="/spaces" replace />} />
+          <Route path="settings" element={<SettingsHome />} />
           <Route path="projects" element={<Navigate to="/config/projects" replace />} />
           <Route path="capabilities" element={<Navigate to="/config/skills" replace />} />
           <Route path="sessions" element={<Navigate to="/chat" replace />} />

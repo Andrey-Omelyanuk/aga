@@ -19,7 +19,8 @@ export interface ProjectDetailsProps {
   tab: ProjectTab;
   onTab: (tab: ProjectTab) => void;
   onChanged: () => void;
-  /** Имя, команда, git, секреты и заморозка — только глобальный админ. */
+  /** Имя, команда, git, секреты и заморозка — только глобальный админ; ветки и
+   *  станции он видит сразу, остальные — в «Технических деталях». */
   isAdmin: boolean;
   /** Переменные и файлы — член любой из команд проекта (и админ). */
   canWrite: boolean;
@@ -61,13 +62,14 @@ export const ProjectDetails = observer((props: ProjectDetailsProps) => {
           projectId={project.id}
           canSetVariables={canWrite && !project.frozen}
           canSetSecrets={isAdmin && !project.frozen}
+          isAdmin={isAdmin}
         />
       )}
-      {tab === 'apps' && <ProjectApps projectId={project.id} />}
+      {tab === 'apps' && <ProjectApps projectId={project.id} isAdmin={isAdmin} />}
       {tab === 'files' && (
         <CoreFiles area="project" owner={project.id} canWrite={canWrite && !project.frozen} />
       )}
-      {tab === 'history' && <ProjectHistory projectId={project.id} />}
+      {tab === 'history' && <ProjectHistory projectId={project.id} isAdmin={isAdmin} />}
     </div>
   );
 });

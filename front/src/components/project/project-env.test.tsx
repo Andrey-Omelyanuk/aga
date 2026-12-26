@@ -9,14 +9,24 @@ vi.mock('@/utils/toaster', () => ({ toaster: { show: vi.fn() } }));
 import http from '@/services/http';
 import { toaster } from '@/utils/toaster';
 import { ProjectEnv } from './ProjectEnv';
-import { button, field, press, renderLoaded, type } from '@/test/render';
+import en from '@/i18n/locales/en.json';
+import ru from '@/i18n/locales/ru.json';
+import { button, field, openTechDetails, press, renderLoaded, techDetails, type } from '@/test/render';
 
 const at = '2026-12-20T10:00:00Z';
 let vars: unknown[];
 let stations: unknown[];
 
+/** Секреты задаёт только админ: кто их задаёт, тот и админ. */
 const render = (canSetVariables: boolean, canSetSecrets: boolean) =>
-  renderLoaded(<ProjectEnv projectId={1} canSetVariables={canSetVariables} canSetSecrets={canSetSecrets} />);
+  renderLoaded(
+    <ProjectEnv
+      projectId={1}
+      canSetVariables={canSetVariables}
+      canSetSecrets={canSetSecrets}
+      isAdmin={canSetSecrets}
+    />,
+  );
 
 const row = (name: string) => document.querySelector<HTMLElement>(`[data-testid="project-var-${name}"]`)!;
 describe('ProjectEnv', () => {
@@ -120,6 +130,58 @@ describe('ProjectEnv', () => {
     expect(row('API_URL').textContent).toContain('space-1: projects.onStation.stale');
     expect(row('API_URL').textContent).toContain('space-2: projects.onStation.otherProject');
     expect(container.textContent).toContain('space-1: GONE');
+    expect(techDetails(container)).toBeNull();
+  });
+
+  it('у переменной участник видит, применена она или ещё нет, без номеров станций', async () => {
+    vars = ['SAME', 'CHANGED', 'NEW'].map((name) => ({
+      name, value: '1', is_secret: false, updated_by: 'alice', updated_at: at,
+    }));
+    stations = [
+      { workstation_id: 1, vars: [{ name: 'SAME', state: 'current' }, { name: 'CHANGED', state: 'current' }] },
+      { workstation_id: 2, vars: [{ name: 'SAME', state: 'current' }, { name: 'CHANGED', state: 'stale' }] },
+    ];
+    await render(false, false);
+    expect(row('SAME').textContent).toContain('projects.applied');
+    // Хоть на одной станции прежнее значение или его нет нигде — не применено.
+    for (const name of ['CHANGED', 'NEW']) expect(row(name).textContent).toContain('projects.notApplied');
+    for (const { name } of vars as { name: string }[]) expect(row(name).textContent).not.toContain('space-');
+  });
+
+  it('удалённую переменную, которая ещё действует, участник видит без номеров станций', async () => {
+    stations = [1, 2].map((id) => ({ workstation_id: id, vars: [{ name: 'GONE', state: 'deleted' }] }));
+    const { container } = await render(false, false);
+    const visible = container.textContent!.replace(techDetails(container)!.textContent!, '');
+    expect(visible).toContain('projects.leftovers GONE');
+    expect(visible.match(/GONE/g)).toHaveLength(1);
+    expect(visible).not.toContain('space-');
+  });
+
+  it('на каких станциях какое значение, участник видит, раскрыв «Технические детали»', async () => {
+    stations = [
+      { workstation_id: 1, vars: [{ name: 'API_URL', state: 'stale' }, { name: 'GONE', state: 'deleted' }] },
+      { workstation_id: 2, vars: [{ name: 'API_URL', state: 'other_project' }] },
+    ];
+    const { container } = await render(false, false);
+    const details = techDetails(container)!;
+    expect(details.open).toBe(false);
+    await openTechDetails(container);
+    expect(details.open).toBe(true);
+    const [apiUrl, , gone] = [...details.querySelectorAll('li')].map((li) => li.textContent);
+    expect(apiUrl).toContain('API_URL');
+    expect(apiUrl).toContain('space-1: projects.onStation.stale');
+    expect(apiUrl).toContain('space-2: projects.onStation.otherProject');
+    expect(gone).toContain('space-1: projects.onStation.deleted');
+  });
+
+  it('подсказки о переменных не говорят участнику о станциях', () => {
+    const keys = [
+      'applied', 'notApplied', 'varSaved', 'varDeleted', 'envHint', 'leftovers', 'noticeNoChat', 'noticeNoAgent',
+    ] as const;
+    for (const key of keys) {
+      expect(ru.projects[key]).not.toMatch(/станци|перезапус/i);
+      expect(en.projects[key]).not.toMatch(/station|restart/i);
+    }
   });
 
   it('сбой загрузки не выдаётся за «переменных нет»; можно повторить', async () => {

@@ -53,6 +53,14 @@ export const button = (within: ParentNode, label: string) =>
 /** Нажать кнопку с такой надписью. */
 export const press = (within: ParentNode, label: string) => click(button(within, label)!);
 
+/** Блок «Технические детали»; нет — `null`. */
+export const techDetails = (within: ParentNode) =>
+  within.querySelector<HTMLDetailsElement>('[data-testid="tech-details"]');
+
+/** Раскрыть «Технические детали», как это делает человек. */
+export const openTechDetails = (within: ParentNode) =>
+  click(techDetails(within)!.querySelector('summary')!);
+
 /** Поле по подписи (`aria-label`). */
 export const field = <T extends HTMLElement = HTMLInputElement>(within: ParentNode, label: string) =>
   within.querySelector<T>(`[aria-label="${label}"]`)!;

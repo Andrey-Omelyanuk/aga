@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppContext } from '@/store-hooks';
 import type { Project } from '@/models/project';
 import { AppSidebar } from './AppSidebar';
-import { renderLoaded } from '@/test/render';
+import { click, openTechDetails, renderLoaded, techDetails } from '@/test/render';
 
 const { me, openPrivateChat } = vi.hoisted(() => ({
   me: { is_admin: false, user: null },
@@ -119,4 +119,54 @@ it('меню настроек админа ведёт во все разделы
     '/profile',
     '/config/help',
   ]);
+});
+
+describe('AppSidebar: настройки участника', () => {
+  const paths = (root: ParentNode) =>
+    [...root.querySelectorAll('nav a')].map((a) => a.getAttribute('href'));
+  const settings = (root: ParentNode) => root.querySelector('[aria-label="navigation.settings"]')!;
+
+  beforeEach(() => {
+    localStorage.clear();
+    me.is_admin = false;
+    chats = projectChats;
+  });
+
+  it('участнику настройки открываются на проектах, а не на Spaces', async () => {
+    const { container } = await renderAt('/chat?project=2', 2);
+    await click(settings(container));
+    expect(place).toBe('/config/projects?project=2');
+  });
+
+  it('в меню настроек участник находит Spaces в свёрнутых «Технических деталях»', async () => {
+    const { container } = await renderAt('/config/projects');
+    const details = techDetails(container)!;
+    expect(details.open).toBe(false);
+    expect(paths(container)[0]).toBe('/config/projects');
+    const spaces = [...container.querySelectorAll('nav a[href="/spaces"]')];
+    expect(spaces).toHaveLength(1);
+    expect(details.contains(spaces[0])).toBe(true);
+
+    await openTechDetails(container);
+    expect(details.open).toBe(true);
+    await click(spaces[0]);
+    expect(place).toBe('/spaces');
+  });
+
+  it.each(['/spaces/1', '/spaces/1/changes', '/files?space=1'])(
+    'на странице станции (%s) «Технические детали» в меню раскрыты',
+    async (url) => {
+      const { container } = await renderAt(url);
+      expect(techDetails(container)!.open).toBe(true);
+    },
+  );
+
+  it('админ видит Spaces сразу, ничего не раскрывая', async () => {
+    me.is_admin = true;
+    const { container } = await renderAt('/chat?project=2', 2);
+    await click(settings(container));
+    expect(place).toBe('/spaces?project=2');
+    expect(paths(container)[0]).toBe('/spaces?project=2');
+    expect(techDetails(container)).toBeNull();
+  });
 });

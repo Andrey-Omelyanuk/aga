@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { SettingsMenu } from './SettingsMenu';
 import { useProjectChats } from './useProjectChats';
 import me from '@/services/me';
+import { settingsHome } from '@/utils/settingsHome';
 import { useIsMobile } from '@/utils/useMediaQuery';
 
 const COLLAPSE_KEY = 'aga_sidebar_collapsed';
@@ -56,7 +57,7 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
   } = useProjectChats(chatMode);
   // Переходы сохраняют проект в адресе (`?project=`).
   const go = (pathname: string) => navigate({ pathname, search: location.search });
-  const toggleMode = () => go(chatMode ? '/spaces' : '/chat');
+  const toggleMode = () => go(chatMode ? settingsHome() : '/chat');
 
   const user = me.user;
   const initial = user?.name?.slice(0, 1).toUpperCase() ?? '?';
@@ -145,7 +146,7 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
           compact={collapsed}
         />
       ) : (
-        <SettingsMenu collapsed={collapsed} />
+        <SettingsMenu collapsed={collapsed} isAdmin={me.is_admin} />
       )}
 
       {/* Низ сайдбара: аватар и имя — переход в профиль; шестерёнка — режим настроек / обратно к чатам. */}

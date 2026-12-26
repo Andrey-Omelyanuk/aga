@@ -1,6 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { TechDetails } from '@/components/core/TechDetails';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardMeta } from '@/components/ui/card';
@@ -16,7 +17,7 @@ import { useLoad } from '@/utils/useLoad';
 
 export interface ProjectGitProps {
   project: Project;
-  /** Заводит git и ведёт внешний репозиторий только админ. */
+  /** Админ: заводит git, ведёт внешний репозиторий и видит ветки сразу. */
   canManage: boolean;
   onChanged: () => void;
 }
@@ -62,6 +63,37 @@ export const ProjectGit = observer(({ project, canManage, onChanged }: ProjectGi
     onChanged();
   };
 
+  const core = (
+    <div className="mt-2 space-y-2 text-sm">
+      <div>
+        <code>{project.git_path}</code>
+        <p className="text-xs text-muted-foreground">{t('projects.gitHint')}</p>
+      </div>
+      {failed ? (
+        <div className="text-destructive">{t('projects.branchesError')}</div>
+      ) : (
+        git && (
+          <ul className="space-y-1" aria-label={t('projects.branches')}>
+            {git.branches.length === 0 && (
+              <li className="text-muted-foreground">{t('projects.noBranches')}</li>
+            )}
+            {git.branches.map((b) => (
+              <li key={b.name} data-testid="project-branch">
+                <code>{b.name}</code>{' '}
+                {b.name === git.default_branch && (
+                  <Badge variant="info">{t('projects.defaultBranch')}</Badge>
+                )}
+                <span className="text-xs text-muted-foreground">
+                  {b.commit} · {b.subject} · {b.author}, {formatDateTime(b.date)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )
+      )}
+    </div>
+  );
+
   const changed = url.trim() !== (project.external_url ?? '') || key !== '';
 
   return (
@@ -82,35 +114,10 @@ export const ProjectGit = observer(({ project, canManage, onChanged }: ProjectGi
               </Button>
             )}
           </div>
+        ) : canManage ? (
+          core
         ) : (
-          <div className="mt-2 space-y-2 text-sm">
-            <div>
-              <code>{project.git_path}</code>
-              <p className="text-xs text-muted-foreground">{t('projects.gitHint')}</p>
-            </div>
-            {failed ? (
-              <div className="text-destructive">{t('projects.branchesError')}</div>
-            ) : (
-              git && (
-                <ul className="space-y-1" aria-label={t('projects.branches')}>
-                  {git.branches.length === 0 && (
-                    <li className="text-muted-foreground">{t('projects.noBranches')}</li>
-                  )}
-                  {git.branches.map((b) => (
-                    <li key={b.name} data-testid="project-branch">
-                      <code>{b.name}</code>{' '}
-                      {b.name === git.default_branch && (
-                        <Badge variant="info">{t('projects.defaultBranch')}</Badge>
-                      )}
-                      <span className="text-xs text-muted-foreground">
-                        {b.commit} · {b.subject} · {b.author}, {formatDateTime(b.date)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )
-            )}
-          </div>
+          <TechDetails>{core}</TechDetails>
         )}
       </Card>
 

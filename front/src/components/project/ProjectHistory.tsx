@@ -5,9 +5,19 @@ import { projectApi, type ProjectHistoryEntry } from '@/models/project';
 import { formatDateTime } from '@/utils/dates';
 import { useLoad } from '@/utils/useLoad';
 
+export interface ProjectHistoryProps {
+  projectId: number;
+  isAdmin: boolean;
+}
+
+/** Подробность записи. У публикации ядро пишет `имя (ws-1:3001)`: станция и порт —
+ *  для админа, участнику — только имя. */
+const detailOf = ({ action, detail }: ProjectHistoryEntry, isAdmin: boolean) =>
+  !isAdmin && action.startsWith('app_') ? detail.replace(/ \([^()]*\)$/, '') : detail;
+
 /** История проекта: кто, когда и что изменил, последние правки — первыми.
  *  Значений переменных и секретов в ней нет — только имена. */
-export const ProjectHistory = ({ projectId }: { projectId: number }) => {
+export const ProjectHistory = ({ projectId, isAdmin }: ProjectHistoryProps) => {
   const { t } = useTranslation();
   const history = useLoad(() => projectApi.history(projectId), [projectId]);
 
@@ -43,7 +53,7 @@ export const ProjectHistory = ({ projectId }: { projectId: number }) => {
                 {e.detail && (
                   <>
                     {' '}
-                    <span className="break-all font-medium">{e.detail}</span>
+                    <span className="break-all font-medium">{detailOf(e, isAdmin)}</span>
                   </>
                 )}
               </li>

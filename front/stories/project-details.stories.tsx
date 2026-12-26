@@ -33,3 +33,4 @@ export const Admin: Story = {};
 export const Participant: Story = { args: { isAdmin: false, canWrite: false } };
 export const Frozen: Story = { args: { project: frozen } };
 export const Git: Story = { args: { tab: 'git' } };
+export const GitParticipant: Story = { args: { tab: 'git', isAdmin: false, canWrite: false } };
