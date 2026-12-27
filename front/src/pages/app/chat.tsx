@@ -176,6 +176,7 @@ const ChatPage = observer(() => {
               replyTo={reply && { author: nameOf(reply.message.author_id), ...reply }}
               onCancelReply={cancelReply}
               onSent={() => void reload()}
+              duty={currentChat.duty}
               hint
             />
           ) : (

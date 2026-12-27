@@ -181,6 +181,7 @@ export const UserDetails = observer(
     const setActive = () => act(() => userApi.setActive(user.id, !user.active), null, 'users.activeError');
     const toggleAgent = (a: Agent) => act(() => agentApi.setEnabled(a.id, !a.enabled), null, 'agents.toggleError');
     const toggleAdmin = (a: Agent) => act(() => agentApi.setAdmin(a.id, !a.is_admin), null, 'agents.adminError');
+    const toggleDuty = (a: Agent) => act(() => agentApi.setDuty(a.id, !a.is_duty), null, 'agents.dutyError');
     const setSuperadmin = (a: Agent, on: boolean) =>
       act(() => agentApi.setSuperadmin(a.id, on), null, 'agents.superadminError');
     const bindAgent = () => act(() => agentApi.create(newBotAgent(user.id)), 'agents.bound', 'agents.bindError');
@@ -223,6 +224,7 @@ export const UserDetails = observer(
                   {agent.is_admin && (
                     <Badge variant="warn">{t('agents.adminBadge')}</Badge>
                   )}
+                  {agent.is_duty && <Badge variant="info">{t('agents.dutyBadge')}</Badge>}
                   {agent.is_superadmin && (
                     <Badge variant="warn">{t('agents.superadminBadge')}</Badge>
                   )}
@@ -241,6 +243,11 @@ export const UserDetails = observer(
                     {isAdmin && !agent.is_superadmin && (
                       <Button variant="outline" size="sm" onClick={() => void toggleAdmin(agent)}>
                         {t(agent.is_admin ? 'agents.removeAdmin' : 'agents.makeAdmin')}
+                      </Button>
+                    )}
+                    {isAdmin && user.isBot && !agent.is_superadmin && (
+                      <Button variant="outline" size="sm" onClick={() => void toggleDuty(agent)}>
+                        {t(agent.is_duty ? 'agents.removeDuty' : 'agents.makeDuty')}
                       </Button>
                     )}
                     {isAdmin && agent.is_superadmin && (

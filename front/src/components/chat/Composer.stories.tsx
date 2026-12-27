@@ -29,6 +29,9 @@ type Story = StoryObj<typeof meta>;
 /** Наберите `@` или `/` — подсказка откроется над полем. */
 export const Default: Story = {};
 
+/** В команде есть дежурный: видно, кто ответит без `@имени`. */
+export const Duty: Story = { args: { chatId: 3, duty: 'duty' } };
+
 /** Ответ на сообщение — в том числе на вопрос агента. */
 export const Reply: Story = {
   args: { chatId: 2, replyTo: { author: 'coder', message: storyMessages[storyMessages.length - 1] } },

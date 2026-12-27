@@ -59,6 +59,8 @@ export interface ComposerProps {
   onCancelReply?: () => void;
   /** Отправлено: перечитать чат. */
   onSent: () => void;
+  /** Имя дежурного: он ответит, если никого не позвать. */
+  duty?: string | null;
   /** Подсказка о клавишах под полем (в узкой нити её нет). */
   hint?: boolean;
 }
@@ -415,6 +417,12 @@ export const Composer = observer((props: ComposerProps) => {
             {sending && <span>{t('files.loading')}</span>}
             {transcribing && <span>{t('chat.transcribing')}</span>}
           </div>
+        )}
+        {/* Кто возьмёт ответ на сообщение, зависит от его автора. */}
+        {props.duty && !replyTo && (
+          <p data-testid="duty" className="mt-1 truncate text-xs text-muted-foreground">
+            {t('chat.dutyAnswers')} <UserName name={props.duty} kind="bot" />
+          </p>
         )}
         <div className="mt-1.5 flex items-center gap-3">
           <input

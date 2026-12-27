@@ -363,6 +363,20 @@ describe('ChatPage', () => {
     expect(http.post).toHaveBeenCalledWith('/messages/20/to-parent', {});
   });
 
+  it('у поля ввода видно имя дежурного, который ответит', async () => {
+    const container = await open({ ...withThread(), duty: 'helper' });
+    const duty = () => container.querySelector('[data-testid="duty"]');
+    expect(duty()?.textContent).toContain('chat.dutyAnswers helper');
+    // Кто возьмёт ответ на сообщение, зависит от его автора.
+    await click(button(container, 'chat.reply'));
+    expect(duty()).toBeNull();
+  });
+
+  it('дежурного нет — о нём ни слова', async () => {
+    const container = await open(withThread());
+    expect(container.querySelector('[data-testid="duty"]')).toBeNull();
+  });
+
   it('ответ на сообщение уходит с parent_id (human-ответ агенту)', async () => {
     const container = await open(withThread());
     await click(button(container, 'chat.reply'));

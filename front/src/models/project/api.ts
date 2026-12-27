@@ -79,6 +79,8 @@ export const agentApi = {
    *  глобальный админ. */
   setSuperadmin: (id: number, superadmin: boolean) =>
     http.post(`/agents/${id}/superadmin`, { superadmin }),
+  /** Назначить бота дежурным или снять с дежурства: только глобальный админ. */
+  setDuty: (id: number, duty: boolean) => http.post(`/agents/${id}/duty`, { duty }),
 };
 
 const varUrl = (id: number, secret: boolean, name: string) =>

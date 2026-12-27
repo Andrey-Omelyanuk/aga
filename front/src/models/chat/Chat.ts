@@ -119,6 +119,8 @@ export class Chat extends Model {
   @field() workers: ChatParticipant[] = [];
   /** Может ли текущий пользователь сюда писать. */
   @field() can_write: boolean = true;
+  /** Имя дежурного, который ответит текущему пользователю без `@имени`. */
+  @field() duty: string | null = null;
 }
 
 /** Закрытый чат — без проекта: ядро отдаёт его только админам. */
@@ -132,7 +134,11 @@ export async function loadChatDetail(id: number): Promise<Chat> {
   const { data } = await http.get(`/chats/${id}`);
   const chats = Chat.getModelDescriptor();
   const shown = chats.cache.get(id) as Chat | undefined;
-  const flat = { ...flatten(data, shown), can_write: data.can_write ?? true };
+  const flat = {
+    ...flatten(data, shown),
+    can_write: data.can_write ?? true,
+    duty: data.duty ?? null,
+  };
   return chats.updateCachedObject(flat) as Chat;
 }
 

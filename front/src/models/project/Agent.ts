@@ -27,6 +27,8 @@ export class Agent extends Model {
   @field(BOOLEAN()) is_admin: boolean = false;
   /** Суперадмин кластера: один на стенд, только на боте. */
   @field(BOOLEAN()) is_superadmin: boolean = false;
+  /** Дежурный: отвечает на сообщения без обращения; только на боте. */
+  @field(BOOLEAN()) is_duty: boolean = false;
 }
 
 /** Тело создания/правки агента (настройки целиком). */
