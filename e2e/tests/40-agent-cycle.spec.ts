@@ -666,6 +666,34 @@ test('ask_human: the agent asks in the chat, bob answers, the agent finishes', a
   await expect(bob.getByTestId('working')).toHaveCount(0);
 });
 
+test('duty: bob puts backend-lite on duty — alice sees its name and gets an answer without calling anyone', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  const alice = await as(browser, 'alice');
+  await inSession(alice);
+  await expect(composer(alice)).toBeVisible();
+  await expect(alice.getByTestId('duty')).toHaveCount(0);
+
+  // Дежурный отвечает на mock, как и остальные агенты.
+  const bot = await openUser(bob, 'backend-lite');
+  const { name: label } = fixture('mock-llm-connection.json');
+  await bot.getByLabel('Подключение к LLM').selectOption({ label });
+  await bot.getByRole('button', { name: 'Сохранить агента' }).click();
+  await expect(bob.getByText('Агент сохранён').last()).toBeVisible();
+  await bot.getByRole('button', { name: 'Сделать дежурным' }).click();
+  await expect(bot.getByText('дежурный', { exact: true })).toBeVisible();
+
+  await alice.reload();
+  await expect(alice.getByTestId('duty')).toContainText('backend-lite');
+  await send(alice, 'e2e: кто-нибудь здесь есть?');
+  await expect(agentReply(alice, /Готово \(e2e mock\).*кто-нибудь здесь есть/s, 'backend-lite')).toBeVisible({
+    timeout: 2 * 60_000,
+  });
+
+  // Дальше в этом чате снова отвечают только те, кого позвали.
+  await bot.getByRole('button', { name: 'Снять с дежурства' }).click();
+  await expect(bot.getByRole('button', { name: 'Сделать дежурным' })).toBeVisible();
+});
+
 test('thread: in a thread started by alice the agent answers every message', async ({ browser }) => {
   const alice = await as(browser, 'alice');
   const bob = await as(browser, 'bob');

@@ -175,6 +175,7 @@ erDiagram
 erDiagram
     chat_users ||..o| agents : "отвечает за него"
     agents ||--o| superadmin : "суперадмин кластера"
+    agents ||--o| duty_agents : "дежурный"
     llm_connections |o--o{ agents : "модель"
     llm_connections ||--o| speech_llm : "для голоса"
     agents ||--o{ agent_capabilities : "скиллы"
@@ -196,6 +197,10 @@ erDiagram
     superadmin {
         integer id PK "всегда 1: он один на стенд"
         integer agent_id FK
+    }
+
+    duty_agents {
+        integer agent_id PK, FK "отвечает на сообщения без обращения"
     }
 
     llm_connections {
