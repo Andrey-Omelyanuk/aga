@@ -151,6 +151,16 @@ async fn duty_bot_does_not_answer_in_thread() {
 }
 
 #[tokio::test]
+async fn duty_bot_does_not_answer_message_that_closed_chat() {
+    let s = fixture("Готово").await;
+    s.duty_bot("duty").await;
+    let msg = s.say(s.alice, "#конец").await;
+    // Сервер закрывает чат раньше, чем событие дойдёт до рантайма.
+    s.chat.close_session(s.chat_id, s.alice).await.unwrap();
+    assert!(!s.handle(msg.id).await);
+}
+
+#[tokio::test]
 async fn duty_bot_does_not_answer_member_of_another_team() {
     let s = fixture("Готово").await;
     let foreign = s.other_team_bot("foreign").await;
