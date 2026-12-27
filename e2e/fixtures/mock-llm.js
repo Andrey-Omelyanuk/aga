@@ -20,6 +20,7 @@
 //   «сделай ролик»         → shell: скачать фото, приложенные к сообщению, и прислать в чат clip.webm;
 //   «запусти curl»         → shell: curl … (нет в списке инструментов — отказ);
 //   «покажи поды»          → shell в кластере (суперадмин): kubectl get pods;
+//   «опиши кластер»        → shell в кластере: клон репозитория кластера, коммит и пуш;
 //   «создай станцию»       → create_station e2e-lab для команды ollama;
 //   «удали станцию»        → delete_station (вопрос «да/нет» задаёт aga);
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
@@ -39,6 +40,9 @@ const QUESTION = 'Разрешить деплой на прод?';
 // git-репозиторий проекта site в ядре (сид): AGA_URL и доступ к git
 // ядра команда агента получает от рантайма.
 const PROJECT = '"$AGA_URL/git/1.git"';
+
+// Репозиторий кластера: сид заводит его проект последним.
+const CLUSTER = '"$AGA_URL/git/4.git"';
 
 const text = (m) => (typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? ''));
 const final = (content) => ({ role: 'assistant', content });
@@ -73,6 +77,7 @@ const TOOLS = [
   ['сделай ролик', makeClip],
   ['запиши файл', (st) => shell(st, 'echo bob-wrote > /work/project/bob.txt && cat /work/project/bob.txt && id -un')],
   ['покажи поды', () => shell('cluster', 'kubectl get pods -o name')],
+  ['опиши кластер', () => shell('cluster', `cd "$(mktemp -d)" && git clone -q ${CLUSTER} . && git checkout -q -B main && kubectl get statefulsets -o name > stations.txt && git add . && git commit -q -m "Станции кластера (e2e)" && git push -q origin main && git log --format=%s`)],
   ['создай станцию', () => call('create_station', { name: 'e2e-lab', team: 'ollama' })],
   ['удали станцию', (st) => call('delete_station', { station: st })],
   ['покажи окружение', (st) => shell(st, 'echo "mode=$E2E_MODE token=$E2E_TOKEN"')],

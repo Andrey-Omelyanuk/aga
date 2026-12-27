@@ -1,20 +1,22 @@
 import { expect, test, type Page } from '@playwright/test';
 import { api, workloads } from './lib/stand';
-import { agentReply, as, chatRow, composer, openSpace, openStep, openUser, send, sidebar } from './lib/ui';
+import { agentReply, as, chatRow, composer, openProjectChats, openSpace, openStep, openUser, send, sidebar } from './lib/ui';
 
-// Суперадмин кластера: bob (суперпользователь) просит его в закрытом чате, и он
+// Суперадмин кластера: bob (суперпользователь) просит его в проекте кластера, и он
 // меняет настоящий кластер — своим процессом (`aga superadmin`) и под своей
-// учёткой. Проверяем то, чего нет в тестах ядра: кнопку, чужой браузер, права
-// подов и станцию, которая правда поднялась. Нужно подключение e2e-mock из
+// учёткой. Проверяем то, чего нет в тестах ядра: чужой браузер, права подов, git
+// из оболочки кластера и станцию, которая правда поднялась. Нужно подключение e2e-mock из
 // 40-agent-cycle: настоящая модель сида здесь ни к чему.
 test.describe.configure({ mode: 'serial' });
 
 const BOT = 'superadmin';
+/** Проект кластера: ядро заводит его само. */
+const CLUSTER = 'cluster';
 let chatPath = '';
 let station = '';
 
 const reply = (page: Page, text: string | RegExp) => agentReply(page, text, BOT).last();
-/** Ответ на вопрос в закрытом чате. Не `send`: «да» есть внутри других реплик. */
+/** Ответ на вопрос в чате с суперадмином. Не `send`: «да» есть внутри других реплик. */
 async function say(page: Page, word: string) {
   await composer(page).getByRole('textbox').fill(word);
   await composer(page).getByRole('button', { name: 'Отправить' }).click();
@@ -37,10 +39,10 @@ test('superadmin: bob points it at the mock LLM; alice cannot appoint one', asyn
   await expect(seen.getByRole('button', { name: /суперадмин/i })).toHaveCount(0);
 });
 
-test('private chat: bob runs a command in the cluster, alice sees nothing of it', async ({ browser }) => {
+test('cluster project: bob runs a command in the cluster, alice sees nothing of it', async ({ browser }) => {
   const bob = await as(browser, 'bob');
-  await bob.goto('/chat');
-  await sidebar(bob).getByRole('button', { name: 'Чат с суперадмином' }).click();
+  await openProjectChats(bob, CLUSTER);
+  await sidebar(bob).getByRole('button', { name: 'Новый чат' }).click();
   await expect(bob).toHaveURL(/\/chat\/\d+/);
   chatPath = new URL(bob.url()).pathname;
 
@@ -48,19 +50,33 @@ test('private chat: bob runs a command in the cluster, alice sees nothing of it'
   await expect(reply(bob, /Готово \(e2e mock\).*pod\/ws-1/s)).toBeVisible({ timeout: 2 * 60_000 });
   await openStep(bob, 'cluster$ kubectl get pods -o name', BOT);
 
-  // Чужой браузер: чата нет в списке, по ссылке он не открывается.
+  // Чужой браузер: ни проекта, ни чата в списке нет, по ссылке он не открывается.
   const alice = await as(browser, 'alice');
   await alice.goto('/chat');
   await expect(sidebar(alice).getByRole('button', { name: 'Новый чат' })).toBeVisible();
-  await expect(sidebar(alice).getByRole('button', { name: 'Чат с суперадмином' })).toHaveCount(0);
+  await expect(sidebar(alice).locator('select option', { hasText: CLUSTER })).toHaveCount(0);
   await expect(chatRow(alice, 'покажи поды стенда')).toHaveCount(0);
   await alice.goto(chatPath);
   await expect(alice.getByText('покажи поды стенда')).toHaveCount(0);
   await expect(composer(alice)).toHaveCount(0);
 });
 
+test('cluster repo: superadmin commits and pushes from the cluster shell', async ({ browser }) => {
+  test.skip(!chatPath, 'нет чата с суперадмином из прошлого шага');
+  const bob = await as(browser, 'bob');
+  await bob.goto(chatPath);
+  await send(bob, 'опиши кластер в репозитории');
+  await expect(reply(bob, 'Станции кластера (e2e)')).toBeVisible({ timeout: 2 * 60_000 });
+
+  const project = (await api<{ id: number; is_cluster: boolean }[]>('bob', 'GET', '/projects')).find((p) => p.is_cluster)!;
+  const git = await api<{ branches: { name: string; subject: string; author: string }[] }>('bob', 'GET', `/projects/${project.id}/git`);
+  expect(git.branches).toEqual([
+    expect.objectContaining({ name: 'main', subject: 'Станции кластера (e2e)', author: BOT }),
+  ]);
+});
+
 test('station: created for a team on request, deleted only after «да»', async ({ browser }) => {
-  test.skip(!chatPath, 'нет закрытого чата из прошлого шага');
+  test.skip(!chatPath, 'нет чата с суперадмином из прошлого шага');
   const bob = await as(browser, 'bob');
   await bob.goto(chatPath);
 
