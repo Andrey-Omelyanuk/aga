@@ -2,8 +2,8 @@
 # что у aga-agent (35-deployment-agent.yaml), но отдельный процесс: права на
 # кластер есть только у его учётки, и обычные агенты до неё не достают.
 #
-# Адреса ядра для станций (AGA_STATION_CORE_URL) здесь нет намеренно: доступ к
-# ядру на станции мог бы забрать root админа команды и прочитать закрытый чат.
+# Доступ к ядру (git проекта кластера) рантайм даёт только командам в оболочке: на
+# станции его мог бы забрать root админа команды и прочитать закрытый чат.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,6 +51,12 @@ spec:
             # kubeconfig из ConfigMap aga-kubeconfig: токен своего SA.
             - name: KUBECONFIG
               value: /etc/aga/kube/kubeconfig
+            # Адрес ядра, как его видит оболочка: git проекта кластера.
+            - name: AGA_STATION_CORE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: aga-env
+                  key: AGA_STATION_CORE_URL
             # Heartbeat — как у aga-agent (35-deployment-agent.yaml).
             - name: AGA_HEARTBEAT_FILE
               value: /tmp/aga-superadmin.alive
@@ -141,9 +147,17 @@ spec:
           env:
             - name: KUBECONFIG
               value: /etc/aga/kube/kubeconfig
+            # Автор коммитов: `git config` не пережил бы пересоздания пода.
+            - name: GIT_AUTHOR_NAME
+              value: superadmin
+            - name: GIT_AUTHOR_EMAIL
+              value: superadmin@aga
+            - name: GIT_COMMITTER_NAME
+              value: superadmin
+            - name: GIT_COMMITTER_EMAIL
+              value: superadmin@aga
           securityContext:
-            # Поставить недостающую программу (apt) может только root; прав на
-            # узле у пода нет.
+            # Команды идут от root, но прав на узле у пода нет.
             runAsUser: 0
           resources:
             requests:

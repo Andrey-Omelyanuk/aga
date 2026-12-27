@@ -57,7 +57,7 @@ pub async fn build_context(
         .map(|u| (u.id, u.name))
         .collect();
     let name = |id: i64| names.get(&id).cloned().unwrap_or_else(|| "unknown".into());
-    let shortcuts = |m: &ChatMessage| match chat.is_private() {
+    let shortcuts = |m: &ChatMessage| match chat.is_private {
         true => String::new(),
         false => shortcut_note(m),
     };
@@ -323,10 +323,13 @@ mod tests {
 
     #[tokio::test]
     async fn in_private_chat_superadmin_sees_only_shortcut_name() {
-        let store = chat_store().await;
+        let db = crate::testing::temp_db();
+        let store = ChatStore::new(&db).await.unwrap();
+        let platform = crate::platform::PlatformStore::new(&db).await.unwrap();
+        let cluster = platform.ensure_cluster_project().await.unwrap();
         let boss = human(&store, "boss").await;
         let bot = human(&store, "bot").await;
-        let chat = store.open_private_chat(None, boss).await.unwrap();
+        let chat = store.open_session(cluster, None, boss).await.unwrap();
         let sent = store.send_message(chat.id, boss, with_shortcut()).await;
         let asked = sent.unwrap().unwrap();
         let ctx = build_context(&store, chat.id, bot, &[asked.id], true).await;

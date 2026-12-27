@@ -18,7 +18,7 @@ erDiagram
     chat_users ||..o{ messages : "автор"
     messages ||..o{ messages : "ответ, из нити"
     messages |o..o{ chats : "начало нити"
-    chats ||--o| sessions : "корневой чат; нет — закрытый"
+    chats ||--o| sessions : "корневой чат"
     chat_users ||--o{ sessions : "владелец"
     projects ||..o{ sessions : "сессии проекта"
     chats ||--o{ chat_reads : "прочитано"
@@ -96,7 +96,8 @@ erDiagram
     chat_users ||..o{ team_members : "член"
     teams ||--o{ team_history : "история состава"
     teams ||--o{ project_teams : "ведёт"
-    projects ||--|{ project_teams : "команды"
+    projects ||--o{ project_teams : "команды; у проекта кластера нет"
+    projects ||--o| cluster_project : "проект кластера"
     projects ||..o{ project_env : "переменные и секреты"
     projects ||..o{ project_history : "история правок"
     projects ||..o{ publications : "приложения"
@@ -133,6 +134,11 @@ erDiagram
         integer frozen "1 — только чтение"
         datetime created_at
         datetime updated_at
+    }
+
+    cluster_project {
+        integer id PK "всегда 1 — он один"
+        integer project_id FK
     }
 
     project_teams {

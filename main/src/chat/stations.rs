@@ -6,6 +6,8 @@
 use super::*;
 use chrono::Utc;
 
+use crate::db::PRIVATE_CHATS;
+
 const SELECT_STATION: &str = "SELECT w.*, t.team_id, \
      COALESCE(p.pod, 'ws-' || w.id) AS pod FROM workstations w \
      LEFT JOIN station_teams t ON t.workstation_id = w.id \
@@ -360,12 +362,16 @@ impl ChatStore {
         .await
     }
 
-    /// Отозвать все доступы (старт рантайма: команды прошлого процесса не
-    /// продолжатся).
-    pub async fn revoke_all_station_tokens(&self) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM station_tokens")
-            .execute(&self.pool)
-            .await?;
+    /// Отозвать доступы команд прошлого процесса (старт рантайма: они не
+    /// продолжатся). Рантаймов два, каждый отзывает свои: суперадмин — выданные в
+    /// закрытых чатах (`private`).
+    pub async fn revoke_station_tokens(&self, private: bool) -> Result<(), sqlx::Error> {
+        sqlx::query(&format!(
+            "DELETE FROM station_tokens WHERE (chat_id IN ({PRIVATE_CHATS})) = ?"
+        ))
+        .bind(private)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }

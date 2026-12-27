@@ -890,3 +890,60 @@ async fn without_own_station_stdio_mcp_server_does_not_start_and_agent_sees_why(
     let tools = bodies[0]["tools"].as_array().unwrap();
     assert!(!tools.iter().any(|t| t["function"]["name"] == "fake__add"));
 }
+
+// === Инструкция суперадмину ===
+
+const SUPERADMIN_PROMPT: &str = Instructions::SUPERADMIN.common;
+
+#[test]
+fn instruction_tells_superadmin_to_read_cluster_repo_before_work() {
+    assert!(SUPERADMIN_PROMPT.contains("Перед работой прочитай его"));
+    assert!(SUPERADMIN_PROMPT.contains("Просят поднять или восстановить кластер — делай по нему"));
+}
+
+#[test]
+fn instruction_tells_to_keep_in_repo_everything_needed_to_raise_cluster_again() {
+    assert!(SUPERADMIN_PROMPT.contains("Держи в нём всё, что нужно, чтобы поднять кластер заново"));
+    assert!(SUPERADMIN_PROMPT.contains("сразу запиши, закоммить и запушь"));
+}
+
+#[test]
+fn instruction_tells_not_to_write_secrets_to_repo() {
+    assert!(SUPERADMIN_PROMPT.contains("Секреты в репозиторий не пиши"));
+}
+
+#[test]
+fn instruction_tells_to_install_programs_on_station_without_team_not_in_cluster_shell() {
+    assert!(SUPERADMIN_PROMPT.contains("поставь её на станцию без команды"));
+    assert!(SUPERADMIN_PROMPT.contains("В оболочку кластера программы не ставь"));
+}
+
+/// Пути и имена — те, что в манифестах стенда: разойдутся — инструкция соврёт.
+#[test]
+fn instruction_names_where_aga_data_lives_database_git_and_files() {
+    let manifests = |names: &[&str]| {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../infra/k8s/core/");
+        let read = |name: &&str| std::fs::read_to_string(format!("{dir}{name}")).unwrap();
+        names.iter().map(read).collect::<String>()
+    };
+    let core = manifests(&["20-pvc.yaml", "30-deployment-core.yaml"]);
+    let s3 = manifests(&["56-s3.yaml"]);
+    for (fact, source) in [
+        ("/var/lib/aga/trace.db", &core),
+        ("/var/lib/aga/git", &core),
+        ("aga-data", &core),
+        ("s3:9000", &core),
+        ("aga-stand", &core),
+        ("aga-s3-data", &s3),
+    ] {
+        assert!(source.contains(fact), "в манифестах нет {fact}");
+        assert!(SUPERADMIN_PROMPT.contains(&format!("`{fact}`")), "{fact}");
+    }
+}
+
+#[test]
+fn instruction_tells_to_run_long_work_and_stop_of_aga_as_cluster_job() {
+    assert!(SUPERADMIN_PROMPT.contains(
+        "Долгую работу и всё, ради чего aga надо остановить, запускай задачей кластера (Job"
+    ));
+}

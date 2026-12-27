@@ -69,8 +69,10 @@ async fn restart_of_one_runtime_leaves_tasks_of_the_other() {
     let store = TraceStore::new(&db).await.unwrap();
     let chats = crate::chat::ChatStore::new(&db).await.unwrap();
     let admin = crate::testing::human(&chats, "admin").await;
-    let project = chats.open_session(1, None, admin).await.unwrap().id;
-    let private = chats.open_private_chat(None, admin).await.unwrap().id;
+    let project = chats.open_session(100, None, admin).await.unwrap().id;
+    let platform = crate::platform::PlatformStore::new(&db).await.unwrap();
+    let cluster = platform.ensure_cluster_project().await.unwrap();
+    let private = chats.open_session(cluster, None, admin).await.unwrap().id;
     for (task, chat) in [("t-project", project), ("t-private", private)] {
         store.link_task_chat(task, chat).await.unwrap();
         store.create_task(task, "bot").await.unwrap();

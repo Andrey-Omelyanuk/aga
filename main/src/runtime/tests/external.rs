@@ -17,13 +17,13 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn head(repo: &Path, branch: &str) -> String {
+pub(super) fn head(repo: &Path, branch: &str) -> String {
     let name = format!("refs/heads/{branch}");
     git(repo, &["rev-parse", "--verify", "-q", &name])
 }
 
 /// Коммит в `main` репозитория `repo` поверх `base` (None — своя история).
-fn commit(repo: &Path, file: &str, base: Option<&Path>) {
+pub(super) fn commit(repo: &Path, file: &str, base: Option<&Path>) {
     let work = tempfile::tempdir().unwrap();
     let work = work.path();
     git(work, &["init", "-q", "-b", "main"]);
@@ -49,6 +49,16 @@ struct Fixture {
 /// Проект чата с git в ядре (`main` с одним коммитом) и пустым оригиналом.
 async fn with_original() -> Fixture {
     let stand = fixture("Готово").await;
+    let (core, original) = give_original(&stand).await;
+    Fixture {
+        core,
+        original,
+        stand,
+    }
+}
+
+/// Дать проекту стенда git в ядре и пустой оригинал; возвращает пути обоих.
+pub(super) async fn give_original(stand: &Stand) -> (std::path::PathBuf, std::path::PathBuf) {
     let (project, host) = (stand.project, &stand.runtime.git);
     host.create(project).await.unwrap();
     let seeded = host.seed_files(project, &[("README.md", "app")]).await;
@@ -62,11 +72,7 @@ async fn with_original() -> Fixture {
         .platform
         .set_project_external(project, Some(&url), None);
     set.await.unwrap();
-    Fixture {
-        core: host.repo_path(project),
-        original,
-        stand,
-    }
+    (host.repo_path(project), original)
 }
 
 impl Fixture {

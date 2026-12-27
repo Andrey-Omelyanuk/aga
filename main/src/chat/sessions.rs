@@ -8,11 +8,12 @@
 //! суперпользователь локального режима) закрывает чат.
 //! Проект чата, в том числе нити, — `Chat::project_id` (у корня — из сессии).
 //!
-//! # Закрытый чат — без проекта
+//! # Закрытый чат — в проекте кластера
 //!
-//! `open_private_chat` создаёт корневой чат без сессии: проекта у него нет, а
-//! значит, нет и команд, чьи права решали бы, кто его видит. Видят его и пишут
-//! в нём суперпользователи и суперадмин (`access.rs`).
+//! Чат проекта кластера — такая же сессия, но команд у этого проекта нет: видят
+//! его чаты и пишут в них суперпользователи и суперадмин (`access.rs`). Прежде
+//! закрытый чат был корневым чатом без сессии; `adopt_private_chats` переносит
+//! такие в проект кластера.
 
 use super::chats::add_participant;
 use super::*;
@@ -42,18 +43,29 @@ impl ChatStore {
             .ok_or(sqlx::Error::RowNotFound)
     }
 
-    /// Открыть закрытый чат: корневой чат без сессии и проекта.
-    pub async fn open_private_chat(
-        &self,
-        title: Option<&str>,
-        created_by_id: i64,
-    ) -> Result<Chat, sqlx::Error> {
+    /// Перенести корневые чаты без сессии — закрытые чаты прежней версии — в
+    /// проект кластера. Возвращает, сколько их было.
+    pub async fn adopt_private_chats(&self, cluster_project: i64) -> Result<u64, sqlx::Error> {
+        let adopted = sqlx::query(
+            "INSERT INTO sessions (chat_id, project_id, owner_id, created_at, closed_at) \
+             SELECT c.id, ?, c.created_by_id, c.created_at, \
+                    CASE WHEN c.state = 'CLOSED' THEN c.updated_at END \
+             FROM chats c WHERE c.root_id = c.id \
+             AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.chat_id = c.id)",
+        )
+        .bind(cluster_project)
+        .execute(&self.pool)
+        .await?;
+        Ok(adopted.rows_affected())
+    }
+
+    /// Закрытый чат прежней версии: корневой чат без сессии.
+    #[cfg(test)]
+    pub async fn open_chat_without_project(&self, created_by_id: i64) -> Result<i64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        let chat_id = insert_root_chat(&mut tx, title, created_by_id).await?;
+        let chat_id = insert_root_chat(&mut tx, None, created_by_id).await?;
         tx.commit().await?;
-        self.get_chat(chat_id)
-            .await?
-            .ok_or(sqlx::Error::RowNotFound)
+        Ok(chat_id)
     }
 
     /// Закрыть сессию. Только владелец сессии (или суперпользователь

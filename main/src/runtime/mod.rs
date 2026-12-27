@@ -311,7 +311,7 @@ impl AgentRuntime {
         self
     }
 
-    /// Рантайм суперадмина: закрытые чаты вместо чатов проектов.
+    /// Рантайм суперадмина: чаты проекта кластера вместо остальных.
     pub fn for_superadmin(mut self, whole_cluster: bool) -> Self {
         self.serves = Serves::Superadmin;
         self.whole_cluster = whole_cluster;
@@ -770,11 +770,9 @@ pub async fn agent_main(db_path: &str, serves: Serves) -> Result<(), Box<dyn std
         Err(e) => tracing::warn!("aga agent: не удалось отметить прерванные задачи: {e}"),
     }
     // Доступы команд прошлого процесса к ядру отзываются: эти команды уже
-    // не идут. Суперадмин доступов не выдаёт, а отозвал бы чужие.
-    if !private {
-        if let Err(e) = chat_store.revoke_all_station_tokens().await {
-            tracing::warn!("aga agent: доступы прошлых команд не отозваны: {e}");
-        }
+    // не идут.
+    if let Err(e) = chat_store.revoke_station_tokens(private).await {
+        tracing::warn!("aga agent: доступы прошлых команд не отозваны: {e}");
     }
     tokio::spawn(heartbeat_loop(heartbeat_path()));
     let runtime = AgentRuntime::new(

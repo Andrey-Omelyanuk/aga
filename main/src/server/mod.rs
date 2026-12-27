@@ -320,10 +320,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/chats/:id", get(chat::get_chat))
         .route("/chats/:id/close", post(chat::close_chat))
         .route("/chats/:id/read", post(chat::mark_chat_read))
-        // Сессия — чат проекта; станцию под работу занимает агент.
+        // Сессия — чат проекта; станцию под работу занимает агент. В проекте
+        // кластера — закрытый чат суперпользователя с суперадмином.
         .route("/sessions", post(chat::open_session))
-        // Закрытый чат суперпользователя с суперадмином — без проекта.
-        .route("/private-chats", post(chat::open_private_chat))
         .route(
             "/chats/:id/messages",
             get(chat::list_chat_messages).post(chat::send_message),

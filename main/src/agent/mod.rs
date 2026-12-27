@@ -75,7 +75,8 @@ impl Instructions {
         native: include_str!("../../prompts/tools-native.md"),
         text: include_str!("../../prompts/tools-text.md"),
     };
-    /// Суперадмин кластера: ни проектов, ни команд, ни CLI `aga` у него нет.
+    /// Суперадмин кластера: ни команд, ни CLI `aga` у него нет, а проект один —
+    /// проект кластера.
     pub const SUPERADMIN: Self = Self {
         common: include_str!("../../prompts/superadmin.md"),
         native: include_str!("../../prompts/superadmin-tools.md"),

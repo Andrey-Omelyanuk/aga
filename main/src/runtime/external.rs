@@ -1,4 +1,5 @@
-//! Внешний репозиторий (оригинал) проекта чата — инструменты агента-админа:
+//! Внешний репозиторий (оригинал) проекта — инструменты агента-админа для
+//! проекта его чата и суперадмина для любого, по имени (`project`):
 //! `external_repo` (адрес, есть ли ключ, ветки ядра и оригинала),
 //! `push_external` (ветка ядра → та же ветка оригинала), `pull_external` (ветка
 //! оригинала → ветка ядра, только перемоткой вперёд; `into` — в другую ветку,
@@ -14,9 +15,10 @@
 use serde_json::Value;
 
 use super::stations::{required, RuntimeStations};
+use super::AgentRuntime;
 use crate::agent::BoxError;
 use crate::git_host::{check_branch, public_url, External, GitError};
-use crate::platform::ProjectAction;
+use crate::platform::{Project, ProjectAction};
 use crate::workstation::{str_arg, EXTERNAL_TOOLS};
 
 /// Причина сбоя для модели: без токена из адреса и с тем, что делать дальше.
@@ -49,10 +51,14 @@ impl RuntimeStations {
         if !self.is_admin {
             return Some(Err(format!("неизвестный инструмент `{tool}`").into()));
         }
-        Some(match tool {
-            "push_external" => self.push_external(args).await,
-            "pull_external" => self.pull_external(args).await,
-            _ => self.external_repo().await,
+        Some(match self.chat_project().await {
+            Ok(project) => {
+                let done = self
+                    .runtime
+                    .external_call(tool, &project, self.user_id, args);
+                done.await
+            }
+            Err(e) => Err(e),
         })
     }
 
@@ -71,11 +77,27 @@ impl RuntimeStations {
             public_url(external.url)
         ))
     }
+}
 
-    async fn external_repo(&self) -> Result<String, BoxError> {
-        let project = self.chat_project().await?;
-        let external = External::of(&project)?;
-        let git = &self.runtime.git;
+impl AgentRuntime {
+    /// Вызов одного из `EXTERNAL_TOOLS` для проекта от имени пользователя агента.
+    pub(super) async fn external_call(
+        &self,
+        tool: &str,
+        project: &Project,
+        user_id: i64,
+        args: &Value,
+    ) -> Result<String, BoxError> {
+        match tool {
+            "push_external" => self.push_external(project, user_id, args).await,
+            "pull_external" => self.pull_external(project, user_id, args).await,
+            _ => self.external_repo(project).await,
+        }
+    }
+
+    async fn external_repo(&self, project: &Project) -> Result<String, BoxError> {
+        let external = External::of(project)?;
+        let git = &self.git;
         let theirs = git
             .external_branches(external)
             .await
@@ -116,18 +138,20 @@ impl RuntimeStations {
         Ok(lines.join("\n"))
     }
 
-    async fn push_external(&self, args: &Value) -> Result<String, BoxError> {
+    async fn push_external(
+        &self,
+        project: &Project,
+        user_id: i64,
+        args: &Value,
+    ) -> Result<String, BoxError> {
         let branch = required(args, "branch", "ветка ядра")?;
         check_branch(branch)?;
-        let project = self.chat_project().await?;
-        let external = External::of(&project)?;
-        self.runtime
-            .git
+        let external = External::of(project)?;
+        self.git
             .push_external(project.id, external, branch)
             .await
             .map_err(|e| reason(external, e))?;
-        self.runtime
-            .log_project(self.user_id, project.id, ProjectAction::Pushed, branch)
+        self.log_project(user_id, project.id, ProjectAction::Pushed, branch)
             .await;
         Ok(format!(
             "Ветка {branch} отправлена в оригинал: {}.",
@@ -135,19 +159,22 @@ impl RuntimeStations {
         ))
     }
 
-    async fn pull_external(&self, args: &Value) -> Result<String, BoxError> {
+    async fn pull_external(
+        &self,
+        project: &Project,
+        user_id: i64,
+        args: &Value,
+    ) -> Result<String, BoxError> {
         let branch = required(args, "branch", "ветка оригинала")?;
         let into = str_arg(args, "into").unwrap_or(branch);
         for name in [branch, into] {
             check_branch(name)?;
         }
-        let project = self.chat_project().await?;
         if project.frozen {
             return Err("проект заморожен — его git не меняется".into());
         }
-        let external = External::of(&project)?;
-        self.runtime
-            .git
+        let external = External::of(project)?;
+        self.git
             .pull_external(project.id, external, branch, into)
             .await
             .map_err(|e| reason(external, e))?;
@@ -156,8 +183,7 @@ impl RuntimeStations {
         } else {
             format!("{branch} → {into}")
         };
-        self.runtime
-            .log_project(self.user_id, project.id, ProjectAction::Pulled, &detail)
+        self.log_project(user_id, project.id, ProjectAction::Pulled, &detail)
             .await;
         Ok(format!(
             "Ветка {branch} оригинала подтянута в ветку {into} ядра. На станции её видно после git \

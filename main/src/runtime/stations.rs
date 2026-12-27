@@ -54,6 +54,37 @@ use crate::workstation::{
 };
 
 impl AgentRuntime {
+    /// Доступ команды к ресурсам ядра от имени пользователя агента: токен на
+    /// время команды (не дольше предела команды с запасом) и его отзыв, когда
+    /// место команды отброшено. Адрес ядра для станций не задан — доступа нет.
+    pub(super) async fn core_access(
+        &self,
+        user_id: i64,
+        chat_id: i64,
+    ) -> Result<(Option<CoreAccess>, Option<Arc<OnDrop>>), BoxError> {
+        let Some(url) = self.station_core_url.clone() else {
+            return Ok((None, None));
+        };
+        let ttl = crate::agent::command_timeout() + Duration::from_secs(60);
+        let token = self
+            .chat_store
+            .issue_station_token(user_id, chat_id, ttl)
+            .await
+            .map_err(|e| format!("доступ команды к ядру не выдан: {e}"))?;
+        let store = self.chat_store.clone();
+        let revoked = token.clone();
+        let revoke = OnDrop::new(move || {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Err(e) = store.revoke_station_token(&revoked).await {
+                        tracing::warn!("доступ команды к ядру не отозван: {e}");
+                    }
+                });
+            }
+        });
+        Ok((Some(CoreAccess { url, token }), Some(Arc::new(revoke))))
+    }
+
     /// Станция по имени из вызова (`ws-<id>`, номер или имя) или отказ текстом.
     pub(super) async fn find_station(&self, handle: &str) -> Result<Workstation, BoxError> {
         let found = self.chat_store.find_workstation(handle).await;
@@ -216,34 +247,6 @@ impl RuntimeStations {
             .await
     }
 
-    /// Доступ команды к ресурсам ядра от имени пользователя агента: токен на
-    /// время команды (не дольше предела команды с запасом) и его отзыв, когда
-    /// место команды отброшено. Адрес ядра для станций не задан — доступа нет.
-    async fn core_access(&self) -> Result<(Option<CoreAccess>, Option<Arc<OnDrop>>), BoxError> {
-        let Some(url) = self.runtime.station_core_url.clone() else {
-            return Ok((None, None));
-        };
-        let ttl = crate::agent::command_timeout() + Duration::from_secs(60);
-        let token = self
-            .runtime
-            .chat_store
-            .issue_station_token(self.user_id, self.chat_id, ttl)
-            .await
-            .map_err(|e| format!("доступ команды к ядру не выдан: {e}"))?;
-        let store = self.runtime.chat_store.clone();
-        let revoked = token.clone();
-        let revoke = OnDrop::new(move || {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    if let Err(e) = store.revoke_station_token(&revoked).await {
-                        tracing::warn!("доступ команды к ядру не отозван: {e}");
-                    }
-                });
-            }
-        });
-        Ok((Some(CoreAccess { url, token }), Some(Arc::new(revoke))))
-    }
-
     /// Станция команды агента по имени из вызова или отказ текстом. Через неё
     /// идут все инструменты и команды: чужую станцию не открыть ни одним.
     pub(super) async fn station(&self, handle: &str) -> Result<Workstation, BoxError> {
@@ -329,7 +332,7 @@ impl RuntimeStations {
     pub(super) async fn chat_project(&self) -> Result<Project, BoxError> {
         let chat = self.runtime.chat_store.get_chat(self.chat_id).await?;
         let id = chat.ok_or("чата нет")?.project_id;
-        let id = id.ok_or("у закрытого чата проекта нет")?;
+        let id = id.ok_or("у чата нет проекта")?;
         let project = self.runtime.platform.get_project(id).await?;
         Ok(project.ok_or("проекта чата нет")?)
     }
@@ -339,7 +342,8 @@ impl RuntimeStations {
         ws: &Workstation,
         access: StationAccess,
     ) -> Result<Placement, BoxError> {
-        let (core, revoke) = self.core_access().await?;
+        let access_to_core = self.runtime.core_access(self.user_id, self.chat_id);
+        let (core, revoke) = access_to_core.await?;
         let secrets = self.runtime.chat_store.station_secret_values(ws.id).await;
         Ok(Placement {
             executor: executor_for_pod(&ws.pod, &self.runtime.cluster),

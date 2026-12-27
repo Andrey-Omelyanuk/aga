@@ -6,6 +6,7 @@ mod blobs;
 mod centrifuge;
 mod chat;
 mod cluster;
+mod cluster_project;
 mod config;
 mod context;
 mod db;
@@ -180,6 +181,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chat_store = chat::ChatStore::new(&db_path).await?;
     tracing::info!("ChatStore ok");
 
+    // До первого запроса: чатов вне проектов дальше нет.
+    let git = git_host::GitHost::from_env(&db_path);
+    cluster_project::ensure(&platform, &chat_store, &git).await?;
+
     // Локальный вход (логин/пароль из БД) — по умолчанию включён. Секрет
     // подписи токенов хранится в БД (генерируется при первом старте).
     let local_auth = if config.local_auth_enabled() {
@@ -274,7 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sso_verifier,
         local_auth,
         front_url,
-        git: git_host::GitHost::from_env(&db_path),
+        git,
         files,
         local_speech: speech::SpeechService::local_from_env(),
         apps_zone,

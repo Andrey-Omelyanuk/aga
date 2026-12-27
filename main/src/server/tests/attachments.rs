@@ -415,7 +415,7 @@ impl Studio {
 
 /// Заглушка `kubectl exec <под> -- sh -c <команда>`: команда идёт в папке этой
 /// машины, где есть CLI `aga` образа станции.
-fn local_station() -> String {
+pub(super) fn local_station() -> String {
     let root = temp_path("station");
     std::fs::create_dir_all(root.join("bin")).unwrap();
     let cli = concat!(

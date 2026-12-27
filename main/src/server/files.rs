@@ -71,7 +71,7 @@ use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 
 use super::chat::visible_chat;
-use super::projects::refuse_frozen;
+use super::projects::{refuse_frozen, visible_project};
 use super::{can_write, can_write_project, AppError, AppState, Found, Station, User};
 use crate::chat::files::split_path;
 use crate::chat::{Chat, FileArea, FileEntry, NewMessage, Resolved, Upload};
@@ -166,7 +166,7 @@ async fn upload(
 // === Люди: по правам ===
 
 /// Папка (с адресами детей) или запись файла. Файлы проекта и его чатов видит
-/// любой участник, закрытого чата — тот, кто видит сам чат, личные — только сам
+/// любой участник, проекта кластера и закрытого чата — тот, кто видит их самих, личные — только сам
 /// пользователь (чужие — 404, их не видно).
 pub(super) async fn list_files(
     User(user_id): User,
@@ -197,8 +197,10 @@ async fn own_area(
     if kind == "user" && owner != user_id {
         return Err(StatusCode::NOT_FOUND.into());
     }
-    if kind == "chat" {
-        visible_chat(state, owner, user_id).await?;
+    match kind {
+        "chat" => drop(visible_chat(state, owner, user_id).await?),
+        "project" => drop(visible_project(state, owner, user_id).await?),
+        _ => {}
     }
     area_of(state, kind, owner).await
 }
@@ -297,7 +299,7 @@ async fn known_in(state: &AppState, chat: &Chat) -> Result<(Known, String), AppE
         shortcuts,
     };
     let mut team = Vec::new();
-    if let Some(project_id) = chat.project_id {
+    if let Some(project_id) = chat.project_id.filter(|_| !chat.is_private) {
         let project = state.platform.get_project(project_id).await.found()?;
         let mut members = Vec::new();
         for team_id in project.team_ids {

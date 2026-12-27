@@ -1,8 +1,11 @@
 use super::*;
 
-/// Чат с проектом: проект знает только сессия корневого чата, у закрытого её нет.
-const SELECT_CHAT: &str =
-    "SELECT c.*, s.project_id FROM chats c LEFT JOIN sessions s ON s.chat_id = c.root_id";
+/// Чат с проектом: проект знает только сессия корневого чата. Закрыт ли чат —
+/// то же условие, что в `db::PRIVATE_CHATS`.
+const SELECT_CHAT: &str = "SELECT c.*, s.project_id, \
+     (s.project_id IS NULL OR s.project_id IN (SELECT project_id FROM cluster_project)) \
+     AS is_private \
+     FROM chats c LEFT JOIN sessions s ON s.chat_id = c.root_id";
 
 impl ChatStore {
     pub async fn is_owner(&self, chat_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
@@ -45,7 +48,7 @@ impl ChatStore {
     /// ответила — закрыт: его событие лучше потерять, чем показать всем.
     pub async fn is_private(&self, chat_id: i64) -> bool {
         match self.get_chat(chat_id).await {
-            Ok(Some(chat)) => chat.is_private(),
+            Ok(Some(chat)) => chat.is_private,
             _ => true,
         }
     }

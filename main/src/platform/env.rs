@@ -131,9 +131,13 @@ impl PlatformStore {
     /// Значения секретов всех проектов — чтобы закрыть их в выводе команд
     /// суперадмина: ему видны все станции и весь стенд.
     pub async fn all_secret_values(&self) -> Result<Vec<String>, sqlx::Error> {
-        sqlx::query_scalar("SELECT value FROM project_env WHERE is_secret = 1")
-            .fetch_all(&self.pool)
-            .await
+        sqlx::query_scalar(
+            "SELECT value FROM project_env WHERE is_secret = 1 \
+             UNION SELECT TRIM(external_key, ' ' || char(10, 13)) FROM projects \
+             WHERE external_key IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Значение одной переменной или секрета проекта (для передачи на станцию

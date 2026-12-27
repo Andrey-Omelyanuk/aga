@@ -20,6 +20,12 @@
 //! внешнего, загрузку файлов (и со станции), переменные и секреты; пуш в git —
 //! 403 текстом (`remote: …`), клон работает; отправка во внешний репозиторий и
 //! скачивание файлов — можно.
+//!
+//! # Проект кластера
+//!
+//! Участнику его нет: в списке он не показан, а на любой его адрес — 404
+//! (`visible_project`), как и на проект, которого нет. Команду ему не добавить и
+//! не заморозить — 409 с причиной. Зачем он и почему так — `cluster_project.rs`.
 
 use axum::{
     extract::{Path, State},
@@ -29,6 +35,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{merge_secret, ActiveUser, Admin, AppError, AppState, Found, User};
+use crate::access::can_read_project;
 use crate::git_host::{
     check_branch, key_target, public_url, Branch, External, GitError, GitHost, NotReady,
 };
@@ -50,6 +57,8 @@ pub struct ProjectInfo {
     pub has_external_key: bool,
     /// Замороженный проект только читают.
     pub frozen: bool,
+    /// Проект кластера: без команд, виден только суперпользователям.
+    pub is_cluster: bool,
 }
 
 impl From<Project> for ProjectInfo {
@@ -65,6 +74,7 @@ impl From<Project> for ProjectInfo {
             external_url: p.external_url.as_deref().map(public_url),
             has_external_key: p.external_key.is_some(),
             frozen: p.frozen,
+            is_cluster: p.is_cluster,
         }
     }
 }
@@ -100,12 +110,40 @@ pub struct BranchRequest {
 // === API для управления проектами ===
 
 pub(super) async fn list_projects(
-    _: User,
+    User(user_id): User,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ProjectInfo>>, AppError> {
-    // Любой вошедший участник видит все проекты.
-    let projects = state.platform.get_all_projects().await?;
-    Ok(Json(projects.into_iter().map(ProjectInfo::from).collect()))
+    // Любой вошедший участник видит все проекты, кроме проекта кластера.
+    let mut projects = Vec::new();
+    for project in state.platform.get_all_projects().await? {
+        if can_read_project(&state.chat_store, &project, user_id).await {
+            projects.push(project.into());
+        }
+    }
+    Ok(Json(projects))
+}
+
+/// Проект, который видит пользователь. Чужой ему — 404, как несуществующий: о
+/// проекте кластера участник не узнаёт и по ответу.
+pub(super) async fn visible_project(
+    state: &AppState,
+    id: i64,
+    user_id: i64,
+) -> Result<Project, AppError> {
+    let project = state.platform.get_project(id).await.found()?;
+    if !can_read_project(&state.chat_store, &project, user_id).await {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    Ok(project)
+}
+
+/// Отказ правки, которой у проекта кластера не бывает.
+fn refuse_cluster(project: &Project, reason: &str) -> Result<(), AppError> {
+    if project.is_cluster {
+        let reason = format!("«{}» — проект кластера: {reason}", project.name);
+        return Err(AppError::Text(StatusCode::CONFLICT, reason));
+    }
+    Ok(())
 }
 
 /// Создать проект с именем и командой, без git-репозитория. Автор должен
@@ -197,13 +235,13 @@ pub(super) async fn rename_project(
     view(&state, id).await
 }
 
-/// История проекта, последние правки — первыми. Видна любому участнику.
+/// История проекта, последние правки — первыми. Видна всем, кто видит проект.
 pub(super) async fn project_history(
-    _: User,
+    User(user_id): User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ProjectHistoryEntry>>, AppError> {
-    state.platform.get_project(id).await.found()?;
+    visible_project(&state, id, user_id).await?;
     Ok(Json(state.platform.project_history(id).await?))
 }
 
@@ -212,11 +250,12 @@ async fn view(state: &AppState, id: i64) -> Result<Json<ProjectInfo>, AppError> 
 }
 
 pub(super) async fn get_project(
-    _: User,
+    User(user_id): User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    view(&state, id).await
+    let project = visible_project(&state, id, user_id).await?;
+    Ok(Json(project.into()))
 }
 
 #[derive(Deserialize)]
@@ -246,7 +285,12 @@ pub(super) async fn set_project_frozen(
     State(state): State<AppState>,
     Json(payload): Json<FrozenRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    if state.platform.get_project(id).await.found()?.frozen != payload.frozen {
+    let current = state.platform.get_project(id).await.found()?;
+    refuse_cluster(
+        &current,
+        "его не заморозить — суперадмин перестал бы отвечать",
+    )?;
+    if current.frozen != payload.frozen {
         state
             .platform
             .set_project_frozen(id, payload.frozen)
@@ -271,7 +315,12 @@ pub(super) async fn add_project_team(
     State(state): State<AppState>,
     Json(payload): Json<AddTeamRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
-    refuse_frozen(&state.platform.get_project(id).await.found()?)?;
+    let current = state.platform.get_project(id).await.found()?;
+    refuse_frozen(&current)?;
+    refuse_cluster(
+        &current,
+        "команд у него нет — её члены увидели бы переписку с суперадмином",
+    )?;
     let Some(team) = state.platform.get_team(payload.team_id).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
     };
@@ -335,14 +384,14 @@ pub struct BranchesInfo {
     pub branches: Vec<Branch>,
 }
 
-/// Ветки репозитория проекта и их последние коммиты: любому участнику (он и
-/// клонировать может). У проекта нет git — 404.
+/// Ветки репозитория проекта и их последние коммиты: всем, кто видит проект. У
+/// проекта нет git — 404.
 pub(super) async fn project_branches(
-    _: User,
+    User(user_id): User,
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<BranchesInfo>, AppError> {
-    if !state.platform.get_project(id).await.found()?.has_git {
+    if !visible_project(&state, id, user_id).await?.has_git {
         return Err(StatusCode::NOT_FOUND.into());
     }
     let (default_branch, branches) = state

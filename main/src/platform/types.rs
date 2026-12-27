@@ -23,6 +23,9 @@ pub struct Project {
     pub external_key: Option<String>,
     /// Замороженный проект только читают: ничего в нём не меняется.
     pub frozen: bool,
+    /// Проект кластера: команд у него нет, видят его только суперпользователи и
+    /// суперадмин (`access::can_read_project`).
+    pub is_cluster: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

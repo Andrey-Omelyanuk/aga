@@ -12,6 +12,7 @@ use serde_json::json;
 use serde_json::Value;
 
 mod apps;
+mod cluster_project;
 mod duty;
 mod external;
 mod live;

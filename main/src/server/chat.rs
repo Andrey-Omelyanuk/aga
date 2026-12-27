@@ -12,7 +12,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use super::projects::refuse_frozen;
+use super::projects::{refuse_frozen, visible_project};
 use super::{can_write, can_write_project, ActiveUser, Admin, AppError, AppState, Found, User};
 use crate::access::can_read;
 use crate::auth::hash_password;
@@ -389,55 +389,36 @@ pub struct OpenSessionRequest {
 
 /// Открыть сессию проекта: член команды проекта (или глобальный админ),
 /// иначе 403. Станцию не выбирает: станцию под работу займёт агент и сам
-/// поставит на неё проект.
+/// поставит на неё проект. В проекте кластера сессия — чат с суперадмином; он не
+/// назначен — 409: отвечать в чате было бы некому.
 pub(super) async fn open_session(
     ActiveUser(user_id): ActiveUser,
     State(state): State<AppState>,
     Json(payload): Json<OpenSessionRequest>,
 ) -> Result<Json<Chat>, AppError> {
-    let project = state.platform.get_project(payload.project_id).await;
-    refuse_frozen(&project.found()?)?;
-    if !can_write_project(&state, payload.project_id, user_id).await {
+    let project = visible_project(&state, payload.project_id, user_id).await?;
+    refuse_frozen(&project)?;
+    if !can_write_project(&state, project.id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
+    let superadmin = match project.is_cluster {
+        true => Some(state.platform.superadmin().await?.ok_or_else(|| {
+            let reason = "суперадмин не назначен: назначь им бота на странице «Агенты»";
+            AppError::Text(StatusCode::CONFLICT, reason.into())
+        })?),
+        false => None,
+    };
     let chat = state
         .chat_store
-        .open_session(payload.project_id, payload.title.as_deref(), user_id)
+        .open_session(project.id, payload.title.as_deref(), user_id)
         .await?;
+    if let Some(agent) = superadmin {
+        let chats = &state.chat_store;
+        chats.ensure_participant(chat.id, agent.user_id).await?;
+    }
     let events = &state.centrifuge;
     events
         .publish_lifecycle(&state.chat_store, "session_opened", chat.id)
-        .await;
-    Ok(Json(chat))
-}
-
-#[derive(Deserialize)]
-pub struct OpenPrivateChatRequest {
-    #[serde(default)]
-    pub title: Option<String>,
-}
-
-/// Открыть закрытый чат с суперадмином — без проекта: только суперпользователь
-/// (иначе 403). Суперадмин не назначен — 409: отвечать в чате было бы некому.
-pub(super) async fn open_private_chat(
-    Admin(user_id): Admin,
-    State(state): State<AppState>,
-    Json(payload): Json<OpenPrivateChatRequest>,
-) -> Result<Json<Chat>, AppError> {
-    let Some(superadmin) = state.platform.superadmin().await? else {
-        let reason = "суперадмин не назначен: назначь им бота на странице «Агенты»";
-        return Err(AppError::Text(StatusCode::CONFLICT, reason.into()));
-    };
-    let chats = &state.chat_store;
-    let chat = chats
-        .open_private_chat(payload.title.as_deref(), user_id)
-        .await?;
-    chats
-        .ensure_participant(chat.id, superadmin.user_id)
-        .await?;
-    let events = &state.centrifuge;
-    events
-        .publish_lifecycle(chats, "session_opened", chat.id)
         .await;
     Ok(Json(chat))
 }

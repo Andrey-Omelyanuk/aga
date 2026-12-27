@@ -34,7 +34,9 @@ pub(super) struct Private {
     pub(super) agents: AgentRuntime,
     boss: i64,
     pub(super) bot: i64,
-    chat_id: i64,
+    /// Проект кластера.
+    pub(super) project: i64,
+    pub(super) chat_id: i64,
 }
 
 pub(super) async fn private(answers: Vec<&'static str>) -> Private {
@@ -53,20 +55,29 @@ pub(super) async fn private(answers: Vec<&'static str>) -> Private {
     let bot = chat.create_bot("root-bot").await.unwrap();
     let agent = stand.platform.create_agent(&agent_spec(bot)).await.unwrap();
     assert!(stand.platform.set_superadmin(agent, true).await.unwrap());
-    let chat_id = chat.open_private_chat(None, boss).await.unwrap().id;
+    let project = crate::cluster_project::ensure(&stand.platform, chat, &stand.runtime.git);
+    let project = project.await.unwrap();
+    let chat_id = chat.open_session(project, None, boss).await.unwrap().id;
     Private {
         stand,
         agents,
         boss,
         bot,
+        project,
         chat_id,
     }
 }
 
 impl Private {
+    /// Станции и оболочка, как их видит прогон суперадмина.
+    pub(super) fn stations(&self) -> crate::runtime::superadmin::SuperadminStations {
+        let runtime = &self.stand.runtime;
+        runtime.superadmin_stations(self.bot, self.chat_id)
+    }
+
     /// Инструмент, который вызвал суперадмин.
     pub(super) async fn call(&self, tool: &str, args: Value) -> Reply {
-        let stations = self.stand.runtime.superadmin_stations(self.bot);
+        let stations = self.stations();
         stations.call(tool.to_string(), args).await
     }
 
@@ -302,7 +313,7 @@ async fn station_without_team_is_accessible_only_to_superadmin() {
     }
     let all = text(p.call("stations", Value::Null).await);
     assert!(all.contains("ws-1 «spare» — ready, ничья"), "{all}");
-    let superadmin = p.stand.runtime.superadmin_stations(p.bot);
+    let superadmin = p.stations();
     assert!(superadmin.place(st(ws)).await.is_ok());
 }
 

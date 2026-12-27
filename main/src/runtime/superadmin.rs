@@ -1,9 +1,19 @@
-//! Инструменты суперадмина кластера: оболочка, станции и удаление данных.
+//! Инструменты суперадмина кластера: оболочка, станции, оригиналы проектов и
+//! удаление данных.
 //!
 //! Команды идут в `shell`: `cluster` — под-оболочка `aga-cluster` с kubectl и
 //! правами на кластер, `ws-<id>` — root на любой станции, в том числе ничьей.
-//! Доступ к ядру (`CoreAccess`) командам суперадмина не выдаётся: на станции его
-//! мог бы забрать root админа команды и прочитать закрытый чат.
+//! Доступ к ядру (`CoreAccess`) получают только команды в `cluster`: им суперадмин
+//! клонирует и пушит репозиторий кластера (`cluster_project.rs`). На станции
+//! доступа нет: его забрал бы root админа команды — и прочитал закрытый чат.
+//!
+//! # Оригиналы проектов
+//!
+//! Инструменты внешнего репозитория — те же, что у агента-админа
+//! (`external.rs`), но для любого проекта, по имени: отправляет суперадмин сам,
+//! когда считает нужным. Имена проектов дают их участники, поэтому списка в
+//! заметке на прогон нет — его отдаёт `external_repo` без проекта, как любой
+//! вывод команд.
 //!
 //! # Удаление данных — с согласия человека
 //!
@@ -23,10 +33,12 @@ use super::AgentRuntime;
 use crate::agent::{mask_secrets, BoxError};
 use crate::chat::{StationAccess, Workstation};
 use crate::cluster::{station_set, SHELL_POD, STAND_STATIONS};
-use crate::platform::{ProjectAction, Team};
+use crate::git_host::{public_url, GitHost};
+use crate::platform::{Project, ProjectAction, Team};
 use crate::scope;
 use crate::workstation::{
-    executor_for_pod, shell_spec, str_arg, tool, BoxFuture, Placement, Reply, Stations,
+    executor_for_pod, external_tool_specs, shell_spec, str_arg, tool, BoxFuture, Placement, Reply,
+    Stations, EXTERNAL_TOOLS,
 };
 
 /// Как в `shell` называется оболочка кластера.
@@ -62,19 +74,23 @@ pub(super) struct SuperadminStations {
     runtime: AgentRuntime,
     /// Пользователь суперадмина: от его имени — записи в историях проектов.
     user_id: i64,
+    /// Закрытый чат прогона: с ним выдаётся доступ команд к ядру.
+    chat_id: i64,
 }
 
 impl AgentRuntime {
-    pub(super) fn superadmin_stations(&self, user_id: i64) -> SuperadminStations {
+    pub(super) fn superadmin_stations(&self, user_id: i64, chat_id: i64) -> SuperadminStations {
         SuperadminStations {
             runtime: self.clone(),
             user_id,
+            chat_id,
         }
     }
 }
 
 impl SuperadminStations {
-    /// Заметка на прогон: докуда достаёт доступ, станции и команды.
+    /// Заметка на прогон: докуда достаёт доступ, репозиторий кластера, станции и
+    /// команды.
     pub(super) async fn note(&self) -> String {
         let namespace = &self.runtime.cluster.namespace;
         let reach = if self.runtime.whole_cluster {
@@ -92,7 +108,40 @@ impl SuperadminStations {
             tracing::warn!("runtime: список станций для суперадмина: {e}");
             "список станций не прочитан".into()
         });
-        format!("{reach}\nСтанции сейчас:\n{list}")
+        let repo = self.cluster_repo().await.unwrap_or_default();
+        format!("{reach}\n{repo}Станции сейчас:\n{list}")
+    }
+
+    /// Где репозиторий кластера; None — проекта ещё нет или адрес ядра не задан.
+    async fn cluster_repo(&self) -> Option<String> {
+        self.runtime.station_core_url.as_ref()?;
+        let platform = &self.runtime.platform;
+        let id = platform.cluster_project().await.ok()??;
+        let project = platform.get_project(id).await.ok()??;
+        Some(format!(
+            "Репозиторий кластера — проект «{}» (этого чата): $AGA_URL/git/{}. Адрес и доступ \
+             заданы только командам в `{CLUSTER}`.\n",
+            project.name,
+            GitHost::repo_name(id)
+        ))
+    }
+
+    /// Инструмент внешнего репозитория для проекта из вызова.
+    async fn external_tool(&self, tool: &str, args: &Value) -> Result<String, BoxError> {
+        let projects = self.runtime.platform.get_all_projects().await?;
+        let Some(name) = str_arg(args, "project") else {
+            return match tool {
+                "external_repo" => Ok(projects.iter().map(original).collect::<Vec<_>>().join("\n")),
+                _ => Err("нужен аргумент project (имя проекта)".into()),
+            };
+        };
+        let project = projects.iter().find(|p| p.name == name).ok_or_else(|| {
+            format!("проекта «{name}» нет; все проекты — `external_repo` без project")
+        })?;
+        let call = self
+            .runtime
+            .external_call(tool, project, self.user_id, args);
+        call.await
     }
 
     /// Все станции, и ничьи тоже, и команды, которым их можно выделить. Описаний
@@ -139,15 +188,18 @@ impl SuperadminStations {
     }
 
     async fn station_or_cluster(&self, handle: &str) -> Result<Placement, BoxError> {
-        let pod = match handle.trim() {
-            CLUSTER => SHELL_POD.to_string(),
-            handle => self.runtime.find_station(handle).await?.pod,
+        let (pod, (core, revoke)) = match handle.trim() {
+            CLUSTER => {
+                let access = self.runtime.core_access(self.user_id, self.chat_id);
+                (SHELL_POD.to_string(), access.await?)
+            }
+            handle => (self.runtime.find_station(handle).await?.pod, (None, None)),
         };
         Ok(Placement {
             executor: executor_for_pod(&pod, &self.runtime.cluster),
             access: StationAccess::Admin,
-            core: None,
-            revoke: None,
+            core,
+            revoke,
             secrets: self.secrets().await?,
         })
     }
@@ -173,6 +225,7 @@ impl SuperadminStations {
                      хранятся, вернуть будет нельзя. {HOW_TO_AGREE}"
                 )));
             }
+            name if EXTERNAL_TOOLS.contains(&name) => self.external_tool(name, args).await?,
             other => return Err(format!("неизвестный инструмент `{other}`").into()),
         };
         Ok(Reply::Text(text))
@@ -425,6 +478,56 @@ fn names(teams: &[Team]) -> String {
     names.join(", ")
 }
 
+/// Строка списка проектов: есть ли у проекта git и куда его отправлять.
+fn original(project: &Project) -> String {
+    let state = match (&project.external_url, project.has_git) {
+        (_, false) => "git в ядре нет".to_string(),
+        (None, true) => "оригинала нет".to_string(),
+        (Some(url), true) => format!("оригинал {}", public_url(url)),
+    };
+    let frozen = if project.frozen {
+        ", заморожен"
+    } else {
+        ""
+    };
+    format!("«{}» — {state}{frozen}", project.name)
+}
+
+/// Инструменты внешнего репозитория с проектом в аргументах.
+fn external_specs() -> Vec<Value> {
+    let mut specs = external_tool_specs();
+    for spec in &mut specs {
+        let function = &mut spec["function"];
+        let (about, optional) = match function["name"].as_str() {
+            Some("push_external") => (
+                "Отправить ветку проекта из git ядра в ту же ветку его оригинала. Когда это \
+                 делать, решаешь ты. Принудительной отправки нет: оригинал ушёл вперёд — будет \
+                 отказ.",
+                false,
+            ),
+            Some("pull_external") => (
+                "Подтянуть ветку оригинала в git ядра — только перемоткой вперёд. Ветки разошлись \
+                 — подтяни в новую ветку ядра (into).",
+                false,
+            ),
+            _ => (
+                "Внешний репозиторий (оригинал, например на GitHub) проекта: адрес, задан ли \
+                 ключ, ветки ядра и оригинала и чем они отличаются. Без project — все проекты и \
+                 у каких есть оригинал.",
+                true,
+            ),
+        };
+        function["description"] = about.into();
+        let parameters = &mut function["parameters"];
+        parameters["properties"]["project"] =
+            json!({"type": "string", "description": "Имя проекта"});
+        if let (false, Some(required)) = (optional, parameters["required"].as_array_mut()) {
+            required.insert(0, "project".into());
+        }
+    }
+    specs
+}
+
 impl Stations for SuperadminStations {
     fn place(&self, station: String) -> BoxFuture<Result<Placement, String>> {
         let this = self.clone();
@@ -460,7 +563,7 @@ impl Stations for SuperadminStations {
 fn tool_specs() -> Vec<Value> {
     let station = json!({"type": "string", "description": "Станция: ws-<номер>"});
     let team = json!({"type": "string", "description": "Имя команды"});
-    vec![
+    let mut specs = vec![
         shell_spec(
             "Выполнить команду bash от root: в оболочке кластера (`cluster` — там kubectl) или на \
              любой станции.",
@@ -519,5 +622,7 @@ fn tool_specs() -> Vec<Value> {
             }),
             &["kind", "name"],
         ),
-    ]
+    ];
+    specs.extend(external_specs());
+    specs
 }

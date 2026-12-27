@@ -20,7 +20,7 @@
 //!   `editor` — ролик; `studio-ops` — агент-админ. Пары на `ollama` у неё нет:
 //!   маленькой модели такая работа не по силам.
 //! - **Суперадмин кластера** — бот `superadmin` (`opencode-go`) вне команд:
-//!   говорит с ним bob в закрытом чате.
+//!   говорит с ним bob в проекте кластера (`cluster`, заводится последним).
 //! - **Проекты**, по одному на команду, код — в git ядра: `site` (ollama) —
 //!   одна страница без сборки, `tasks` (opencode) — список задач на Rust, SQLite
 //!   и React (`seed/site/`, `seed/tasks/`). В `tasks` есть ветка
@@ -526,6 +526,8 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         platform.set_project_git(project).await?;
     }
     git.seed_branch(tasks, DUE_DATE_BRANCH, DUE_DATE).await?;
+    // Сервер при этом работает и сам его не заведёт: он делает это при старте.
+    crate::cluster_project::ensure(&platform, &chat, &git).await?;
 
     // --- Чаты tasks: задача прошла бэкенд, фронтенд и ревью, осталось
     // исправить замечания. Ответы ботов — `by_agent`, как их пишет рантайм.
@@ -809,6 +811,23 @@ mod tests {
             let expected = (project.name == "tasks").then_some(duty.id);
             assert_eq!(answers.map(|a| a.id), expected, "{}", project.name);
         }
+    }
+
+    #[tokio::test]
+    async fn seeded_aga_has_cluster_project_after_projects_of_teams() {
+        let dir = crate::testing::temp_path("aga-seed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trace.db").display().to_string();
+        seed(&path).await.unwrap();
+        let store = PlatformStore::new(&path).await.unwrap();
+        let projects = store.get_all_projects().await.unwrap();
+        // Номера проектов команд — в адресах git и в e2e: они не сдвигаются.
+        let listed = projects.iter().map(|p| (p.id, p.name.as_str()));
+        let expected = [(1, "site"), (2, "tasks"), (3, "blog"), (4, "cluster")];
+        assert_eq!(listed.collect::<Vec<_>>(), expected);
+        assert!(projects[3].is_cluster && projects[3].has_git);
+        let git = crate::git_host::GitHost::from_env(&path);
+        assert!(git.repo_path(4).join("HEAD").exists());
     }
 
     fn skill(name: &str) -> &'static str {

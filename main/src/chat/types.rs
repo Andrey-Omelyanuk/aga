@@ -121,17 +121,13 @@ pub struct Chat {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub state: String,
-    /// Проект чата (в БД — у сессии корневого чата); None — закрытый чат.
+    /// Проект чата (в БД — у сессии корневого чата); None — закрытый чат прежней
+    /// версии, который ещё не перенесён в проект кластера.
     pub project_id: Option<i64>,
-}
-
-impl Chat {
-    /// Закрытый чат — без проекта: его видят только суперпользователи
+    /// Закрытый чат — чат проекта кластера: его видят только суперпользователи
     /// (`access::can_read`). Не путать с закрытием (`state`): оно
     /// запрещает писать, а не читать.
-    pub fn is_private(&self) -> bool {
-        self.project_id.is_none()
-    }
+    pub is_private: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]

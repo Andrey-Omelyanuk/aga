@@ -16,7 +16,7 @@ async fn appoint(client: &Client, agent: i64) -> (StatusCode, String) {
 }
 
 /// Бот с агентом, назначенным суперадмином; возвращает id бота и агента.
-async fn superadmin(state: &AppState, name: &str) -> (i64, i64) {
+pub(super) async fn superadmin(state: &AppState, name: &str) -> (i64, i64) {
     let bot = create_bot(state, name).await;
     let agent = bind_agent(&admin(state), bot).await;
     let (status, body) = appoint(&admin(state), agent).await;
@@ -28,7 +28,7 @@ async fn superadmin(state: &AppState, name: &str) -> (i64, i64) {
 pub(super) async fn private_chat(state: &AppState) -> (i64, i64) {
     superadmin(state, "root-bot").await;
     let admin = admin(state);
-    let chat = admin.create("/private-chats", json!({})).await;
+    let chat = admin.session(cluster_project(state).await).await;
     let (status, body) = admin.say(chat, "секрет").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     (chat, parse(&body)["message"]["id"].as_i64().unwrap())

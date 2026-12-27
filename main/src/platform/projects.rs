@@ -4,12 +4,53 @@
 //! подтягивание, переменные и секреты (имена, без значений), публикации
 //! приложений — кто (имя снимком), когда, что. Пишут хендлеры через
 //! `projects::log` после удавшейся правки, публикации — агент-рантайм;
-//! `GET /projects/:id/history` видит любой участник, последние —
-//! первыми.
+//! `GET /projects/:id/history` видит любой участник (у проекта кластера —
+//! только админ), последние — первыми.
 
 use super::*;
 
+const SELECT_PROJECT: &str = "SELECT p.*, \
+     p.id IN (SELECT project_id FROM cluster_project) AS is_cluster FROM projects p";
+
+/// Имя, под которым заводится проект кластера.
+const CLUSTER_PROJECT: &str = "cluster";
+
 impl PlatformStore {
+    // === Проект кластера ===
+
+    /// Проект кластера; None — сервер его ещё не завёл.
+    pub async fn cluster_project(&self) -> Result<Option<i64>, sqlx::Error> {
+        sqlx::query_scalar("SELECT project_id FROM cluster_project")
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// Завести проект кластера, если его ещё нет. Имя занято проектом людей — к
+    /// нему добавляется номер: админ переименует, как захочет.
+    pub async fn ensure_cluster_project(&self) -> Result<i64, sqlx::Error> {
+        if let Some(id) = self.cluster_project().await? {
+            return Ok(id);
+        }
+        let mut name = CLUSTER_PROJECT.to_string();
+        let mut number = 1;
+        while self.project_name_taken(&name).await? {
+            number += 1;
+            name = format!("{CLUSTER_PROJECT}-{number}");
+        }
+        let mut tx = self.pool.begin().await?;
+        let id = sqlx::query("INSERT INTO projects (name, has_git) VALUES (?, 1)")
+            .bind(&name)
+            .execute(&mut *tx)
+            .await?
+            .last_insert_rowid();
+        sqlx::query("INSERT INTO cluster_project (id, project_id) VALUES (1, ?)")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
     // === Методы для управления проектами ===
 
     /// Создать проект с именем и командой, без git-репозитория. Имя занято —
@@ -162,7 +203,7 @@ impl PlatformStore {
 
     /// Получить проект по ID
     pub async fn get_project(&self, project_id: i64) -> Result<Option<Project>, sqlx::Error> {
-        let project: Option<Project> = sqlx::query_as("SELECT * FROM projects WHERE id = ?")
+        let project: Option<Project> = sqlx::query_as(&format!("{SELECT_PROJECT} WHERE p.id = ?"))
             .bind(project_id)
             .fetch_optional(&self.pool)
             .await?;
@@ -178,12 +219,13 @@ impl PlatformStore {
         Ok(Some(project))
     }
 
-    /// Получить все проекты
+    /// Получить все проекты; проект кластера — последним.
     pub async fn get_all_projects(&self) -> Result<Vec<Project>, sqlx::Error> {
-        let mut projects: Vec<Project> =
-            sqlx::query_as("SELECT * FROM projects ORDER BY created_at, id")
-                .fetch_all(&self.pool)
-                .await?;
+        let mut projects: Vec<Project> = sqlx::query_as(&format!(
+            "{SELECT_PROJECT} ORDER BY is_cluster, created_at, id"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
         let links: Vec<(i64, i64)> =
             sqlx::query_as("SELECT project_id, team_id FROM project_teams ORDER BY team_id")
                 .fetch_all(&self.pool)

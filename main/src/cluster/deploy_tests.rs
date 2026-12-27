@@ -184,6 +184,27 @@ fn only_superadmin_pods_have_rights_in_cluster() {
     }
 }
 
+/// Репозиторий кластера: рантайм знает адрес ядра, оболочка — автора коммитов.
+#[test]
+fn superadmin_reaches_cluster_repo_and_signs_commits() {
+    let stand = deploy(None);
+    let env = |deployment: &str| {
+        let pod = &stand.named("Deployment", deployment)["spec"]["template"]["spec"];
+        let env = pod["containers"][0]["env"].as_sequence().unwrap().iter();
+        env.map(|v| (v["name"].as_str().unwrap().to_string(), v.clone()))
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    let core = &env("aga-superadmin")["AGA_STATION_CORE_URL"];
+    let from = &core["valueFrom"]["configMapKeyRef"];
+    assert_eq!(from["key"], "AGA_STATION_CORE_URL");
+    let shell = env("aga-cluster");
+    for name in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+        assert_eq!(shell[name]["value"], "superadmin");
+    }
+    // Токен чата выдаётся на время команды, а не лежит в поде.
+    assert!(!shell.contains_key("AGA_TOKEN"));
+}
+
 /// Данные из оболочки не удалить: запрещает кластер, а не разбор команд.
 #[test]
 fn cluster_shell_has_no_right_to_delete_data() {

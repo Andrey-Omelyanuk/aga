@@ -48,8 +48,8 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::projects::{log, refuse_frozen};
-use super::{can_write_project, Admin, AppError, AppState, Found, Station, User};
+use super::projects::{log, refuse_frozen, visible_project};
+use super::{can_write_project, Admin, AppError, AppState, Station, User};
 use crate::chat::NewMessage;
 use crate::platform::{Project, ProjectAction};
 
@@ -101,7 +101,8 @@ async fn notify_admin_agents(
     by_agent: bool,
 ) -> Result<Notice, AppError> {
     let agents = state.platform.list_admin_agents().await?;
-    if agents.is_empty() {
+    // В проекте кластера агенты-админы не работают.
+    if agents.is_empty() || project.is_cluster {
         return Ok(Notice::NoAgent);
     }
     let Some(chat) = state.chat_store.first_project_chat(project.id).await? else {
@@ -143,7 +144,7 @@ pub(super) async fn list_env(
     State(state): State<AppState>,
     Path(project_id): Path<i64>,
 ) -> Result<Json<Vec<VarView>>, AppError> {
-    state.platform.get_project(project_id).await.found()?;
+    visible_project(&state, project_id, user_id).await?;
     let is_admin = state.chat_store.is_super_user(user_id).await?;
     let vars = state
         .platform
@@ -198,11 +199,11 @@ pub struct StationEnvView {
 /// Какие значения переменных проекта сейчас на станциях: любому участнику,
 /// самих значений в ответе нет. Станции без переменных проекта не показываются.
 pub(super) async fn env_on_stations(
-    _: User,
+    User(user_id): User,
     State(state): State<AppState>,
     Path(project_id): Path<i64>,
 ) -> Result<Json<Vec<StationEnvView>>, AppError> {
-    state.platform.get_project(project_id).await.found()?;
+    visible_project(&state, project_id, user_id).await?;
     let vars = state.platform.project_env(project_id).await?;
     let mut stations: std::collections::BTreeMap<i64, Vec<crate::chat::StationVar>> =
         Default::default();
@@ -302,7 +303,7 @@ async fn change_from_web(
     value: Option<&str>,
     is_secret: bool,
 ) -> Result<Json<EnvChanged>, AppError> {
-    let project = state.platform.get_project(project_id).await.found()?;
+    let project = visible_project(state, project_id, user_id).await?;
     let changed = change(state, &project, name, value, is_secret, user_id, false);
     Ok(Json(changed.await?))
 }

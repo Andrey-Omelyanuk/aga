@@ -53,7 +53,7 @@ impl AgentRuntime {
         let stations: Arc<dyn Stations>;
         let (note, instructions);
         if job.agent.is_superadmin {
-            let all = self.superadmin_stations(job.author_id);
+            let all = self.superadmin_stations(job.author_id, job.chat_id);
             note = Some(all.note().await);
             instructions = Instructions::SUPERADMIN;
             stations = Arc::new(all);
@@ -152,7 +152,7 @@ impl AgentRuntime {
         let name = consent.call["name"].as_str().unwrap_or_default();
         let arguments = &consent.call["arguments"];
         let output = if consent.agreed {
-            let stations = self.superadmin_stations(job.author_id);
+            let stations = self.superadmin_stations(job.author_id, job.chat_id);
             stations.confirmed(name, arguments).await
         } else {
             "Не выполнено: суперпользователь не согласился, всё осталось на месте.".to_string()

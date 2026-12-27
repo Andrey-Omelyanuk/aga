@@ -13,6 +13,7 @@ mod apps;
 mod attachments;
 mod capabilities;
 mod chat;
+mod cluster_project;
 mod duty;
 mod env;
 mod error;

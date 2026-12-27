@@ -41,8 +41,8 @@ CREATE TABLE IF NOT EXISTS chats (
 );
 CREATE INDEX IF NOT EXISTS idx_chats_root ON chats(root_id);
 
--- Сессия — корневой чат проекта (1:1). Корневой чат без сессии — закрытый: его
--- видят и пишут в нём только суперпользователи и суперадмин.
+-- Сессия — корневой чат проекта (1:1). Чаты проекта кластера (`cluster_project`)
+-- закрытые: их видят и пишут в них только суперпользователи и суперадмин.
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id),
@@ -233,7 +233,15 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- Команды проекта: хотя бы одна есть всегда.
+-- Проект кластера — один на стенд, без команд: его видят только
+-- суперпользователи и суперадмин. Таблицей, а не колонкой проекта: её старая БД
+-- получит без сброса стенда.
+CREATE TABLE IF NOT EXISTS cluster_project (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    project_id INTEGER NOT NULL REFERENCES projects(id)
+);
+
+-- Команды проекта: у всех, кроме проекта кластера, хотя бы одна есть всегда.
 CREATE TABLE IF NOT EXISTS project_teams (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     team_id INTEGER NOT NULL REFERENCES teams(id),
