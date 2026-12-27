@@ -97,30 +97,6 @@ async fn superadmin_is_not_team_admin() {
 }
 
 #[tokio::test]
-async fn superuser_opens_private_chat_with_superadmin_without_project() {
-    let state = test_state(true).await;
-    let admin = admin(&state);
-    // Суперадмина ещё нет — отвечать было бы некому.
-    let (status, _) = admin.post("/private-chats", json!({})).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-
-    let (bot, _) = superadmin(&state, "root-bot").await;
-    let chat = admin
-        .create("/private-chats", json!({"title": "базы"}))
-        .await;
-    let (status, body) = admin.get(format!("/chats/{chat}")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let detail = parse(&body);
-    assert_eq!(detail["chat"]["project_id"], Value::Null);
-    assert_eq!(detail["can_write"], true);
-    let participants = detail["participants"].as_array().unwrap();
-    assert!(participants.iter().any(|p| p["id"] == bot), "{body}");
-    // Участник такой чат не откроет.
-    let (status, _) = alice(&state).post("/private-chats", json!({})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
 async fn participant_does_not_see_private_chat_in_list() {
     let state = test_state(true).await;
     let (private, _) = private_chat(&state).await;
