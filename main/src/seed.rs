@@ -14,6 +14,7 @@
 //!   работы, `ollama` (те же с `-lite`; `ollama-local`) — проверить, что всё
 //!   работает, в том числе без платной подписки. LLM задана каждому боту явно:
 //!   смена дефолтной команды не уравняет. `ops` и `ops-lite` — агенты-админы.
+//!   Дежурный `duty` — только у `opencode`: в чатах `site` ботов зовут по имени.
 //! - **Команда `studio`** (`opencode-go`) — видеоблог: `writer` пишет сценарии,
 //!   люди по ним снимают, `director` собирает из отрезков монтажный план,
 //!   `editor` — ролик; `studio-ops` — агент-админ. Пары на `ollama` у неё нет:
@@ -156,6 +157,9 @@ const DUE_DATE: &[(&str, &str, &str)] = &[
 /// Бот — суперадмин кластера.
 const SUPERADMIN: &str = "superadmin";
 
+/// Дежурный: отдельный бот, чтобы долгая работа не мешала ему отвечать.
+const DUTY: &str = "duty";
+
 /// Папка проекта на станции, выданная обычным ботам её команды.
 const PROJECT_FOLDER: &str = "/work/project";
 
@@ -203,6 +207,16 @@ const OPENCODE_BOTS: &[Bot] = &[
         max_iterations: 30,
         skills: &["tasks-ops", "team-chat"],
         is_admin: true,
+    },
+    Bot {
+        name: DUTY,
+        description: "Дежурный: первым отвечает людям в чате проекта. На вопросы \
+                      о проекте отвечает сам — по коду, README и переписке. Код \
+                      не правит, станции не настраивает: работу сразу передаёт \
+                      тому, кто ею занимается.",
+        max_iterations: 20,
+        skills: &["team-chat"],
+        is_admin: false,
     },
 ];
 
@@ -451,6 +465,9 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
                 platform.set_agent_admin(agent, true).await?;
             } else {
                 chat.grant_folder(station, user, PROJECT_FOLDER).await?;
+            }
+            if bot.name == DUTY {
+                platform.set_agent_duty(agent, true).await?;
             }
         }
         for (user, name) in members {
@@ -721,8 +738,8 @@ mod tests {
             assert_eq!(c.api_key.as_deref(), expected, "{}", c.name);
         }
     }
-    /// Команды сида одинаковы по ролям, а отличает их LLM: дефолтную сменят —
-    /// боты останутся на своей. Админ станций есть в каждой.
+    /// Команды сида одинаковы по ролям, кроме дежурного, а отличает их LLM:
+    /// дефолтную сменят — боты останутся на своей. Админ станций есть в каждой.
     #[tokio::test]
     async fn teams_mirror_each_other_on_different_llms() {
         let dir = crate::testing::temp_path("aga-seed");
@@ -748,6 +765,9 @@ mod tests {
                 let agent = agents.iter().find(|a| a.user_id == user.id).unwrap();
                 assert_eq!(agent.llm_id, Some(llm), "{}", user.name);
                 assert!(!agent.skills.is_empty(), "{}", user.name);
+                if agent.is_duty {
+                    continue;
+                }
                 let role = user.name.trim_end_matches("-lite").to_string();
                 bots.push((role, agent.is_admin));
             }
@@ -761,6 +781,34 @@ mod tests {
         let (main, branches) = git.branches(2).await.unwrap();
         assert_eq!(main, "main");
         assert!(branches.iter().any(|b| b.name == DUE_DATE_BRANCH));
+    }
+
+    #[tokio::test]
+    async fn opencode_team_has_separate_duty_bot() {
+        let dir = crate::testing::temp_path("aga-seed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trace.db").display().to_string();
+        seed(&path).await.unwrap();
+        let store = PlatformStore::new(&path).await.unwrap();
+        let chat = ChatStore::new(&path).await.unwrap();
+
+        // Дежурный в наборе один, и станциями он не занят.
+        let [duty] = &store.list_duty_agents().await.unwrap()[..] else {
+            panic!("дежурный один");
+        };
+        assert!(duty.enabled && !duty.is_admin);
+        let user = chat.get_user(duty.user_id).await.unwrap().unwrap();
+        assert_eq!((user.name.as_str(), user.kind.as_str()), (DUTY, "bot"));
+
+        // Отвечает он людям в чатах tasks, а в чатах других команд — никто.
+        let users = chat.list_users().await.unwrap();
+        let alice = users.iter().find(|u| u.name == "alice").unwrap().id;
+        for project in store.get_all_projects().await.unwrap() {
+            let session = chat.open_session(project.id, None, alice).await.unwrap();
+            let answers = crate::access::duty_agent(&chat, &store, &session, alice).await;
+            let expected = (project.name == "tasks").then_some(duty.id);
+            assert_eq!(answers.map(|a| a.id), expected, "{}", project.name);
+        }
     }
 
     fn skill(name: &str) -> &'static str {

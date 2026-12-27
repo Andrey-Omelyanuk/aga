@@ -1,5 +1,5 @@
 import { expect, test as setup } from '@playwright/test';
-import { USERS, authFile, type UserName } from './lib/stand';
+import { USERS, api, authFile, type UserName } from './lib/stand';
 import { loginViaLocal, profileLink, sidebar } from './lib/ui';
 
 // Вход через свою страницу входа: аноним видит только экран входа, логин и
@@ -26,3 +26,12 @@ for (const user of Object.keys(USERS) as UserName[]) {
     await page.context().storageState({ path: authFile(user) });
   });
 }
+
+// Дежурный сида отвечает на любую переписку людей в чатах tasks, а он на платной
+// LLM: e2e в неё не ходит.
+setup('nobody from the seed is on duty', async () => {
+  const agents = await api<any[]>('bob', 'GET', '/agents');
+  for (const agent of agents.filter((a) => a.is_duty)) {
+    await api('bob', 'POST', `/agents/${agent.id}/duty`, { duty: false });
+  }
+});

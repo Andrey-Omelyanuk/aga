@@ -99,7 +99,8 @@ Chromium сам ведёт `*.localhost` в loopback, поэтому внутр�
   её создал bob (глобальный админ) и добавил alice и ботов `backend-lite`,
   `frontend-lite`, `reviewer-lite`, `ops-lite`; ролей в команде нет. Агент
   alice — её замена, выключен. Вторая команда, `opencode` (проект `tasks`), —
-  на платной LLM: её ботов e2e не зовёт. Третью, `studio` (проект `blog`), — тоже.
+  на платной LLM: её ботов e2e не зовёт, а дежурного `duty`, который отвечал бы на
+  переписку людей в чате «Идеи», снимает с дежурства до сценариев (`login.setup.ts`). Третью, `studio` (проект `blog`), — тоже.
 - LLM-подключение `ollama-local` (`http://ollama:11434/v1` — модель кластера,
   `granite4:tiny-h`, температура 0.2) и дефолтное `opencode-go` (подписка OpenCode Go). E2e в
   платную LLM не ходит: тест на ollama зовёт `@frontend-lite`, остальные
