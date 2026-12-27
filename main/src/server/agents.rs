@@ -154,6 +154,34 @@ pub(super) async fn set_agent_admin(
 }
 
 #[derive(Deserialize)]
+pub struct SetDutyRequest {
+    pub duty: bool,
+}
+
+/// Назначить бота дежурным или снять с дежурства: только глобальный админ.
+/// Агента человека назначить нельзя — 400: он писал бы от имени человека на
+/// каждое сообщение. Суперадмина — 409: в чатах проектов он не отвечает.
+pub(super) async fn set_agent_duty(
+    _: Admin,
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(payload): Json<SetDutyRequest>,
+) -> Result<Json<AgentView>, AppError> {
+    let agent = state.platform.get_agent(id).await.found()?;
+    let user = state.chat_store.get_user(agent.user_id).await.found()?;
+    if payload.duty && user.kind != USER_BOT {
+        let reason = "дежурным назначают только бота: агент человека пишет от его имени";
+        return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
+    }
+    if payload.duty && agent.is_superadmin {
+        let reason = "суперадмин не бывает дежурным: в чатах проектов он не отвечает";
+        return Err(AppError::Text(StatusCode::CONFLICT, reason.into()));
+    }
+    state.platform.set_agent_duty(id, payload.duty).await?;
+    agent_view(&state, id).await
+}
+
+#[derive(Deserialize)]
 pub struct SetSuperadminRequest {
     pub superadmin: bool,
 }

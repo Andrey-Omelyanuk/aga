@@ -32,7 +32,8 @@
 //! позвать по имени. Бот (`kind='bot'`) отвечает, только если состоит с автором
 //! сообщения в одной команде (`agent_answers`) — исключений нет ни для админа,
 //! ни для ботов других команд, ни для ответа на вопрос бота. Агента человека
-//! это не касается: он отвечает всем, кто пишет в чат.
+//! это не касается: он отвечает всем, кто пишет в чат. Правило действует и на
+//! дежурного (`duty_agent`) — бота, который берёт сообщения без обращения.
 
 use crate::chat::{Chat, ChatStore, USER_BOT, USER_HUMAN};
 use crate::platform::{AgentDef, PlatformStore};
@@ -101,6 +102,25 @@ pub async fn agent_answers(
         serves(chat, platform, agent.user_id, asker).await
     };
     agent.enabled && served && can_write(chat, platform, chat_id, agent.user_id).await
+}
+
+/// Дежурный, который ответит `asker` в чате на сообщение без обращения. Подходят
+/// несколько — отвечает заведённый раньше; в нити и закрытом чате дежурных нет.
+pub async fn duty_agent(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    target: &Chat,
+    asker: i64,
+) -> Option<AgentDef> {
+    if target.start_message_id.is_some() {
+        return None;
+    }
+    for agent in platform.list_duty_agents().await.ok()? {
+        if agent_answers(chat, platform, target.id, &agent, asker).await {
+            return Some(agent);
+        }
+    }
+    None
 }
 
 /// Отвечает ли агент пользователя `user_id` автору `asker`: бот — только членам

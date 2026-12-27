@@ -318,6 +318,9 @@ pub struct ChatDetail {
     /// Может ли смотрящий писать в чат — только у самого чата, не у нитей.
     #[serde(skip_serializing_if = "Option::is_none")]
     can_write: Option<bool>,
+    /// Имя дежурного, который ответит смотрящему без обращения, — у самого чата.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duty: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -337,7 +340,15 @@ pub(super) async fn get_chat(
     let chat = visible_chat(&state, id, user_id).await?;
     let activity = Activity::load(&state).await?;
     let mut detail = chat_detail(&state, &activity, chat).await?;
-    detail.can_write = Some(can_write(&state, id, user_id).await);
+    let writes = can_write(&state, id, user_id).await;
+    detail.can_write = Some(writes);
+    if writes {
+        let (chats, platform) = (&state.chat_store, &state.platform);
+        let duty = crate::access::duty_agent(chats, platform, &detail.chat, user_id).await;
+        if let Some(agent) = duty {
+            detail.duty = Some(chats.user_name(agent.user_id).await?);
+        }
+    }
     Ok(Json(detail))
 }
 
@@ -364,6 +375,7 @@ async fn chat_detail(
         threads,
         working: working.map(|(_, user)| user.clone()).collect(),
         can_write: None,
+        duty: None,
         chat,
     })
 }

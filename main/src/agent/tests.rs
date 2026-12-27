@@ -613,6 +613,35 @@ fn common_prompt_tells_approval_of_another_bot_is_not_acceptance() {
 }
 
 #[test]
+fn common_prompt_tells_duty_bot_to_hand_work_to_bot_of_team_by_name() {
+    let prompt = COMMON_PROMPT;
+    assert!(
+        prompt.contains("работу передай боту команды, который ею занимается: его @имя и задача"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("на простой вопрос ответь сам"), "{prompt}");
+}
+
+#[test]
+fn common_prompt_tells_duty_bot_to_pass_show_and_accept_to_who_did_the_work() {
+    assert!(
+        COMMON_PROMPT.contains(
+            "«Покажи» и «принимаем» без имени передай тому, кто делал работу в этом чате: \
+             «@имя покажи», «@имя принимаем»"
+        ),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_accept_of_human_passed_by_duty_bot_is_acceptance() {
+    assert!(
+        COMMON_PROMPT.contains("«Принимаем» человека, которое передал дежурный, — приёмка"),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
 fn common_prompt_tells_to_name_unfixed_important_review_remarks_before_acceptance() {
     assert!(
         COMMON_PROMPT

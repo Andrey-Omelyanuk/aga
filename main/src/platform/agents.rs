@@ -14,6 +14,13 @@
 //! Админом команды он быть не может: в чатах проектов он не отвечает
 //! (`access::agent_answers`), и просьбы команды остались бы без ответа.
 //!
+//! # Дежурный (`duty_agents`, `POST /agents/:id/duty`)
+//!
+//! Бот, который отвечает на сообщения без обращения (`access::duty_agent`).
+//! Назначает его глобальный админ и только на боте: агент человека писал бы от
+//! его имени на каждое сообщение. Дежурных сколько угодно, админ команды может
+//! быть и дежурным, а суперадмин — нет: в чатах проектов он молчит.
+//!
 //! # Агент привязан к пользователю
 //!
 //! `agents.user_id` уникален — у пользователя не больше одного агента
@@ -143,6 +150,17 @@ impl PlatformStore {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Назначить агента дежурным или снять с дежурства.
+    pub async fn set_agent_duty(&self, id: i64, on: bool) -> Result<(), sqlx::Error> {
+        let sql = if on {
+            "INSERT OR IGNORE INTO duty_agents (agent_id) VALUES (?)"
+        } else {
+            "DELETE FROM duty_agents WHERE agent_id = ?"
+        };
+        sqlx::query(sql).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Назначить агента суперадмином вместо прежнего или снять с него эту роль.
     /// Агента нет — false.
     pub async fn set_superadmin(&self, id: i64, on: bool) -> Result<bool, sqlx::Error> {
@@ -159,10 +177,12 @@ impl PlatformStore {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("UPDATE agents SET is_admin = 0 WHERE id = ?")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            for other_role in [
+                "UPDATE agents SET is_admin = 0 WHERE id = ?",
+                "DELETE FROM duty_agents WHERE agent_id = ?",
+            ] {
+                sqlx::query(other_role).bind(id).execute(&mut *tx).await?;
+            }
         } else {
             sqlx::query("DELETE FROM superadmin WHERE agent_id = ?")
                 .bind(id)
@@ -181,6 +201,11 @@ impl PlatformStore {
     /// Все агенты-админы.
     pub async fn list_admin_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
         self.agents_where("is_admin = ?", 1).await
+    }
+
+    /// Все дежурные, заведённые раньше — первыми.
+    pub async fn list_duty_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
+        self.agents_where("is_duty = ?", 1).await
     }
 
     pub async fn list_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
@@ -207,7 +232,9 @@ impl PlatformStore {
             "SELECT * FROM ( \
                 SELECT id, user_id, description, max_iterations, llm_id, enabled, is_admin, \
                        EXISTS (SELECT 1 FROM superadmin s WHERE s.agent_id = agents.id) \
-                           AS is_superadmin \
+                           AS is_superadmin, \
+                       EXISTS (SELECT 1 FROM duty_agents d WHERE d.agent_id = agents.id) \
+                           AS is_duty \
                 FROM agents \
              ) WHERE {condition} ORDER BY id"
         ))

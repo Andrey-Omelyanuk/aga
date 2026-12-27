@@ -4,9 +4,13 @@ use std::sync::Arc;
 
 use super::stations::RuntimeStations;
 use super::{resolve_agent, AgentRuntime, Consent, Job};
+use crate::access::agent_answers;
 use crate::agent::{Agent, AgentOutcome, Instructions, Step, StepSender, ThreadStarter};
-use crate::chat::{Message, NewMessage};
+use crate::chat::{Message, NewMessage, USER_BOT};
 use crate::workstation::Stations;
+
+/// Сколько правил бота видит дежурный: о занятии говорит их начало.
+const BOT_ABOUT_CHARS: usize = 300;
 
 impl AgentRuntime {
     /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
@@ -21,12 +25,12 @@ impl AgentRuntime {
         let user_name = self.user_name(job.author_id).await;
 
         // Согласованный вызов — до прогона: агент продолжит с его итога.
-        let mut last = job.trigger_id;
+        let mut asked = job.asked.clone();
         if let Some(consent) = &job.consent {
             let Some(step) = self.settle(job, consent).await else {
                 return false;
             };
-            last = step;
+            asked = vec![step];
         }
 
         let native = role_config.llm.native_tools;
@@ -34,7 +38,7 @@ impl AgentRuntime {
             &self.chat_store,
             job.chat_id,
             job.author_id,
-            last,
+            &asked,
             native,
         )
         .await
@@ -55,7 +59,7 @@ impl AgentRuntime {
             stations = Arc::new(all);
         } else {
             let own = self.stations_for(job.author_id, job.chat_id, job.agent.is_admin);
-            note = self.note(job.chat_id, &own, native).await;
+            note = self.note(job, &own, native).await;
             instructions = Instructions::AGENTS;
             stations = Arc::new(own);
         }
@@ -224,7 +228,12 @@ impl AgentRuntime {
     /// Заметка агенту на прогон: проект чата и станции с описаниями — чтобы он
     /// с первого шага знал, где что есть, и не искал сам. Агенту-админу — ещё и
     /// внешний репозиторий проекта, если есть чем с ним работать (`native`).
-    async fn note(&self, chat_id: i64, stations: &RuntimeStations, native: bool) -> Option<String> {
+    /// Дежурному — ещё и боты его команды.
+    async fn note(&self, job: &Job, stations: &RuntimeStations, native: bool) -> Option<String> {
+        let duty = match job.agent.is_duty {
+            true => Some(self.duty_note(job).await),
+            false => None,
+        };
         let external = if native {
             stations.external_note().await
         } else {
@@ -238,13 +247,38 @@ impl AgentRuntime {
             }
         };
         let notes: Vec<String> = self
-            .project_note(chat_id)
+            .project_note(job.chat_id)
             .await
             .into_iter()
+            .chain(duty)
             .chain(external)
             .chain(list)
             .collect();
         (!notes.is_empty()).then(|| notes.join("\n"))
+    }
+
+    /// Заметка дежурному: каким ботам в этом чате можно передать работу и чем
+    /// каждый занимается — начало его правил.
+    async fn duty_note(&self, job: &Job) -> String {
+        let (chats, platform) = (&self.chat_store, &self.platform);
+        let mut bots = String::new();
+        for agent in platform.list_agents().await.unwrap_or_default() {
+            let user = chats.get_user(agent.user_id).await.ok().flatten();
+            let Some(bot) = user.filter(|u| u.kind == USER_BOT && u.id != job.author_id) else {
+                continue;
+            };
+            if agent_answers(chats, platform, job.chat_id, &agent, job.author_id).await {
+                let rules = agent.description.split_whitespace();
+                let rules = rules.collect::<Vec<_>>().join(" ");
+                let about: String = rules.chars().take(BOT_ABOUT_CHARS).collect();
+                bots.push_str(&format!("\n- @{} — {about}", bot.name));
+            }
+        }
+        let bots = match bots.is_empty() {
+            true => "Других ботов твоей команды здесь нет: работу делай сам.".to_string(),
+            false => format!("Боты твоей команды, которым можно передать работу:{bots}"),
+        };
+        format!("Ты дежурный: сообщения людей без @имени в этом чате достаются тебе. {bots}")
     }
 
     /// Заметка агенту о проекте чата: где его git-репозиторий в ядре. Нет
@@ -280,7 +314,7 @@ impl AgentRuntime {
     fn thread_starter(&self, job: &Job) -> ThreadStarter {
         let chat_store = self.chat_store.clone();
         let centrifuge = self.centrifuge.clone();
-        let (chat_id, trigger_id, author_id) = (job.chat_id, job.trigger_id, job.author_id);
+        let (chat_id, trigger_id, author_id) = (job.chat_id, job.trigger_id(), job.author_id);
         Arc::new(move |title: String, message: String| {
             let chat_store = chat_store.clone();
             let centrifuge = centrifuge.clone();

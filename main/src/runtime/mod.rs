@@ -27,7 +27,12 @@
 //! - ответ (`parent_id`) на вопрос агента (`ask_human`) в том же чате — от
 //!   любого участника (`route_answer`): запрос закрывается, продолжает агент
 //!   автора вопроса. Ответить он не может (выключен, X больше не пишет в этот
-//!   чат) — запрос остаётся открытым.
+//!   чат) — запрос остаётся открытым;
+//! - сообщение человека без обращения в чате проекта (не в нити): никто не
+//!   упомянут, и это не ответ другому человеку. Сразу после вопроса агента оно —
+//!   ответ на вопрос, иначе достаётся дежурному (`access::duty_agent`).
+//!   Пока дежурный занят, такие сообщения копятся, и отвечает он на них одним
+//!   прогоном (`RuntimeState::duty_waiting`).
 //!
 //! # Суперадмин — отдельный процесс
 //!
@@ -79,7 +84,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Semaphore;
 
 use crate::centrifuge::{parse_sse_event, CentrifugeClient};
-use crate::chat::{mentioned_names, ChatStore, KIND_STEP};
+use crate::chat::{mentioned_names, ChatStore, KIND_STEP, USER_HUMAN};
 use crate::cluster::Cluster;
 use crate::config::{Config, RoleConfig};
 use crate::llm::LlmClient;
@@ -144,6 +149,9 @@ struct RuntimeState {
     /// FIFO на пользователя агента (агент у пользователя один): один агент
     /// никогда не работает в двух экземплярах, сколько бы раз его ни позвали.
     agent_locks: StdMutex<HashMap<i64, RunLock>>,
+    /// Сообщения без обращения, которые ждут дежурного, по (дежурный, чат): все
+    /// сразу забирает первый прогон, дождавшийся очереди.
+    duty_waiting: StdMutex<HashMap<(i64, i64), Vec<i64>>>,
     /// message_id уже принятых событий — повторная доставка не запускает агента.
     seen: StdMutex<HashSet<i64>>,
     /// Наибольший id сообщения, которое рантайм уже принял (из события или
@@ -160,6 +168,23 @@ impl RuntimeState {
             map.entry(key)
                 .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
         )
+    }
+
+    fn wait_for_duty(&self, job: &Job) {
+        let mut waiting = self.duty_waiting.lock().unwrap();
+        let key = (job.author_id, job.chat_id);
+        waiting.entry(key).or_default().extend(&job.asked);
+    }
+
+    /// Передать прогону дежурного всё, что накопилось в чате. false — его
+    /// сообщение уже забрал другой прогон.
+    fn take_waiting(&self, job: &mut Job) -> bool {
+        let mut waiting = self.duty_waiting.lock().unwrap();
+        let Some(asked) = waiting.remove(&(job.author_id, job.chat_id)) else {
+            return false;
+        };
+        job.asked = asked;
+        true
     }
 
     /// true — сообщение принято впервые; false — redelivery, пропустить.
@@ -189,10 +214,20 @@ struct Job {
     /// Пользователь, которого обслуживает агент: ответ — от его имени.
     author_id: i64,
     agent: AgentDef,
-    /// Сообщение, на которое отвечает агент (последнее в контексте).
-    trigger_id: i64,
+    /// Сообщения, на которые отвечает агент; последнее из них — последнее в
+    /// контексте. Больше одного бывает только у дежурного.
+    asked: Vec<i64>,
+    /// Сообщение без обращения: отвечает дежурный.
+    duty: bool,
     /// Триггер — ответ на вопрос, согласен ли человек на вызов инструмента.
     consent: Option<Consent>,
+}
+
+impl Job {
+    /// Последнее сообщение, на которое отвечает агент.
+    fn trigger_id(&self) -> i64 {
+        self.asked.iter().copied().max().unwrap_or_default()
+    }
 }
 
 /// Ответ на вопрос о согласии: рантайм выполнит вызов сам, до прогона агента.
@@ -435,13 +470,19 @@ impl AgentRuntime {
     /// Возвращает true, если хоть один агент отработал (ответ записан).
     pub async fn handle_message(&self, message_id: i64) -> bool {
         let jobs = self.route(message_id).await;
-        let runs = jobs.iter().map(|job| async move {
+        for job in jobs.iter().filter(|job| job.duty) {
+            self.state.wait_for_duty(job);
+        }
+        let runs = jobs.into_iter().map(|mut job| async move {
             let lock = self.state.agent_lock(job.author_id);
             let _serial = lock.lock().await;
             let Ok(_permit) = self.permits.acquire().await else {
                 return false;
             };
-            self.run_job(job).await
+            if job.duty && !self.state.take_waiting(&mut job) {
+                return false;
+            }
+            self.run_job(&job).await
         });
         futures_util::future::join_all(runs)
             .await
@@ -517,6 +558,9 @@ impl AgentRuntime {
         if let Some(author) = self.answered_file_author(&msg).await {
             asked.push(author);
         }
+        if jobs.is_empty() && asked.is_empty() {
+            jobs.extend(self.unaddressed(&msg).await);
+        }
         for user_id in asked {
             if user_id == msg.author_id || jobs.iter().any(|j| j.author_id == user_id) {
                 continue; // своё сообщение не вызывает своего агента; один запуск на агента
@@ -529,12 +573,47 @@ impl AgentRuntime {
                     chat_id: msg.chat_id,
                     author_id: user_id,
                     agent,
-                    trigger_id: msg.id,
+                    asked: vec![msg.id],
+                    duty: false,
                     consent: None,
                 });
             }
         }
         jobs
+    }
+
+    /// Кто возьмёт сообщение без обращения в чате проекта: сразу после вопроса
+    /// агента — тот, кто спросил, иначе дежурный. Реплику агента и ответ другому
+    /// человеку не берёт никто. В нити обращение есть всегда — к тому, кто её начал.
+    async fn unaddressed(&self, msg: &crate::chat::Message) -> Option<Job> {
+        if msg.origin == "agent" {
+            return None;
+        }
+        let chat = self.chat_store.get_chat(msg.chat_id).await.ok()??;
+        if let Some(parent) = msg.parent_id {
+            let parent = self.chat_store.get_message(parent).await.ok()??;
+            let author = self.chat_store.get_user(parent.author_id).await.ok()??;
+            if author.kind == USER_HUMAN && author.id != msg.author_id {
+                return None;
+            }
+        } else {
+            let previous = self.chat_store.previous_message(chat.id, msg.id).await;
+            if let Some(question) = previous.ok().flatten() {
+                if let Some(answer) = self.route_answer(msg, question).await {
+                    return Some(answer);
+                }
+            }
+        }
+        let (chats, platform) = (&self.chat_store, &self.platform);
+        let agent = crate::access::duty_agent(chats, platform, &chat, msg.author_id).await?;
+        Some(Job {
+            chat_id: chat.id,
+            author_id: agent.user_id,
+            agent,
+            asked: vec![msg.id],
+            duty: true,
+            consent: None,
+        })
     }
 
     /// На какое сообщение отвечает `msg`: в закрытом чате собеседников двое, и
@@ -601,7 +680,8 @@ impl AgentRuntime {
             // мог написать любой участник.
             author_id: question.author_id,
             agent,
-            trigger_id: msg.id,
+            asked: vec![msg.id],
+            duty: false,
             consent: call.map(|call| Consent {
                 task_id: req.task_id,
                 call,

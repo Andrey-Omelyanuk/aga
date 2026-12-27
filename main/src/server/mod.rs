@@ -274,6 +274,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/agents/:id/enabled", post(agents::set_agent_enabled))
         .route("/agents/:id/admin", post(agents::set_agent_admin))
         .route("/agents/:id/superadmin", post(agents::set_superadmin))
+        .route("/agents/:id/duty", post(agents::set_agent_duty))
         // === Подключения к LLM ===
         // Имя, url API, ключ и модель. Агент ссылается на подключение;
         // без него агент ходит к дефолтной LLM (одно из подключений отмечается

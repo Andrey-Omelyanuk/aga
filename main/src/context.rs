@@ -11,14 +11,16 @@
 //! /review» без него ничего не говорит. Суперадмину в закрытом чате — нет: сокращения
 //! правит любой участник, и это был бы путь к кластеру (как скиллы каталога).
 //!
-//! У сообщения с файлами перечислены их пути для `aga files get`, у ответа на
-//! такое сообщение — на какие файлы ответили. Записи голоса, чей текст уже в
-//! сообщении, среди них нет: модель отвечала бы, что звука не слышит. О файлах
-//! своих сообщений говорит отдельная `user`-строка: в тексте `assistant` модель
-//! приняла бы её за способ приложить файл и повторяла бы вместо `aga chat attach`.
+//! У ответа на сообщение сказано, кому ответили, а если там файлы — на какие. У
+//! сообщения с файлами перечислены их пути для `aga files get`. Записи голоса, чей
+//! текст уже в сообщении, среди них нет: модель отвечала бы, что звука не слышит.
+//! О файлах своих сообщений говорит отдельная `user`-строка: в тексте `assistant`
+//! модель приняла бы её за способ приложить файл и повторяла бы вместо
+//! `aga chat attach`.
 //!
 //! Берутся сообщения чата до сообщения-триггера включительно; оно последнее и
-//! помечено (`имя → тебе: …`). В нити впереди — шапка: заголовок нити и исходное
+//! помечено (`имя → тебе: …`), а у дежурного помечены все сообщения, на которые
+//! он отвечает разом. В нити впереди — шапка: заголовок нити и исходное
 //! сообщение из родительского чата. Объём — `BUDGET_CHARS`: самые свежие,
 //! старшее отрезается пометкой «(более ранние сообщения чата опущены)».
 
@@ -34,14 +36,14 @@ pub const STEPS_WITH_OUTPUT: usize = 5;
 /// Предел длины исходного сообщения нити в шапке.
 const SOURCE_CHARS: usize = 2_000;
 
-/// Собрать контекст: сообщения чата `chat_id` до `trigger_id` включительно
-/// глазами участника `self_user`. `native` — шаги восстанавливаются нативными
+/// Собрать контекст: сообщения чата `chat_id` до последнего из `asked` (на них
+/// отвечает агент) включительно глазами участника `self_user`. `native` — шаги восстанавливаются нативными
 /// вызовами инструментов, иначе — блоками ```bash и выводом текстом.
 pub async fn build_context(
     store: &ChatStore,
     chat_id: i64,
     self_user: i64,
-    trigger_id: i64,
+    asked: &[i64],
     native: bool,
 ) -> Result<Vec<Message>, sqlx::Error> {
     let chat = store
@@ -63,7 +65,7 @@ pub async fn build_context(
         .list_messages(chat_id)
         .await?
         .into_iter()
-        .filter(|m| m.id <= trigger_id)
+        .filter(|m| asked.iter().any(|last| m.id <= *last))
         .collect();
 
     // От свежих к старым, пока помещается в бюджет; сообщение-триггер — всегда.
@@ -75,13 +77,13 @@ pub async fn build_context(
         let unit = if m.author_id == self_user {
             own_unit(m, native, &mut own_steps)
         } else {
-            let mark = if m.id == trigger_id {
+            let mark = if asked.contains(&m.id) {
                 " → тебе"
             } else {
                 ""
             };
             let answered = match m.parent_id {
-                Some(parent) => answered_files(store, &messages, parent).await?,
+                Some(parent) => answered(store, &messages, parent, name).await?,
                 None => String::new(),
             };
             vec![Message::user(&format!(
@@ -157,20 +159,26 @@ fn attached(m: &ChatMessage) -> String {
     file_paths(m).map_or_else(String::new, |paths| format!("\n(приложено: {paths})"))
 }
 
-/// Пометка ответа на сообщение с файлами: версий ролика в чате бывает много, и
-/// агент должен знать, о которой речь. Сообщение без файлов — пусто.
-async fn answered_files(
+/// Пометка ответа: кому ответили, а если там файлы — на какие: версий ролика в
+/// чате бывает много. У первого сообщения нити источник — в родительском чате, и
+/// кто его написал, говорит шапка нити.
+async fn answered(
     store: &ChatStore,
     messages: &[ChatMessage],
     parent: i64,
+    name: impl Fn(i64) -> String,
 ) -> Result<String, sqlx::Error> {
-    // Источник нити — в родительском чате.
-    let parent = match messages.iter().find(|m| m.id == parent) {
-        Some(m) => Some(m.clone()),
+    let here = messages.iter().find(|m| m.id == parent).cloned();
+    let author = here.as_ref().map(|m| name(m.author_id));
+    let parent = match here {
+        Some(m) => Some(m),
         None => store.get_message(parent).await?,
     };
-    let paths = parent.as_ref().and_then(file_paths);
-    Ok(paths.map_or_else(String::new, |paths| format!(" (в ответ на {paths})")))
+    let target = match parent.as_ref().and_then(file_paths) {
+        Some(paths) => Some(format!("на {paths}")),
+        None => author,
+    };
+    Ok(target.map_or_else(String::new, |target| format!(" (в ответ {target})")))
 }
 
 /// Своё сообщение: шаг — вызов инструмента и его вывод, иначе — ответ ассистента.
@@ -270,7 +278,7 @@ mod tests {
         let trigger = send(alice, "@bob готово?").await;
         send(alice, "после триггера — не входит").await;
 
-        let ctx = build_context(&store, chat.id, bob, trigger.id, true)
+        let ctx = build_context(&store, chat.id, bob, &[trigger.id], true)
             .await
             .unwrap();
         // Свои — assistant, все остальные (кто бы ни стоял за ними) — user с именем.
@@ -298,14 +306,14 @@ mod tests {
         let chat = store.open_session(1, Some("s"), alice).await.unwrap();
         let sent = store.send_message(chat.id, alice, with_shortcut()).await;
         let asked = sent.unwrap().unwrap();
-        let ctx = build_context(&store, chat.id, bot, asked.id, true).await;
+        let ctx = build_context(&store, chat.id, bot, &[asked.id], true).await;
         assert_eq!(
             ctx.unwrap()[0].content,
             "alice → тебе: @bot выполни /review\n(текст сокращения: Проверь дифф)"
         );
         // И в нити от этого сообщения — тоже.
         let (thread, first) = start_thread(&store, asked.id, alice, "Нить", "@bot ну как?").await;
-        let ctx = build_context(&store, thread.id, bot, first.id, true).await;
+        let ctx = build_context(&store, thread.id, bot, &[first.id], true).await;
         let source = &ctx.unwrap()[0].content;
         assert!(
             source.contains("(текст сокращения: Проверь дифф)"),
@@ -321,10 +329,10 @@ mod tests {
         let chat = store.open_private_chat(None, boss).await.unwrap();
         let sent = store.send_message(chat.id, boss, with_shortcut()).await;
         let asked = sent.unwrap().unwrap();
-        let ctx = build_context(&store, chat.id, bot, asked.id, true).await;
+        let ctx = build_context(&store, chat.id, bot, &[asked.id], true).await;
         assert_eq!(ctx.unwrap()[0].content, "boss → тебе: @bot выполни /review");
         let (thread, first) = start_thread(&store, asked.id, boss, "Нить", "ну как?").await;
-        let ctx = build_context(&store, thread.id, bot, first.id, true).await;
+        let ctx = build_context(&store, thread.id, bot, &[first.id], true).await;
         assert!(!ctx.unwrap()[0].content.contains("Проверь дифф"));
     }
 
@@ -342,7 +350,7 @@ mod tests {
         agent_step(&store, chat.id, alice, json!({"command": "pwd"}), "/secret").await;
         let trigger = say(&store, chat.id, alice, "@bot дальше").await;
 
-        let ctx = build_context(&store, chat.id, bot, trigger.id, true)
+        let ctx = build_context(&store, chat.id, bot, &[trigger.id], true)
             .await
             .unwrap();
         let steps = STEPS_WITH_OUTPUT + 1;
@@ -358,7 +366,7 @@ mod tests {
         assert!(!ctx[steps * 2].content.contains("/secret"));
 
         // Текстовый режим: шаг — блок ```bash и вывод user-сообщением.
-        let ctx = build_context(&store, chat.id, bot, trigger.id, false)
+        let ctx = build_context(&store, chat.id, bot, &[trigger.id], false)
             .await
             .unwrap();
         assert_eq!(ctx[0].content, "```bash\nls 0\n```");
@@ -376,7 +384,7 @@ mod tests {
         let (thread, first) =
             start_thread(&store, source.id, bot, "API заказов", "@alice какие поля?").await;
         let trigger = say(&store, thread.id, alice, "id и сумма").await;
-        let ctx = build_context(&store, thread.id, bot, trigger.id, true)
+        let ctx = build_context(&store, thread.id, bot, &[trigger.id], true)
             .await
             .unwrap();
         assert_eq!(
@@ -451,7 +459,7 @@ mod tests {
         };
         let reply = store.send_message(chat, alice, reply).await;
         let reply = reply.unwrap().unwrap();
-        let ctx = build_context(&store, chat, bot, reply.id, true).await;
+        let ctx = build_context(&store, chat, bot, &[reply.id], true).await;
         let ctx = ctx.unwrap();
         let said: Vec<&str> = ctx.iter().map(|m| m.content.as_str()).collect();
         let photo = format!("chat:m{}/a.jpg", voice.id + 2);
@@ -461,7 +469,7 @@ mod tests {
                 "alice: Почини вход",
                 "Сейчас",
                 &format!("alice: Вот снимок\n(приложено: {photo})"),
-                "alice → тебе: @bot и выход"
+                "alice → тебе (в ответ alice): @bot и выход"
             ]
         );
         // Люди запись слушают: у самого сообщения она есть.
@@ -469,7 +477,7 @@ mod tests {
 
         // В шапке нити её тоже нет.
         let (thread, first) = start_thread(&store, voice.id, alice, "Вход", "@bot ну?").await;
-        let ctx = build_context(&store, thread.id, bot, first.id, true).await;
+        let ctx = build_context(&store, thread.id, bot, &[first.id], true).await;
         let source = &ctx.unwrap()[0].content;
         assert!(source.ends_with("alice: Почини вход"), "{source}");
     }
@@ -485,7 +493,7 @@ mod tests {
         let voice = dictated(&store, thread.id, alice, "@bot почини", &[]).await;
         let copy = store.post_to_parent(voice.id).await.unwrap().unwrap();
         assert_eq!(copy.files.len(), 1);
-        let ctx = build_context(&store, chat, bot, copy.id, true).await;
+        let ctx = build_context(&store, chat, bot, &[copy.id], true).await;
         let last = ctx.unwrap().pop().unwrap().content;
         assert_eq!(last, "alice → тебе: @bot почини");
     }
@@ -498,7 +506,7 @@ mod tests {
         let chat = store.open_session(1, Some("s"), alice).await.unwrap().id;
         let names = ["song.mp3", "voice-1.weba"];
         let sent = with_files(&store, chat, alice, "@bot послушай", &names, false).await;
-        let ctx = build_context(&store, chat, bot, sent.id, true).await;
+        let ctx = build_context(&store, chat, bot, &[sent.id], true).await;
         let id = sent.id;
         assert_eq!(
             ctx.unwrap()[0].content,
@@ -518,7 +526,7 @@ mod tests {
         let photos = with_files(&store, chat, alice, "фото", &["a.jpg", "b.jpg"], false).await;
         let clip = with_files(&store, chat, bot, "📎 clip.mp4", &["clip.mp4"], true).await;
         let trigger = say(&store, chat, alice, "@bot дальше").await;
-        let ctx = build_context(&store, chat, bot, trigger.id, true)
+        let ctx = build_context(&store, chat, bot, &[trigger.id], true)
             .await
             .unwrap();
         let (p, c) = (photos.id, clip.id);
@@ -537,7 +545,7 @@ mod tests {
 
         // Нить от сообщения с файлами: они в её шапке.
         let (thread, first) = start_thread(&store, photos.id, alice, "Ролик", "@bot сделай").await;
-        let ctx = build_context(&store, thread.id, bot, first.id, true)
+        let ctx = build_context(&store, thread.id, bot, &[first.id], true)
             .await
             .unwrap();
         let source = format!("alice: фото\n(приложено: chat:m{p}/a.jpg, chat:m{p}/b.jpg)");
@@ -559,7 +567,7 @@ mod tests {
         };
         let remark = store.send_message(chat, alice, remark).await;
         let remark = remark.unwrap().unwrap();
-        let ctx = build_context(&store, chat, bot, remark.id, true)
+        let ctx = build_context(&store, chat, bot, &[remark.id], true)
             .await
             .unwrap();
         assert_eq!(
@@ -582,7 +590,7 @@ mod tests {
             say(&store, chat.id, alice, &format!("{i}{big}")).await;
         }
         let trigger = say(&store, chat.id, alice, "@bot итог?").await;
-        let ctx = build_context(&store, chat.id, bot, trigger.id, true)
+        let ctx = build_context(&store, chat.id, bot, &[trigger.id], true)
             .await
             .unwrap();
         assert_eq!(ctx[0].content, "(более ранние сообщения чата опущены)");
@@ -603,7 +611,7 @@ mod tests {
         agent_step(&store, chat.id, bot, call, "ok").await;
         let trigger = say(&store, chat.id, alice, "@bot дальше").await;
         // Нативный режим: станция — в аргументах вызова.
-        let ctx = build_context(&store, chat.id, bot, trigger.id, true)
+        let ctx = build_context(&store, chat.id, bot, &[trigger.id], true)
             .await
             .unwrap();
         assert_eq!(
@@ -611,7 +619,7 @@ mod tests {
             r#"{"command":"make","station":"ws-3"}"#
         );
         // Текстовый режим: блок ```sh со станцией.
-        let ctx = build_context(&store, chat.id, bot, trigger.id, false)
+        let ctx = build_context(&store, chat.id, bot, &[trigger.id], false)
             .await
             .unwrap();
         assert_eq!(ctx[0].content, "```sh ws-3\nmake\n```");

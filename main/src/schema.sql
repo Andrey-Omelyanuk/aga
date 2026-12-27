@@ -345,6 +345,11 @@ CREATE TABLE IF NOT EXISTS superadmin (
     agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE
 );
 
+-- Дежурные боты: отвечают на сообщения без обращения. Таблицей — как суперадмин.
+CREATE TABLE IF NOT EXISTS duty_agents (
+    agent_id INTEGER PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS agent_capabilities (
     agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     capability_id INTEGER NOT NULL REFERENCES capabilities(id) ON DELETE CASCADE,
