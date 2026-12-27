@@ -101,7 +101,7 @@ async function open(fields: object = {}, id = 42): Promise<HTMLElement> {
 }
 
 it('в шапке закрытого чата сказано, кто его видит', async () => {
-  const container = await open({ project_id: null });
+  const container = await open({ is_private: true });
   expect(container.querySelector('header')?.textContent).toContain('chat.privateNote');
 });
 

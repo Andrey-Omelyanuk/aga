@@ -4,16 +4,19 @@ import { Page } from '@/components/core/Page';
 import { StartScreen } from '@/components/project/StartScreen';
 import { EmptyState } from '@/components/ui/tabs';
 import { User } from '@/models/core';
-import { Agent, Llm, Team } from '@/models/project';
+import { Agent, Llm, Team, type Project } from '@/models/project';
 import me from '@/services/me';
 import { useQuery } from '@/utils/mobx';
 
 interface StartProps {
+  /** Проект кластера — есть только у админа. */
+  cluster?: Project;
+  onOpenCluster: () => void;
   onCreated: (projectId: number) => void;
 }
 
 /** Стартовый экран с данными: чем заполнены шаги, решает то, что уже есть. */
-const StartPage = observer(({ onCreated }: StartProps) => {
+const StartPage = observer(({ cluster, onOpenCluster, onCreated }: StartProps) => {
   const { t } = useTranslation();
   const [teams] = useQuery(Team, { autoupdate: true });
   const [llms] = useQuery(Llm, { autoupdate: true });
@@ -36,6 +39,8 @@ const StartPage = observer(({ onCreated }: StartProps) => {
             bot: agents.items.some((a) => bots.has(a.user_id)),
             team: teams.items.length > 0,
           }}
+          cluster={cluster?.name}
+          onOpenCluster={onOpenCluster}
           onCreated={onCreated}
         />
       )}

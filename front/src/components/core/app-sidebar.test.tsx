@@ -7,8 +7,15 @@ import type { Project } from '@/models/project';
 import { AppSidebar } from './AppSidebar';
 import { click, openTechDetails, renderLoaded, techDetails } from '@/test/render';
 
-const { me } = vi.hoisted(() => ({ me: { is_admin: false, user: null } }));
+const { me, openSession } = vi.hoisted(() => ({
+  me: { is_admin: false, user: null },
+  openSession: vi.fn(async () => ({ id: 77 })),
+}));
 vi.mock('@/services/me', () => ({ default: me }));
+vi.mock('@/models/chat', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/models/chat')>()),
+  openSession,
+}));
 
 let chats: object[];
 const projectChats = [
@@ -32,6 +39,8 @@ async function renderAt(url: string, project?: number) {
       items: [
         { id: 1, name: 'backend' },
         { id: 2, name: 'mobile' },
+        // Ядро отдаёт его только админу.
+        ...(me.is_admin ? [{ id: 3, name: 'cluster', is_cluster: true }] : []),
       ],
     } as unknown as Query<Project>,
   }) as ObjectInput<Project>;
@@ -74,6 +83,19 @@ describe('AppSidebar: чаты', () => {
     expect(titles()[0]).toContain('Мобильный');
     await act(async () => activeProject.set(1));
     expect(activeProject.value).toBe(1);
+  });
+
+  it('чаты с суперадмином — в проекте кластера, и новый открывают там же', async () => {
+    me.is_admin = true;
+    chats = [...projectChats, { id: 30, title: 'Базы', state: 'OPEN', project_id: 3, is_private: true }];
+    const other = await renderAt('/chat?project=2', 2);
+    expect(other.titles().map((title) => title?.slice(0, 4))).toEqual(['Моби']);
+
+    const { container, titles } = await renderAt('/chat?project=3', 3);
+    expect(titles().map((title) => title?.slice(0, 4))).toEqual(['Базы']);
+    await click(container.querySelector('[aria-label="chat.newChat"]')!);
+    expect(openSession).toHaveBeenCalledWith(3);
+    expect(place).toBe('/chat/77?project=3');
   });
 });
 

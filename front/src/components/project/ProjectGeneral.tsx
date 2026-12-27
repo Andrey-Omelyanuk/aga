@@ -20,7 +20,8 @@ export interface ProjectGeneralProps {
 
 /** Имя, команды и заморозка. Команды решают, кто работает в проекте, а
  *  заморозка останавливает его целиком. Убрать команду и заморозить — с
- *  подтверждением; последнюю команду не убирают. */
+ *  подтверждением; последнюю команду не убирают. У проекта кластера нет ни
+ *  команд, ни заморозки. */
 export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: ProjectGeneralProps) => {
   const { t } = useTranslation();
   const { act } = useAction(onChanged);
@@ -62,57 +63,64 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
         )}
       </Card>
 
-      <Card>
-        <CardMeta>{t('projects.teams')}</CardMeta>
-        <div className="mt-2 space-y-1.5">
-          {own.map((tm) => (
-            <div key={tm.id} className="flex items-center gap-2 text-sm" data-testid="project-team">
-              <Badge variant="info">{tm.name}</Badge>
-              {canEdit && own.length > 1 && (
-                <ConfirmButton
-                  variant="ghost"
-                  size="sm"
-                  dialogTitle={t('projects.teamRemoveTitle', { team: tm.name })}
-                  dialogMessage={t('projects.teamRemoveMessage')}
-                  confirmLabel={t('projects.removeTeam')}
-                  onConfirm={() =>
-                    act(
-                      () => projectApi.removeTeam(project.id, tm.id),
-                      'projects.teamRemoved',
-                      'projects.teamChangeError',
-                    )
-                  }
-                >
-                  {t('projects.removeTeam')}
-                </ConfirmButton>
-              )}
-            </div>
-          ))}
-        </div>
-        {canEdit && candidates.length > 0 && (
-          <div className="mt-3 flex items-center gap-2">
-            <Select
-              className="min-w-0 max-w-48"
-              aria-label={t('projects.selectTeam')}
-              value={newTeam}
-              onChange={(e) => setNewTeam(e.target.value)}
-            >
-              <option value="">{t('projects.selectTeam')}</option>
-              {candidates.map((tm) => (
-                <option key={tm.id} value={String(tm.id)}>
-                  {tm.name}
-                </option>
-              ))}
-            </Select>
-            <Button variant="outline" onClick={addTeam} disabled={!newTeam}>
-              {t('projects.addTeam')}
-            </Button>
+      {project.is_cluster ? (
+        <Card>
+          <CardMeta>{t('projects.cluster')}</CardMeta>
+          <p className="mt-2 text-sm">{t('projects.clusterHint')}</p>
+        </Card>
+      ) : (
+        <Card>
+          <CardMeta>{t('projects.teams')}</CardMeta>
+          <div className="mt-2 space-y-1.5">
+            {own.map((tm) => (
+              <div key={tm.id} className="flex items-center gap-2 text-sm" data-testid="project-team">
+                <Badge variant="info">{tm.name}</Badge>
+                {canEdit && own.length > 1 && (
+                  <ConfirmButton
+                    variant="ghost"
+                    size="sm"
+                    dialogTitle={t('projects.teamRemoveTitle', { team: tm.name })}
+                    dialogMessage={t('projects.teamRemoveMessage')}
+                    confirmLabel={t('projects.removeTeam')}
+                    onConfirm={() =>
+                      act(
+                        () => projectApi.removeTeam(project.id, tm.id),
+                        'projects.teamRemoved',
+                        'projects.teamChangeError',
+                      )
+                    }
+                  >
+                    {t('projects.removeTeam')}
+                  </ConfirmButton>
+                )}
+              </div>
+            ))}
           </div>
-        )}
-        <p className="mt-2 text-xs text-muted-foreground">{t('projects.teamHint')}</p>
-      </Card>
+          {canEdit && candidates.length > 0 && (
+            <div className="mt-3 flex items-center gap-2">
+              <Select
+                className="min-w-0 max-w-48"
+                aria-label={t('projects.selectTeam')}
+                value={newTeam}
+                onChange={(e) => setNewTeam(e.target.value)}
+              >
+                <option value="">{t('projects.selectTeam')}</option>
+                {candidates.map((tm) => (
+                  <option key={tm.id} value={String(tm.id)}>
+                    {tm.name}
+                  </option>
+                ))}
+              </Select>
+              <Button variant="outline" onClick={addTeam} disabled={!newTeam}>
+                {t('projects.addTeam')}
+              </Button>
+            </div>
+          )}
+          <p className="mt-2 text-xs text-muted-foreground">{t('projects.teamHint')}</p>
+        </Card>
+      )}
 
-      {isAdmin && (
+      {isAdmin && !project.is_cluster && (
         <Card className="border-destructive/40">
           <CardMeta>{t('projects.freezing')}</CardMeta>
           <p className="my-2 text-sm">{t('projects.freezeHint')}</p>

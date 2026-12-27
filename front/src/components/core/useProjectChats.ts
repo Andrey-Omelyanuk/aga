@@ -1,15 +1,16 @@
 import { useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Chat, isPrivate, openPrivateChat, openSession } from '@/models/chat';
+import { Chat, openSession } from '@/models/chat';
 import pub_sub from '@/services/pub-sub';
+import { firstProject } from '@/models/project';
 import { useApp } from '@/store-hooks';
 import { useQuery } from '@/utils/mobx';
 import { throttle } from '@/utils/throttle';
 import { useAction } from '@/utils/useAction';
 
-/** Чаты выбранного проекта для сайдбара и, у админа, закрытые чаты — они вне
- *  проектов и видны при любом выбранном. Проект живёт в адресе (`?project=`):
- *  в режиме чатов он всегда выбран и следует за открытым чатом. */
+/** Чаты выбранного проекта для сайдбара. Проект живёт в адресе (`?project=`): в
+ *  режиме чатов он всегда выбран и следует за открытым чатом. Проект кластера
+ *  выбирает только сам админ. */
 export function useProjectChats(chatMode: boolean) {
   const { activeProject } = useApp();
   const location = useLocation();
@@ -32,20 +33,17 @@ export function useProjectChats(chatMode: boolean) {
   const hasProjects = projects.length > 0;
 
   // Проект в режиме чатов всегда выбран: если в URL его нет — берём первый.
+  const firstId = firstProject(projects)?.id;
   useEffect(() => {
-    if (!chatMode || !hasProjects) return;
-    if (activeProject.value == null) {
-      activeProject.set(projects[0].id);
-    }
-  }, [chatMode, hasProjects, activeProject.value, projects, activeProject]);
+    if (!chatMode || firstId === undefined) return;
+    if (activeProject.value == null) activeProject.set(firstId);
+  }, [chatMode, firstId, activeProject.value, activeProject]);
 
   const selectedProjectId = activeProject.value == null ? null : Number(activeProject.value);
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
   const chatMatch = location.pathname.match(/^\/chat\/(\d+)/);
   const currentChatId = chatMatch ? Number(chatMatch[1]) : null;
-  const visibleChats = chats.items.filter(
-    (c) => isPrivate(c) || c.project_id === selectedProjectId,
-  );
+  const visibleChats = chats.items.filter((c) => c.project_id === selectedProjectId);
 
   // Ушли из чата — его отметка «прочитано» уже в ядре: перечитать список.
   useEffect(() => {
@@ -60,11 +58,11 @@ export function useProjectChats(chatMode: boolean) {
     if (Number(activeProject.value) !== openChatProject) activeProject.set(openChatProject);
   }, [currentChatId, openChatProject, hasProjects, activeProject]);
 
-  const create = async (open: () => Promise<Chat>) => {
-    if (creating) return;
+  const createChat = async () => {
+    if (creating || !selectedProject || selectedProject.frozen) return;
     await act(
       async () => {
-        const chat = await open();
+        const chat = await openSession(selectedProject.id);
         void chats.load();
         navigate({ pathname: `/chat/${chat.id}`, search: location.search });
       },
@@ -72,11 +70,6 @@ export function useProjectChats(chatMode: boolean) {
       'sessions.failedToOpen',
     );
   };
-  const createChat = async () => {
-    if (!selectedProject || selectedProject.frozen) return;
-    await create(() => openSession(selectedProject.id));
-  };
-  const createPrivateChat = () => create(openPrivateChat);
 
   return {
     chats: visibleChats,
@@ -86,6 +79,5 @@ export function useProjectChats(chatMode: boolean) {
     frozen: selectedProject?.frozen ?? false,
     canCreate: !!selectedProject && !selectedProject.frozen && !creating,
     createChat,
-    createPrivateChat,
   };
 }

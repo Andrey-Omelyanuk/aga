@@ -22,7 +22,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 /** Админ только что созданной aga. */
-export const AdminFirstRun: Story = { args: { isAdmin: true } };
+export const AdminFirstRun: Story = { args: { isAdmin: true, cluster: 'cluster' } };
 /** Админ: осталось создать проект. */
 export const AdminAlmostDone: Story = {
   args: { isAdmin: true, createTeams: [core], done: { llm: true, bot: true, team: true } },

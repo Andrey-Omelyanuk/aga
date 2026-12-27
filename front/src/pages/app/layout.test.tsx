@@ -13,7 +13,6 @@ vi.mock('@/utils/mobx', () => ({
 vi.mock('@/utils/useMobX_ORM', () => ({ default: () => {} }));
 vi.mock('@/services/me', () => ({ default: { init: async () => {}, show_login: false } }));
 vi.mock('@/services/pub-sub', () => ({ default: { init: async () => {} } }));
-vi.mock('@/models/project', () => ({ Project: class Project {} }));
 vi.mock('@/components/core/AppSidebar', () => ({ AppSidebar: () => null }));
 vi.mock('@/components/core/BotLoginWarning', () => ({ BotLoginWarning: () => null }));
 vi.mock('@/components/core/Toaster', () => ({ Toaster: () => null }));

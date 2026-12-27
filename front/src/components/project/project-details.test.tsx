@@ -48,6 +48,25 @@ beforeEach(() => {
   vi.mocked(http.delete).mockResolvedValue({ data: {} });
 });
 
+describe('Проект кластера', () => {
+  const cluster = { team_ids: [], is_cluster: true, has_git: true };
+
+  it('вместо команд и заморозки сказано, кто его видит', async () => {
+    const { container } = await render(cluster, true);
+    expect(container.textContent).toContain('projects.clusterHint');
+    expect(container.textContent).not.toContain('projects.teams');
+    expect(button(document, 'projects.freeze')).toBeFalsy();
+    expect(button(document, 'projects.rename')).toBeTruthy();
+  });
+
+  it('переменных и публикаций у него нет, даже по адресу вкладки', async () => {
+    const { container } = await render(cluster, true, 'env');
+    const tabs = [...container.querySelector('nav')!.querySelectorAll('button')].map((tab) => tab.textContent);
+    expect(tabs).toEqual(['projects.tabGeneral', 'Git', 'projects.tabFiles', 'projects.tabHistory']);
+    expect(container.textContent).toContain('projects.clusterHint');
+  });
+});
+
 describe('Основное', () => {
   it('админ переименовывает проект', async () => {
     const { onChanged } = await render({}, true);

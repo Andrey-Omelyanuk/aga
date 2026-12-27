@@ -2,7 +2,7 @@ import { observer } from 'mobx-react-lite';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
-import { chatApi, isPrivate, type Chat } from '@/models/chat';
+import { chatApi, type Chat } from '@/models/chat';
 import me from '@/services/me';
 import { useAction } from '@/utils/useAction';
 import { Avatar } from './Avatar';
@@ -43,7 +43,7 @@ export const ChatHeader = observer(({ chat, projectName, onBack, onChanged }: Ch
           {chat.title || t('chat.untitled')}
         </h1>
         <p className="truncate text-xs text-muted-foreground">
-          {[isPrivate(chat) ? t('chat.privateNote') : projectName, closed && t('chat.closed')].filter(Boolean).join(', ')}
+          {[chat.is_private ? t('chat.privateNote') : projectName, closed && t('chat.closed')].filter(Boolean).join(', ')}
         </p>
       </div>
       {people.length > 0 && (

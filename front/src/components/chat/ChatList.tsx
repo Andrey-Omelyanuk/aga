@@ -1,7 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
-import { isPrivate, plainPreview, type Chat } from '@/models/chat';
+import { plainPreview, type Chat } from '@/models/chat';
 import { daysAgo, formatShort } from '@/utils/dates';
 import { WorkingDot } from './WorkingDot';
 
@@ -13,25 +13,22 @@ export interface ChatListProps {
   compact?: boolean;
 }
 
-type GroupKey = 'waiting' | 'private' | 'today' | 'earlier' | 'closed';
+type GroupKey = 'waiting' | 'today' | 'earlier' | 'closed';
 
 /** Куда попадает чат: сперва то, что ждёт человека. */
 function groupOf(chat: Chat): GroupKey {
   if (chat.state !== 'OPEN') return 'closed';
   if (chat.pending_question) return 'waiting';
-  if (isPrivate(chat)) return 'private';
   // Новый чат без сообщений — среди сегодняшних.
   return chat.last_message && daysAgo(chat.last_message.created_at) > 0 ? 'earlier' : 'today';
 }
 
-/** Список чатов: ждущие ответа, чаты с суперадмином, сегодняшние, ранние и
- *  закрытые (свёрнуты). У строки — время и последняя реплика либо статус. */
+/** Список чатов: ждущие ответа, сегодняшние, ранние и закрытые (свёрнуты). У строки — время и последняя реплика либо статус. */
 export const ChatList = observer((props: ChatListProps) => {
   const { t } = useTranslation();
   const { chats, currentId, compact = false } = props;
   const groups: Record<GroupKey, Chat[]> = {
     waiting: [],
-    private: [],
     today: [],
     earlier: [],
     closed: [],
@@ -40,7 +37,6 @@ export const ChatList = observer((props: ChatListProps) => {
 
   const labels: Record<GroupKey, string> = {
     waiting: t('chat.groupWaiting'),
-    private: t('chat.groupPrivate'),
     today: t('chat.today'),
     earlier: t('chat.groupEarlier'),
     closed: t('chat.groupClosed'),
@@ -60,14 +56,14 @@ export const ChatList = observer((props: ChatListProps) => {
   if (compact) {
     return (
       <div className="flex-1 overflow-y-auto p-1.5">
-        {rows([...groups.waiting, ...groups.private, ...groups.today, ...groups.earlier])}
+        {rows([...groups.waiting, ...groups.today, ...groups.earlier])}
       </div>
     );
   }
 
   return (
     <div className="flex-1 overflow-y-auto p-2">
-      {(['waiting', 'private', 'today', 'earlier'] as const).map(
+      {(['waiting', 'today', 'earlier'] as const).map(
         (key) =>
           groups[key].length > 0 && (
             <section key={key} className="mb-2">

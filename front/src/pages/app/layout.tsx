@@ -1,20 +1,28 @@
 import { observer } from 'mobx-react-lite';
 import { Suspense, useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { autoResetId, NUMBER, ObjectInput } from 'mobx-model-ui';
+import { NUMBER, ObjectInput } from 'mobx-model-ui';
 import { Loading } from '@/components/core/Loading';
 import { AppSidebar } from '@/components/core/AppSidebar';
 import { BotLoginWarning } from '@/components/core/BotLoginWarning';
 import { Toaster } from '@/components/core/Toaster';
 import { cn } from '@/lib/utils';
 import { AppContext } from '@/store-hooks';
-import { Project } from '@/models/project';
+import { firstProject, Project } from '@/models/project';
 import { useObjectInput, useQueryCacheSync } from '@/utils/mobx';
 import useMobX_ORM from '@/utils/useMobX_ORM';
 import me from '@/services/me';
 import pub_sub from '@/services/pub-sub';
 import LoginPage from './login';
 import StartPage from './start';
+
+/** Список проектов загрузился: выбранный остаётся, пропавший заменяет первый.
+ *  Как `autoResetId`, но проект кластера сам не выбирается. */
+function keepOrFirst(input: ObjectInput<Project>) {
+  const items = input.options.items;
+  // `set` нужен и прежнему значению: по нему срабатывает реакция.
+  input.set((items.find((p) => p.id === input.value) ?? firstProject(items))?.id);
+}
 
 /** Приложение вошедшего человека. Отдельно от AppLayout: данные запрашиваем
  *  только после входа — до него ядро отвечает 401, список проектов считался
@@ -37,20 +45,23 @@ const AuthorizedLayout = observer(() => {
       new ObjectInput(NUMBER(), {
         syncURL: 'project',
         options: projects,
-        autoReset: autoResetId,
+        autoReset: keepOrFirst,
       }),
     true,
   );
 
   // Чат бывает только в проекте: пока проектов нет, на месте чатов —
-  // стартовый экран с тем, что сделать до первого чата.
+  // стартовый экран с тем, что сделать до первого чата. Проект кластера есть
+  // всегда и первым проектом не считается: админ открывает его сам.
   // Список не загрузился (ядро перезапускается) — это не «проектов нет»:
   // адрес чата остаётся, перезагрузка страницы вернёт человека туда же.
   const [projectsReady, setProjectsReady] = useState(false);
   useEffect(() => {
     void projects.ready().then(() => setProjectsReady(true));
   }, [projects]);
-  const noProjects = projectsReady && !projects.error && projects.items.length === 0;
+  const cluster = projects.items.find((p) => p.is_cluster);
+  const inCluster = !!cluster && Number(activeProject.value) === cluster.id;
+  const noProjects = projectsReady && !projects.error && !firstProject(projects.items) && !inCluster;
   const start = noProjects && /^\/chat(\/|$)/.test(location.pathname);
 
   return (
@@ -73,6 +84,8 @@ const AuthorizedLayout = observer(() => {
           >
             {start ? (
               <StartPage
+                cluster={cluster}
+                onOpenCluster={() => activeProject.set(cluster?.id)}
                 onCreated={() => {
                   // Сначала адрес: в нём мог остаться чат, которого больше нет,
                   // а выбранный проект допишется в адрес после загрузки списка.

@@ -100,9 +100,11 @@ export class Chat extends Model {
   @id(NUMBER()) id!: number;
   @field(STRING()) title!: string;
   @field(STRING()) state!: string;
-  /** Проект чата; null — закрытый чат админа с суперадмином (`isPrivate`).
-   *  Станции у сессии нет — станции под работу занимают агенты. */
-  @field(NUMBER()) project_id: number | null = 0;
+  /** Проект чата. Станции у сессии нет — станции под работу занимают агенты. */
+  @field(NUMBER()) project_id!: number;
+  /** Закрытый чат — админа с суперадмином, в проекте кластера: ядро отдаёт его
+   *  только админам. */
+  @field() is_private: boolean = false;
   @field(NUMBER()) created_by_id!: number;
   @field() participants: ChatParticipant[] = [];
   @field() messages: ChatMessage[] = [];
@@ -123,9 +125,6 @@ export class Chat extends Model {
   @field() duty: string | null = null;
 }
 
-/** Закрытый чат — без проекта: ядро отдаёт его только админам. */
-export const isPrivate = (chat: Pick<Chat, 'project_id'>): boolean => chat.project_id === null;
-
 // GET /chats/:id возвращает обёртку {chat, messages, participants, threads}, а
 // список (/chats) — плоские строки. Разворачиваем деталь в плоский объект,
 // чтобы модель совпадала со списком (updateFromRaw не трогает отсутствующие
@@ -142,15 +141,10 @@ export async function loadChatDetail(id: number): Promise<Chat> {
   return chats.updateCachedObject(flat) as Chat;
 }
 
-/** Открыть сессию проекта: станцию сессия не выбирает — её займёт агент. */
+/** Открыть сессию проекта: станцию сессия не выбирает — её займёт агент. В
+ *  проекте кластера это чат с суперадмином. */
 export async function openSession(projectId: number, title?: string): Promise<Chat> {
   const data = (await http.post('/sessions', { project_id: projectId, title })).data;
-  return Chat.getModelDescriptor().updateCachedObject(data) as Chat;
-}
-
-/** Открыть закрытый чат с суперадмином: только админ, без проекта. */
-export async function openPrivateChat(): Promise<Chat> {
-  const data = (await http.post('/private-chats', {})).data;
   return Chat.getModelDescriptor().updateCachedObject(data) as Chat;
 }
 

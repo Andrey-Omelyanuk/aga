@@ -16,6 +16,7 @@ const project = new Project({
   has_external_key: true,
 });
 const frozen = new Project({ id: 14, name: 'mobile', team_ids: [2], frozen: true });
+const cluster = new Project({ id: 15, name: 'cluster', team_ids: [], has_git: true, is_cluster: true });
 const noop = () => {};
 
 /** Настройки проекта. В Storybook ядра нет: ветки, переменные и история
@@ -32,5 +33,6 @@ type Story = StoryObj<typeof meta>;
 export const Admin: Story = {};
 export const Participant: Story = { args: { isAdmin: false, canWrite: false } };
 export const Frozen: Story = { args: { project: frozen } };
+export const Cluster: Story = { args: { project: cluster } };
 export const Git: Story = { args: { tab: 'git' } };
 export const GitParticipant: Story = { args: { tab: 'git', isAdmin: false, canWrite: false } };

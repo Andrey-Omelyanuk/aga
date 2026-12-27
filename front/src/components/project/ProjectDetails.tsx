@@ -13,6 +13,9 @@ import { ProjectHistory } from './ProjectHistory';
 export const PROJECT_TABS = ['general', 'git', 'env', 'apps', 'files', 'history'] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 
+/** Проект кластера на станции не ставят: ни переменных, ни публикаций у него нет. */
+const CLUSTER_TABS: ProjectTab[] = ['general', 'git', 'files', 'history'];
+
 export interface ProjectDetailsProps {
   project: Project;
   teams: Team[];
@@ -30,7 +33,10 @@ export interface ProjectDetailsProps {
  *  правок нет нигде, кроме разморозки и отправки во внешний репозиторий. */
 export const ProjectDetails = observer((props: ProjectDetailsProps) => {
   const { t } = useTranslation();
-  const { project, teams, tab, onTab, onChanged, isAdmin, canWrite } = props;
+  const { project, teams, onTab, onChanged, isAdmin, canWrite } = props;
+  const tabs = project.is_cluster ? CLUSTER_TABS : PROJECT_TABS;
+  // Вкладку помнит адрес: в нём могла остаться та, которой у этого проекта нет.
+  const tab = tabs.find((value) => value === props.tab) ?? 'general';
   const labels: Record<ProjectTab, string> = {
     general: t('projects.tabGeneral'),
     git: 'Git',
@@ -48,7 +54,7 @@ export const ProjectDetails = observer((props: ProjectDetailsProps) => {
       </div>
       <div className="no-scrollbar mb-4 overflow-x-auto">
         <Tabs
-          tabs={PROJECT_TABS.map((value) => ({ value, label: labels[value] }))}
+          tabs={tabs.map((value) => ({ value, label: labels[value] }))}
           value={tab}
           onChange={onTab}
         />

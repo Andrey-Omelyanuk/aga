@@ -1,5 +1,5 @@
 import { observer } from 'mobx-react-lite';
-import { MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldCheck } from 'lucide-react';
+import { MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
 import { useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -18,7 +18,7 @@ import { useIsMobile } from '@/utils/useMediaQuery';
 const COLLAPSE_KEY = 'aga_sidebar_collapsed';
 
 export interface AppSidebarProps {
-  /** Проекты загружены, и их нет: на месте чатов — стартовый экран. */
+  /** Чатов показать не из чего: на их месте — стартовый экран. */
   noProjects?: boolean;
 }
 
@@ -53,7 +53,6 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
     frozen,
     canCreate,
     createChat,
-    createPrivateChat,
   } = useProjectChats(chatMode);
   // Переходы сохраняют проект в адресе (`?project=`).
   const go = (pathname: string) => navigate({ pathname, search: location.search });
@@ -124,18 +123,6 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
           >
             {collapsed ? <Plus className="h-4 w-4" /> : t('chat.newChat')}
           </Button>
-          {me.is_admin && (
-            <Button
-              variant="outline"
-              size="icon"
-              className="shrink-0"
-              aria-label={t('chat.newPrivateChat')}
-              title={t('chat.newPrivateChat')}
-              onClick={() => void createPrivateChat()}
-            >
-              <ShieldCheck className="h-4 w-4" />
-            </Button>
-          )}
         </div>
       )}
       {chatMode ? (

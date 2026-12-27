@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import type { Team } from '@/models/project';
 import { ProjectCreate } from './ProjectList';
 
@@ -10,13 +11,18 @@ export interface StartScreenProps {
   createTeams: Team[];
   /** Что админ уже сделал. */
   done?: { llm: boolean; bot: boolean; team: boolean };
+  /** Имя проекта кластера: он есть у админа с самого начала. */
+  cluster?: string;
+  onOpenCluster?: () => void;
   onCreated: (projectId: number) => void;
 }
 
 /** Стартовый экран на месте чатов, пока нет ни одного проекта (чат бывает
  *  только в проекте). Админу — шаги до первого чата; члену команды — форма
- *  проекта; человеку без команды — кто его добавит. */
-export const StartScreen = ({ isAdmin, createTeams, done, onCreated }: StartScreenProps) => {
+ *  проекта; человеку без команды — кто его добавит. Внизу у админа — вход в
+ *  проект кластера: новый кластер поднимают ещё до первого проекта. */
+export const StartScreen = (props: StartScreenProps) => {
+  const { isAdmin, createTeams, done, cluster, onOpenCluster, onCreated } = props;
   const { t } = useTranslation();
   const canCreate = createTeams.length > 0;
 
@@ -62,6 +68,16 @@ export const StartScreen = ({ isAdmin, createTeams, done, onCreated }: StartScre
       {canCreate && (
         <div className="max-w-xs">
           <ProjectCreate teams={createTeams} onCreated={onCreated} />
+        </div>
+      )}
+      {cluster && (
+        <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+            {t('start.clusterHint', { name: cluster })}
+          </p>
+          <Button variant="outline" size="sm" onClick={onOpenCluster}>
+            {t('start.openCluster')}
+          </Button>
         </div>
       )}
     </section>

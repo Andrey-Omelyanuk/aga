@@ -17,4 +17,11 @@ export class Project extends Model {
   @field() has_external_key: boolean = false;
   /** Замороженный проект только читают (заморозку ведёт админ). */
   @field() frozen: boolean = false;
+  /** Проект кластера: без команд, ядро отдаёт его только админам. */
+  @field() is_cluster: boolean = false;
 }
+
+/** Первый проект людей. Проект кластера не в счёт: он есть и в пустой aga, а
+ *  чаты команд в нём не открыть. */
+export const firstProject = (projects: readonly Project[]): Project | undefined =>
+  projects.find((p) => !p.is_cluster);
