@@ -106,6 +106,7 @@ it('меню настроек админа ведёт во все разделы
   expect(links).toEqual([
     '/spaces',
     '/config/projects',
+    '/plans',
     '/config/users',
     '/config/teams',
     '/config/skills',

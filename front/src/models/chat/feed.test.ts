@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage, ChatThread } from './Chat';
-import { buildFeed, findThreadPath, lastMessageId, plainPreview, threadAt, threadHasQuestion } from './feed';
+import {
+  buildFeed,
+  findMessagePath,
+  findThreadPath,
+  lastMessageId,
+  plainPreview,
+  threadAt,
+  threadHasQuestion,
+} from './feed';
 
 const at = (time: string, day = '06') => new Date(`2026-09-${day}T${time}`).toISOString();
 
@@ -73,6 +81,14 @@ describe('нити', () => {
     expect(findThreadPath(tree, 99)).toBeNull();
     expect(threadAt(tree, [10, 11])?.id).toBe(11);
     expect(threadAt(tree, [12, 11])).toBeNull();
+  });
+
+  it('путь до сообщения — нить, где оно лежит, а не та, что от него начата', () => {
+    const chat = { messages: [msg(1, 1, '09:00'), msg(2, 1, '09:01')], threads: tree };
+    expect(findMessagePath(chat, 1)).toEqual([]);
+    expect(findMessagePath(chat, 20)).toEqual([10]);
+    expect(findMessagePath(chat, 30)).toEqual([10, 11]);
+    expect(findMessagePath(chat, 99)).toBeNull();
   });
 
   it('вопрос виден у нити, внутри которой он вложен', () => {

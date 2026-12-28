@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { messageApi, plainPreview, type ChatMessage, type ChatThread } from '@/models/chat';
 import { useAction } from '@/utils/useAction';
 import { Composer, type ComposerProps } from './Composer';
-import { MessageFeed, type FeedUser } from './MessageFeed';
+import { MessageFeed, type FeedUser, type MessageTarget } from './MessageFeed';
 import { threadTitle } from './MessageItem';
 import { useReply } from './useReply';
 
@@ -24,6 +24,8 @@ export interface ThreadPanelProps {
   users: FeedUser[];
   shortcuts: ComposerProps['shortcuts'];
   canWrite: boolean;
+  /** Нить открыта по ссылке на это сообщение. */
+  jumpTo?: MessageTarget;
   onClose: () => void;
   /** Назад к нити уровнем выше; у нити самого чата его нет. */
   onBack?: () => void;
@@ -91,6 +93,7 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
             threads={thread.threads}
             workers={thread.workers}
             onOpenThread={props.onOpenThread}
+            jumpTo={props.jumpTo}
             actions={
               canWrite
                 ? {

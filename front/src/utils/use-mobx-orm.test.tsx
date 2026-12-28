@@ -23,4 +23,13 @@ describe('useMobX_ORM', () => {
     expect(window.location.pathname).toBe('/profile');
     expect(window.location.search).toBe('?project=1');
   });
+
+  it('якорь сообщения не теряется, когда в адрес дописывается проект', () => {
+    window.history.replaceState({}, '', '/chat/7#msg-15');
+    render(<BrowserRouter><Probe /></BrowserRouter>);
+    act(() => config.UPDATE_SEARCH_PARAMS(new URLSearchParams('project=1')));
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(
+      '/chat/7?project=1#msg-15',
+    );
+  });
 });

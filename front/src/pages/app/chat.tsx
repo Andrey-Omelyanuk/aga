@@ -5,13 +5,16 @@ import { useTranslation } from 'react-i18next';
 import { EmptyState } from '@/components/ui/tabs';
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { Composer } from '@/components/chat/Composer';
-import { MessageFeed } from '@/components/chat/MessageFeed';
+import { MessageFeed, type MessageTarget } from '@/components/chat/MessageFeed';
 import { ThreadPanel, type ThreadOrigin } from '@/components/chat/ThreadPanel';
 import { useReply } from '@/components/chat/useReply';
+import { PlansPanel } from '@/components/plan/PlansPanel';
+import { usePlans } from '@/components/plan/usePlans';
 import {
   addMessage,
   chatApi,
   findChat,
+  findMessagePath,
   lastMessageId,
   loadChatDetail,
   threadAt,
@@ -26,27 +29,34 @@ import { useLoad } from '@/utils/useLoad';
 import pub_sub from '@/services/pub-sub';
 import { throttle } from '@/utils/throttle';
 
+/** Адрес сообщения в чате: `/chat/7#msg-15`. */
+const MESSAGE_HASH = /^#msg-(\d+)$/;
+
 /** Открытая справа нить: путь id от корня чата; `draftFrom` — сообщение, от
  *  которого человек начинает новую нить (на уровне `path`). */
 interface OpenThread {
   path: number[];
   draftFrom: ChatMessage | null;
+  /** Открыто по ссылке на сообщение; пустой `path` — оно в самом чате. */
+  jumpTo?: MessageTarget;
 }
 
 const ChatPage = observer(() => {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { search } = useLocation();
+  const { pathname, search, hash } = useLocation();
   const { t } = useTranslation();
   const projects = useContext(AppContext)?.activeProject.options?.items ?? [];
   const { reply, startReply, cancelReply } = useReply();
   const [openThread, setOpenThread] = useState<OpenThread | null>(null);
+  const [plansOpen, setPlansOpen] = useState(false);
 
   const chatId = id !== undefined && /^\d+$/.test(id) ? Number(id) : null;
   const { data: currentChat, reload } = useLoad(
     async () => (chatId === null ? null : loadChatDetail(chatId)),
     [chatId],
   );
+  const plans = usePlans(chatId === null ? null : { chat: chatId });
   const currentChatRef = useRef<Chat | null>(null);
   currentChatRef.current = currentChat;
 
@@ -58,12 +68,15 @@ const ChatPage = observer(() => {
   useEffect(() => {
     cancelReply();
     setOpenThread(null);
+    setPlansOpen(false);
     if (chatId === null) return;
     // Всплеск событий — не по запросу на событие: первое перезагружает сразу,
     // остальные в окне — одним повтором.
     const reloadDetail = throttle(() => void reload(), 500);
     const unsubscribe = pub_sub.on_event((event) => {
       if (event.type === 'connected') return reloadDetail();
+      // Планы — не часть чата, их перечитывает `usePlans`.
+      if (event.type === 'chat' && event.action === 'plan_changed') return;
       // Событие приходит и из нитей: они — тоже чаты.
       const chat = currentChatRef.current && findChat(currentChatRef.current, event.chat_id);
       if (!chat && event.chat_id !== chatId) return;
@@ -75,6 +88,18 @@ const ChatPage = observer(() => {
       unsubscribe();
     };
   }, [chatId, reload, cancelReply]);
+
+  // Ссылка на сообщение: открыть его нить и показать его. Якорь из адреса сразу
+  // убираем: иначе вторая ссылка на то же сообщение ничего бы не сделала.
+  const target = MESSAGE_HASH.exec(hash)?.[1];
+  useEffect(() => {
+    if (!target || !currentChat || currentChat.id !== chatId) return;
+    const messageId = Number(target);
+    const path = findMessagePath(currentChat, messageId);
+    if (path) setOpenThread({ path, draftFrom: null, jumpTo: { messageId } });
+    setPlansOpen(false);
+    navigate({ pathname, search }, { replace: true });
+  }, [target, currentChat, chatId, navigate, pathname, search]);
 
   // Показанное прочитано — но только пока вкладка видна: пришедшее в фоне
   // отметится, когда человек вернётся.
@@ -145,6 +170,8 @@ const ChatPage = observer(() => {
           chat={currentChat}
           projectName={project?.name}
           onBack={() => navigate({ pathname: '/chat', search })}
+          openPlans={plans.data?.filter((plan) => plan.state === 'open').length ?? 0}
+          onPlans={() => setPlansOpen(true)}
           onChanged={() => void reload()}
         />
         <MessageFeed
@@ -155,6 +182,7 @@ const ChatPage = observer(() => {
           threads={currentChat.threads}
           workers={currentChat.workers}
           onOpenThread={(next) => setOpenThread({ path: next, draftFrom: null })}
+          jumpTo={path.length === 0 ? openThread?.jumpTo : undefined}
           actions={
             canWrite
               ? {
@@ -189,7 +217,7 @@ const ChatPage = observer(() => {
           )}
         </div>
       </section>
-      {(thread || draftFrom) && (
+      {thread || draftFrom ? (
         <ThreadPanel
           key={draftFrom ? `new-${draftFrom.id}` : thread!.id}
           thread={thread}
@@ -197,6 +225,7 @@ const ChatPage = observer(() => {
           users={users.items}
           shortcuts={shortcuts.items}
           canWrite={canWrite && (!thread || thread.state === 'OPEN')}
+          jumpTo={openThread?.jumpTo}
           onClose={() => setOpenThread(null)}
           onBack={back}
           onOpenThread={(next) => setOpenThread({ path: [...path, ...next], draftFrom: null })}
@@ -207,6 +236,13 @@ const ChatPage = observer(() => {
             );
           }}
           onChanged={() => void reload()}
+        />
+      ) : (
+        <PlansPanel
+          plans={plans}
+          open={plansOpen}
+          onClose={() => setPlansOpen(false)}
+          onChanged={() => void plans.reload()}
         />
       )}
     </div>

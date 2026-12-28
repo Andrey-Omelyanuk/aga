@@ -16,9 +16,11 @@ const useMobX_ORM = () => {
   // последней отрисовки layout: ответ запроса (autoReset активного проекта)
   // может прийти между кликом по ссылке и перерисовкой — относительный
   // `?project=` от старого адреса вернул бы пользователя на прошлую страницу.
+  // Якорь остаётся: `#msg-7` — сообщение, на котором открыть чат.
   config.UPDATE_SEARCH_PARAMS = (search_params: URLSearchParams) => {
     if (search_params.toString() === new URLSearchParams(window.location.search).toString()) return;
-    navigate({ pathname: window.location.pathname, search: `?${search_params.toString()}` });
+    const { pathname, hash } = window.location;
+    navigate({ pathname, search: `?${search_params.toString()}`, hash });
   };
   config.WATCH_URL_CHANGES = (callback: (params: URLSearchParams) => void) => {
     url_changed_callbacks.add(callback);

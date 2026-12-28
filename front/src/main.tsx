@@ -17,6 +17,7 @@ const ConfigMcpPage = lazy(() => import('./pages/app/configMcp'));
 const ConfigHelpPage = lazy(() => import('./pages/app/configHelp'));
 const CapabilityHistoryPage = lazy(() => import('./pages/app/capabilityHistory'));
 const WorkstationsPage = lazy(() => import('./pages/app/workstations'));
+const PlansPage = lazy(() => import('./pages/app/plans'));
 const FilesPage = lazy(() => import('./pages/app/files'));
 const ChangesPage = lazy(() => import('./pages/app/changes'));
 const ChatPage = lazy(() => import('./pages/app/chat'));
@@ -54,6 +55,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
           <Route path="spaces/:id?" element={<WorkstationsPage />} />
           <Route path="config/spaces" element={<Navigate to="/spaces" replace />} />
           <Route path="workstations" element={<Navigate to="/spaces" replace />} />
+          <Route path="plans" element={<PlansPage />} />
           <Route path="files" element={<FilesPage />} />
           <Route path="spaces/:id/changes" element={<ChangesPage />} />
           <Route path="workstations/:id/changes" element={<ChangesPage />} />

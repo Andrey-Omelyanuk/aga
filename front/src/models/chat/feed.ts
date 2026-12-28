@@ -68,6 +68,20 @@ export function findThreadPath(threads: ChatThread[], originId: number): number[
   return null;
 }
 
+/** Где лежит сообщение: цепочка id нитей до него, пустая — в самом чате; нет
+ *  его — null. */
+export function findMessagePath(
+  { messages, threads }: Pick<ChatThread, 'messages' | 'threads'>,
+  messageId: number,
+): number[] | null {
+  if (messages.some((m) => m.id === messageId)) return [];
+  for (const t of threads) {
+    const nested = findMessagePath(t, messageId);
+    if (nested) return [t.id, ...nested];
+  }
+  return null;
+}
+
 /** Нить по цепочке id от корня чата; цепочка устарела — null. */
 export function threadAt(threads: ChatThread[], path: number[]): ChatThread | null {
   let level = threads;

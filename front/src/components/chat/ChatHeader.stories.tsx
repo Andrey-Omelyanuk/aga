@@ -9,6 +9,8 @@ const meta = {
     chat: storyChat(1, { title: 'Токен после смены пароля' }),
     projectName: 'mobx-model-ui',
     onBack: () => {},
+    openPlans: 2,
+    onPlans: () => {},
     onChanged: () => {},
   },
 } satisfies Meta<typeof ChatHeader>;

@@ -4,6 +4,7 @@ import {
   Cpu,
   Folder,
   Keyboard,
+  ListChecks,
   PanelsTopLeft,
   Plug,
   Sparkle,
@@ -18,6 +19,7 @@ import { cn } from '@/lib/utils';
 const SPACES = { to: '/spaces', label: 'navigation.spaces', Icon: PanelsTopLeft };
 const ITEMS = [
   { to: '/config/projects', label: 'navigation.projects', Icon: Folder },
+  { to: '/plans', label: 'navigation.plans', Icon: ListChecks },
   { to: '/config/users', label: 'navigation.users', Icon: Users },
   { to: '/config/teams', label: 'navigation.teams', Icon: UsersRound },
   { to: '/config/skills', label: 'navigation.skills', Icon: Sparkle },

@@ -1,4 +1,5 @@
 import { observer } from 'mobx-react-lite';
+import { ListChecks } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
@@ -14,12 +15,17 @@ export interface ChatHeaderProps {
   projectName?: string;
   /** Телефон: назад к списку чатов. */
   onBack: () => void;
+  /** Сколько в чате открытых планов. */
+  openPlans: number;
+  /** Узкий экран: открыть планы поверх чата. */
+  onPlans: () => void;
   onChanged: () => void;
 }
 
 /** Шапка чата: название, проект (у закрытого чата — кто его видит), участники;
  *  владельцу и админу — «Закрыть». */
-export const ChatHeader = observer(({ chat, projectName, onBack, onChanged }: ChatHeaderProps) => {
+export const ChatHeader = observer((props: ChatHeaderProps) => {
+  const { chat, projectName, onBack, openPlans, onPlans, onChanged } = props;
   const { t } = useTranslation();
   const { act } = useAction(onChanged);
   const closed = chat.state !== 'OPEN';
@@ -61,6 +67,16 @@ export const ChatHeader = observer(({ chat, projectName, onBack, onChanged }: Ch
           )}
         </div>
       )}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="px-2 lg:hidden"
+        aria-label={t('plans.title')}
+        onClick={onPlans}
+      >
+        <ListChecks />
+        {openPlans > 0 && openPlans}
+      </Button>
       {canClose && (
         <ConfirmButton
           variant="outline"

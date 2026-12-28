@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { observable } from 'mobx';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -9,9 +9,12 @@ import { loadChatDetail } from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
 import { toaster } from '@/utils/toaster';
-import { click, field, renderLoaded, type, unmountAll } from '@/test/render';
+import { click, field, press, renderLoaded, type, unmountAll } from '@/test/render';
+import { plan, planItem } from '@/components/plan/fixtures';
+import type { Plan } from '@/models/plan';
 
-let eventHandler: ((event: PubSubEvent) => void) | null = null;
+// Подписчиков двое: чат и его планы.
+const eventHandlers = new Set<(event: PubSubEvent) => void>();
 
 // Сокращения и пользователи системы (не только участники чата) для подсказки
 // в поле ввода: тесты подставляют свои до рендера.
@@ -21,10 +24,8 @@ let userItems: any[] = [];
 vi.mock('@/services/pub-sub', () => ({
   default: {
     on_event: (h: (event: PubSubEvent) => void) => {
-      eventHandler = h;
-      return () => {
-        eventHandler = null;
-      };
+      eventHandlers.add(h);
+      return () => eventHandlers.delete(h);
     },
   },
 }));
@@ -83,13 +84,13 @@ const withThread = () => ({
 });
 
 /** Открыть чат; `fields` — его деталь поверх пустого открытого чата. */
-async function open(fields: object = {}, id = 42): Promise<HTMLElement> {
+async function open(fields: object = {}, id = 42, hash = ''): Promise<HTMLElement> {
   const chat: any = observable({
     id, title: 'Тест', state: 'OPEN', participants: [], messages: [], threads: [], ...fields,
   });
   vi.mocked(loadChatDetail).mockResolvedValue(chat);
   const { container } = await renderLoaded(
-    <MemoryRouter initialEntries={[`/chat/${id}`]}>
+    <MemoryRouter initialEntries={[`/chat/${id}${hash}`]}>
       <Link to="/chat/43" data-testid="other-chat" />
       <Routes>
         <Route path="chat" element={<div data-testid="chat-list-route" />} />
@@ -106,7 +107,7 @@ it('в шапке закрытого чата сказано, кто его ви
 });
 
 /** Событие общего канала. */
-const emit = (event: PubSubEvent) => act(async () => eventHandler!(event));
+const emit = (event: PubSubEvent) => act(async () => eventHandlers.forEach((h) => h(event)));
 
 /** В чате появилось сообщение; `extra` — его поля. */
 const messageEvent = (chatId: number, body = 'новое', extra: object = {}) =>
@@ -137,7 +138,7 @@ beforeEach(() => {
   vi.mocked(http.get).mockResolvedValue({ data: [] });
   vi.mocked(http.post).mockReset();
   vi.mocked(http.post).mockResolvedValue({});
-  eventHandler = null;
+  eventHandlers.clear();
   shortcutItems = [];
   userItems = [];
 });
@@ -1083,4 +1084,128 @@ it('по «@» после участников чата предлагаются
   const container = await open({ participants: [bob, alice] });
   type(chatInput(container), '@');
   expect(hints(container)).toEqual(['@alice', '@bob', '@aaron']);
+});
+
+describe('планы чата', () => {
+  /** Планы, которые отдаёт ядро. */
+  let plans: Plan[];
+  const panel = (container: Element) => byTestId(container, 'plans-panel');
+  const titles = (within: ParentNode) =>
+    [...within.querySelectorAll('[data-testid="plan"] h3')].map((h) => h.textContent);
+  /** К каким сообщениям прокрутилась лента: jsdom сам этого не умеет. */
+  let shown: string[];
+
+  beforeEach(() => {
+    plans = [plan(1, 'Вход')];
+    vi.mocked(http.get).mockImplementation(async (url) => ({ data: url === '/plans' ? plans : [] }));
+    shown = [];
+    Element.prototype.scrollIntoView = function () {
+      shown.push(this.id);
+    };
+  });
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it('план виден справа в чате, где его создали или дополняли', async () => {
+    const container = await open(withThread());
+    expect(http.get).toHaveBeenCalledWith('/plans', { params: { chat: 42 } });
+    expect(titles(panel(container)!)).toEqual(['Вход']);
+  });
+
+  it('закрытые планы в чате свёрнуты', async () => {
+    plans = [plan(1, 'Вход'), plan(2, 'Готовый', { state: 'done' }), plan(3, 'Лишний', { state: 'cancelled' })];
+    const container = await open(withThread());
+    const closed = byTestId(container, 'closed-plans') as HTMLDetailsElement;
+    expect(closed.open).toBe(false);
+    expect(titles(closed)).toEqual(['Готовый', 'Лишний']);
+    expect(titles(panel(container)!)[0]).toBe('Вход');
+  });
+
+  it('пока планов в чате нет, панель подсказывает попросить бота', async () => {
+    plans = [];
+    const container = await open(withThread());
+    expect(panel(container)!.textContent).toContain('plans.emptyChat');
+  });
+
+  it('в чате нельзя создать план', async () => {
+    plans = [];
+    const container = await open(withThread());
+    // Кнопка одна — закрыть панель на узком экране.
+    const labels = [...panel(container)!.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
+    expect(labels).toEqual(['plans.close']);
+  });
+
+  it('изменение плана видно в открытом чате сразу', async () => {
+    const container = await open(withThread());
+    vi.mocked(loadChatDetail).mockClear();
+    plans = [plan(1, 'Вход и выход')];
+    await emit({ type: 'chat', action: 'plan_changed', chat_id: 42 });
+    expect(titles(panel(container)!)).toEqual(['Вход и выход']);
+    // План — не часть чата: переписку ради него не перечитываем.
+    expect(loadChatDetail).not.toHaveBeenCalled();
+  });
+
+  it('открытая нить закрывает собой планы, после неё они возвращаются', async () => {
+    const container = await open(withThread());
+    await click(button(container, 'Обсуждение'));
+    expect(byTestId(container, 'thread-panel')).not.toBeNull();
+    expect(panel(container)).toBeNull();
+    await click(button(container, 'chat.closeThread'));
+    expect(titles(panel(container)!)).toEqual(['Вход']);
+  });
+
+  it('на телефоне планы открываются кнопкой поверх чата', async () => {
+    const container = await open(withThread());
+    // Ширину экрана jsdom не знает: `hidden` прячет панель только на узком.
+    expect(panel(container)!.classList).toContain('hidden');
+    expect(panel(container)!.classList).toContain('lg:flex');
+    await click(button(container.querySelector('header')!, 'plans.title'));
+    expect(panel(container)!.classList).not.toContain('hidden');
+    expect(panel(container)!.classList).toContain('absolute');
+    await click(button(container, 'plans.close'));
+    expect(panel(container)!.classList).toContain('hidden');
+  });
+
+  it('ссылка у пункта открывает чат на сообщении, из которого он появился', async () => {
+    plans = [plan(1, 'Вход', { items: [planItem(11, 'SSO', { message_id: 5 })] })];
+    const container = await open(withThread());
+    const link = byTestId(container, 'plan-item')!.querySelector('a')!;
+    await click(button(container.querySelector('header')!, 'plans.title'));
+    await click(link);
+    expect(shown).toEqual(['msg-5']);
+    // На телефоне панель закрывала чат — теперь его видно.
+    expect(panel(container)!.classList).toContain('hidden');
+    // Второй раз — тоже.
+    await click(link);
+    expect(shown).toEqual(['msg-5', 'msg-5']);
+  });
+
+  it('ссылка у пункта, появившегося в нити, открывает эту нить', async () => {
+    plans = [plan(1, 'Вход', { items: [planItem(11, 'SSO', { message_id: 20 })] })];
+    const container = await open(withThread());
+    await click(byTestId(container, 'plan-item')!.querySelector('a')!);
+    const thread = byTestId(container, 'thread-panel')!;
+    expect(thread.textContent).toContain('Что падает?');
+    expect(shown).toEqual(['msg-20']);
+    // Нить открыли снова сами — она показывает конец, а не прежнее сообщение.
+    await click(button(thread, 'chat.closeThread'));
+    await click(button(container, 'Обсуждение'));
+    expect(shown).toEqual(['msg-20']);
+  });
+
+  it('чат открывается по ссылке на сообщение с другой страницы', async () => {
+    const container = await open(withThread(), 42, '#msg-20');
+    expect(byTestId(container, 'thread-panel')?.textContent).toContain('Что падает?');
+    expect(shown).toEqual(['msg-20']);
+  });
+
+  it('отменённый план уходит из открытых сразу', async () => {
+    const container = await open(withThread());
+    await press(container, 'plans.cancel');
+    plans = [plan(1, 'Вход', { state: 'cancelled', cancelled_by: 'alice', can_cancel: false })];
+    await press(document.querySelector('[role="dialog"]')!, 'plans.cancel');
+    expect(http.post).toHaveBeenCalledWith('/plans/1/cancel', {});
+    expect(titles(byTestId(container, 'closed-plans')!)).toEqual(['Вход']);
+  });
 });

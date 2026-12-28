@@ -27,6 +27,11 @@ export interface FeedUser {
   kind?: string;
 }
 
+/** Объект, а не id: повторный переход к тому же сообщению — новый объект. */
+export interface MessageTarget {
+  messageId: number;
+}
+
 export interface MessageFeedProps {
   /** Чат или нить ленты: сменился — лента открывается с конца. */
   feedId: number;
@@ -40,6 +45,8 @@ export interface MessageFeedProps {
   /** Нет — лента только для чтения. */
   actions?: MessageActions;
   onOpenThread: (path: number[]) => void;
+  /** Показать это сообщение: лента открыта по ссылке на него. */
+  jumpTo?: MessageTarget;
   /** Перед первым сообщением: источник нити. */
   intro?: ReactNode;
 }
@@ -48,7 +55,7 @@ export interface MessageFeedProps {
  *  агентов свёрнуты. Открывается с конца и держится низа, пока человек сам не
  *  прокрутил вверх, — тогда о новом говорит кнопка. */
 export const MessageFeed = observer((props: MessageFeedProps) => {
-  const { feedId, messages, participants, users = [], threads, workers = [], actions, intro } = props;
+  const { feedId, messages, participants, users = [], threads, workers = [], actions, intro, jumpTo } = props;
   const { t } = useTranslation();
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -109,6 +116,14 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
     el?.scrollIntoView?.({ block: 'center' });
     el?.animate?.([{ backgroundColor: 'hsl(var(--primary-soft))' }, {}], { duration: 1500 });
   };
+
+  // После открытия ленты с конца. Событие прокрутки придёт позже, а до него лента
+  // считала бы, что человек внизу, и вернула бы его туда.
+  useLayoutEffect(() => {
+    if (!jumpTo) return;
+    jump(jumpTo.messageId);
+    onScroll();
+  }, [jumpTo]);
 
   const openThread = (originId: number, threadId?: number) => {
     const path = threadId !== undefined ? [threadId] : findThreadPath(threads, originId);

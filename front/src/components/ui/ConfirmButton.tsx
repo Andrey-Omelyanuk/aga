@@ -17,6 +17,8 @@ export interface ConfirmButtonProps extends Omit<ComponentProps<typeof Button>, 
   dialogTitle?: string;
   dialogMessage?: string;
   confirmLabel?: string;
+  /** Кнопка отказа вместо «Отменить» — когда действие само называется отменой. */
+  dismissLabel?: string;
   /** Действие после подтверждения. */
   onConfirm: () => unknown;
 }
@@ -25,7 +27,7 @@ export interface ConfirmButtonProps extends Omit<ComponentProps<typeof Button>, 
  *  и «Отменить» его закрывают), действие — только по кнопке в нём. Клик не
  *  всплывает к карточке-родителю. */
 export function ConfirmButton(props: ConfirmButtonProps) {
-  const { name, dialogTitle, dialogMessage, confirmLabel, onConfirm, ...button } = props;
+  const { name, dialogTitle, dialogMessage, confirmLabel, dismissLabel, onConfirm, ...button } = props;
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const confirm = () => {
@@ -46,7 +48,7 @@ export function ConfirmButton(props: ConfirmButtonProps) {
             </DialogHeader>
             <DialogFooter className="gap-2 sm:space-x-0">
               <Button variant="outline" size="sm" onClick={() => setOpen(false)}>
-                {t('common.cancel')}
+                {dismissLabel ?? t('common.cancel')}
               </Button>
               <Button variant="destructive" size="sm" onClick={confirm}>
                 {confirmLabel ?? t('common.delete')}
