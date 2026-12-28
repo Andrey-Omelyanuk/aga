@@ -23,6 +23,8 @@
 //   «опиши кластер»        → shell в кластере: клон репозитория кластера, коммит и пуш;
 //   «создай станцию»       → create_station e2e-lab для команды ollama;
 //   «удали станцию»        → delete_station (вопрос «да/нет» задаёт aga);
+//   «заведи план»          → create_plan «Вход без пароля (e2e)» из двух пунктов;
+//   «отметь пункт»         → update_plan: первый неотмеченный пункт этого плана — сделан;
 //   «спроси bob»           → финал «@bob проверь, пожалуйста (e2e)» — будит агента bob;
 //   иначе                  → финал «Готово (e2e mock): <текст без @>».
 //
@@ -59,6 +61,12 @@ const makeClip = (station, said) => {
   return shell(station, `cd "$(mktemp -d)" && ${get} && ls && echo ${CLIP} | base64 -d > clip.webm && aga chat attach clip.webm`);
 };
 
+// Номера плана и пункта модель знает только из заметки об открытых планах чата.
+const markItem = (all) => {
+  const plan = all.match(/План #(\d+) «Вход без пароля \(e2e\)»[^]*?\[ \] (\d+)\./);
+  return plan ? call('update_plan', { plan: +plan[1], done: [+plan[2]] }) : final('Плана в заметке нет (e2e mock)');
+};
+
 // Порядок важен: проверяется первая совпавшая фраза.
 const TOOLS = [
   ['выкати прод', () => call('ask_human', { question: QUESTION })],
@@ -80,6 +88,8 @@ const TOOLS = [
   ['опиши кластер', () => shell('cluster', `cd "$(mktemp -d)" && git clone -q ${CLUSTER} . && git checkout -q -B main && kubectl get statefulsets -o name > stations.txt && git add . && git commit -q -m "Станции кластера (e2e)" && git push -q origin main && git log --format=%s`)],
   ['создай станцию', () => call('create_station', { name: 'e2e-lab', team: 'ollama' })],
   ['удали станцию', (st) => call('delete_station', { station: st })],
+  ['заведи план', () => call('create_plan', { title: 'Вход без пароля (e2e)', items: ['Письмо со ссылкой', 'Вход по ссылке'] })],
+  ['отметь пункт', (st, said, all) => markItem(all)],
   ['покажи окружение', (st) => shell(st, 'echo "mode=$E2E_MODE token=$E2E_TOKEN"')],
 ];
 
@@ -94,7 +104,7 @@ function answer(body) {
   const said = text(users[users.length - 1]);
   const station = (said.match(/ws-\d+/) || ['ws-1'])[0];
   for (const [trigger, action] of TOOLS) {
-    if (said.includes(trigger)) return action(station, said);
+    if (said.includes(trigger)) return action(station, said, messages.map(text).join('\n'));
   }
   if (said.includes('спроси bob')) return final('@bob проверь, пожалуйста (e2e)');
   return final(`Готово (e2e mock): ${said.replaceAll('@', '').slice(-200)}`);
