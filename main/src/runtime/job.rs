@@ -53,12 +53,14 @@ impl AgentRuntime {
         let stations: Arc<dyn Stations>;
         let (note, instructions);
         if job.agent.is_superadmin {
-            let all = self.superadmin_stations(job.author_id, job.chat_id);
-            note = Some(all.note().await);
+            let all = self.superadmin_stations(job.caller());
+            let plans = self.plans_note(job.chat_id).await;
+            let notes: Vec<String> = [all.note().await].into_iter().chain(plans).collect();
+            note = Some(notes.join("\n"));
             instructions = Instructions::SUPERADMIN;
             stations = Arc::new(all);
         } else {
-            let own = self.stations_for(job.author_id, job.chat_id, job.agent.is_admin);
+            let own = self.stations_for(job.caller(), job.agent.is_admin);
             note = self.note(job, &own, native).await;
             instructions = Instructions::AGENTS;
             stations = Arc::new(own);
@@ -152,7 +154,7 @@ impl AgentRuntime {
         let name = consent.call["name"].as_str().unwrap_or_default();
         let arguments = &consent.call["arguments"];
         let output = if consent.agreed {
-            let stations = self.superadmin_stations(job.author_id, job.chat_id);
+            let stations = self.superadmin_stations(job.caller());
             stations.confirmed(name, arguments).await
         } else {
             "Не выполнено: суперпользователь не согласился, всё осталось на месте.".to_string()
@@ -189,11 +191,21 @@ impl AgentRuntime {
             by_agent: true,
             ..text.into()
         };
-        self.chat_store
+        let sent = self
+            .chat_store
             .send_message(job.chat_id, job.author_id, message)
-            .await
-            .ok()
-            .flatten()
+            .await;
+        let sent = sent.ok().flatten()?;
+        self.remember_trigger(sent.id, job.trigger_id()).await;
+        Some(sent)
+    }
+
+    /// Запомнить, на что агент отвечал: по этому видно, кто попросил
+    /// (`ChatStore::request_of`). Сбой записи ответа не отменяет.
+    async fn remember_trigger(&self, message_id: i64, trigger_id: i64) {
+        if let Err(e) = self.chat_store.set_trigger(message_id, trigger_id).await {
+            tracing::warn!("runtime: повод сообщения {message_id} не записан: {e}");
+        }
     }
 
     /// Ход работы: каждый шаг публикуем в чат — вызов инструмента шагом
@@ -203,9 +215,8 @@ impl AgentRuntime {
     /// прогон: канал закроется вместе с отправителем по выходе из run().
     fn step_poster(&self, job: &Job) -> (StepSender, tokio::task::JoinHandle<()>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Step>();
-        let chat_store = self.chat_store.clone();
-        let centrifuge = self.centrifuge.clone();
-        let (chat_id, author_id) = (job.chat_id, job.author_id);
+        let runtime = self.clone();
+        let (chat_id, author_id, trigger_id) = (job.chat_id, job.author_id, job.trigger_id());
         let poster = tokio::spawn(async move {
             while let Some(step) = rx.recv().await {
                 let call = step.tool_call.as_ref().map(ToString::to_string);
@@ -216,17 +227,21 @@ impl AgentRuntime {
                     tool_call: call.as_deref(),
                     ..Default::default()
                 };
-                let sent = chat_store.send_message(chat_id, author_id, message).await;
+                let chats = &runtime.chat_store;
+                let sent = chats.send_message(chat_id, author_id, message).await;
                 if let Ok(Some(step)) = sent {
-                    centrifuge.publish_message(&chat_store, &step).await;
+                    if call.is_none() {
+                        runtime.remember_trigger(step.id, trigger_id).await;
+                    }
+                    runtime.centrifuge.publish_message(chats, &step).await;
                 }
             }
         });
         (tx, poster)
     }
 
-    /// Заметка агенту на прогон: проект чата и станции с описаниями — чтобы он
-    /// с первого шага знал, где что есть, и не искал сам. Агенту-админу — ещё и
+    /// Заметка агенту на прогон: проект чата, его открытые планы и станции с
+    /// описаниями — чтобы он с первого шага знал, где что есть, и не искал сам. Агенту-админу — ещё и
     /// внешний репозиторий проекта, если есть чем с ним работать (`native`).
     /// Дежурному — ещё и боты его команды.
     async fn note(&self, job: &Job, stations: &RuntimeStations, native: bool) -> Option<String> {
@@ -239,6 +254,7 @@ impl AgentRuntime {
         } else {
             None
         };
+        let plans = self.plans_note(job.chat_id).await;
         let list = match stations.list_stations().await {
             Ok(list) => Some(format!("Станции сейчас:\n{list}")),
             Err(e) => {
@@ -252,6 +268,7 @@ impl AgentRuntime {
             .into_iter()
             .chain(duty)
             .chain(external)
+            .chain(plans)
             .chain(list)
             .collect();
         (!notes.is_empty()).then(|| notes.join("\n"))
@@ -312,22 +329,22 @@ impl AgentRuntime {
     /// отвечает, первым сообщением — от имени его пользователя. Ответы в нити
     /// вызовут агента снова (нить начата его пользователем).
     fn thread_starter(&self, job: &Job) -> ThreadStarter {
-        let chat_store = self.chat_store.clone();
-        let centrifuge = self.centrifuge.clone();
+        let runtime = self.clone();
         let (chat_id, trigger_id, author_id) = (job.chat_id, job.trigger_id(), job.author_id);
         Arc::new(move |title: String, message: String| {
-            let chat_store = chat_store.clone();
-            let centrifuge = centrifuge.clone();
+            let runtime = runtime.clone();
             Box::pin(async move {
+                let (chat_store, centrifuge) = (&runtime.chat_store, &runtime.centrifuge);
                 match chat_store
                     .start_thread(trigger_id, &title, &message, "", author_id)
                     .await
                 {
                     Ok(Some((_, first))) => {
+                        runtime.remember_trigger(first.id, trigger_id).await;
                         centrifuge
-                            .publish_lifecycle(&chat_store, "thread_started", chat_id)
+                            .publish_lifecycle(chat_store, "thread_started", chat_id)
                             .await;
-                        centrifuge.publish_message(&chat_store, &first).await;
+                        centrifuge.publish_message(chat_store, &first).await;
                         Ok(format!(
                             "Нить «{title}» начата. Ответы в ней придут тебе отдельно — \
                              сейчас закончи текущий ответ."

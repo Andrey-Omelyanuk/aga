@@ -961,6 +961,14 @@ mod tests {
     }
 
     #[test]
+    fn director_keeps_montage_plan_as_file_and_not_as_chat_plan() {
+        assert!(skill("video-plan").contains(
+            "План — файл `videos/<ролик>/plan.json`, а не план чата: `create_plan` для него не \
+             вызывай"
+        ));
+    }
+
+    #[test]
     fn director_picks_take_by_speech_and_cuts_in_pauses() {
         let skill = skill("video-plan");
         assert!(skill.contains("python3 montage.py speech clips/<ролик>/*.mp4"));

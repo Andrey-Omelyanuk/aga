@@ -16,12 +16,22 @@ mod cluster_project;
 mod duty;
 mod external;
 mod live;
+mod plans;
 mod stations;
 mod superadmin;
 
 /// Актор правок команды в тестах (имя для истории не важно).
 fn by(id: i64) -> Actor<'static> {
     Actor { id, name: "test" }
+}
+
+/// Агент пользователя `user_id` в чате; просьба нужна только планам.
+fn caller(user_id: i64, chat_id: i64) -> Caller {
+    Caller {
+        user_id,
+        chat_id,
+        trigger_id: 0,
+    }
 }
 
 /// Рантайм на новой пустой БД и её хранилища.

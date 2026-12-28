@@ -54,19 +54,21 @@ impl Stand {
 
     /// Инструмент станций, который вызвал агент-админ alice в чате сессии.
     pub(super) async fn admin(&self, tool: &str, args: Value) -> String {
-        let stations = self.runtime.stations_for(self.alice, self.chat_id, true);
+        let stations = self
+            .runtime
+            .stations_for(caller(self.alice, self.chat_id), true);
         text(stations.call(tool.to_string(), args).await)
     }
 
     /// То же от обычного агента пользователя `user`.
     pub(super) async fn ordinary(&self, user: i64, tool: &str, args: Value) -> String {
-        let stations = self.runtime.stations_for(user, self.chat_id, false);
+        let stations = self.runtime.stations_for(caller(user, self.chat_id), false);
         text(stations.call(tool.to_string(), args).await)
     }
 
     /// Место команды обычного агента пользователя `user` на станции.
     async fn place(&self, user: i64, ws: i64) -> Result<crate::workstation::Placement, String> {
-        let stations = self.runtime.stations_for(user, self.chat_id, false);
+        let stations = self.runtime.stations_for(caller(user, self.chat_id), false);
         stations.place(st(ws)).await
     }
 
@@ -121,7 +123,7 @@ async fn station_is_given_to_at_most_one_team() {
 async fn team_admin_works_as_root_on_station_of_its_team() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
-    let admin = s.runtime.stations_for(s.alice, s.chat_id, true);
+    let admin = s.runtime.stations_for(caller(s.alice, s.chat_id), true);
     let place = admin.place(st(ws)).await.unwrap();
     assert_eq!(place.access, crate::chat::StationAccess::Admin);
 }
@@ -130,7 +132,7 @@ async fn team_admin_works_as_root_on_station_of_its_team() {
 async fn team_admin_does_not_enter_station_of_another_team() {
     let s = fixture("Готово").await;
     let ws = s.foreign_station("docs").await;
-    let admin = s.runtime.stations_for(s.alice, s.chat_id, true);
+    let admin = s.runtime.stations_for(caller(s.alice, s.chat_id), true);
     let refused = admin.place(st(ws)).await.unwrap_err();
     assert!(refused.contains("не выделена твоей команде"), "{refused}");
     // И ни один инструмент станции её не открывает — даже с верными аргументами.
@@ -310,7 +312,7 @@ async fn ordinary_agent_runs_mcp() {
     // Без доступа MCP не запускается.
     assert!(s
         .runtime
-        .stations_for(s.bob, s.chat_id, false)
+        .stations_for(caller(s.bob, s.chat_id), false)
         .mcp_place()
         .await
         .is_err());
@@ -321,7 +323,7 @@ async fn ordinary_agent_runs_mcp() {
     .await;
     let place = s
         .runtime
-        .stations_for(s.bob, s.chat_id, false)
+        .stations_for(caller(s.bob, s.chat_id), false)
         .mcp_place()
         .await
         .unwrap();
@@ -639,7 +641,7 @@ async fn refusal_on_station_without_access_names_whom_to_ask() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     s.admin_agent("ops").await;
-    let stations = s.runtime.stations_for(s.bob, s.chat_id, false);
+    let stations = s.runtime.stations_for(caller(s.bob, s.chat_id), false);
     let refused = stations.place(st(ws)).await.unwrap_err();
     assert!(refused.contains("попроси агента-админа"), "{refused}");
     assert!(refused.contains("@ops"), "{refused}");

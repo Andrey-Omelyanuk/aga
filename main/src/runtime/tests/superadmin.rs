@@ -72,7 +72,7 @@ impl Private {
     /// Станции и оболочка, как их видит прогон суперадмина.
     pub(super) fn stations(&self) -> crate::runtime::superadmin::SuperadminStations {
         let runtime = &self.stand.runtime;
-        runtime.superadmin_stations(self.bot, self.chat_id)
+        runtime.superadmin_stations(caller(self.bot, self.chat_id))
     }
 
     /// Инструмент, который вызвал суперадмин.
@@ -187,7 +187,7 @@ async fn other_agents_have_no_access_to_cluster() {
     for is_admin in [true, false] {
         let stations = p
             .agents
-            .stations_for(p.stand.alice, p.stand.chat_id, is_admin);
+            .stations_for(caller(p.stand.alice, p.stand.chat_id), is_admin);
         assert!(stations.place("cluster".into()).await.is_err());
         for tool in ["create_station", "give_station", "delete_station"] {
             let offered = stations.tools();
@@ -292,7 +292,7 @@ async fn superadmin_gives_station_to_team() {
     let station = p.stand.chat.get_workstation(ws).await.unwrap().unwrap();
     assert_eq!(station.team_id, Some(team));
     // Её админ на ней уже работает.
-    let stations = p.agents.stations_for(admin, p.stand.chat_id, true);
+    let stations = p.agents.stations_for(caller(admin, p.stand.chat_id), true);
     assert!(stations.place(st(ws)).await.is_ok());
     let unknown = p.call("give_station", json!({"station": st(ws), "team": "doks"}));
     let unknown = text(unknown.await);
@@ -306,7 +306,9 @@ async fn station_without_team_is_accessible_only_to_superadmin() {
     let grant = p.stand.chat.grant_folder(ws, p.stand.bob, "/work/project");
     grant.await.unwrap();
     for (user, is_admin) in [(p.stand.alice, true), (p.stand.bob, false)] {
-        let stations = p.agents.stations_for(user, p.stand.chat_id, is_admin);
+        let stations = p
+            .agents
+            .stations_for(caller(user, p.stand.chat_id), is_admin);
         assert!(stations.place(st(ws)).await.is_err());
         let list = text(stations.call("stations".into(), Value::Null).await);
         assert!(!list.contains(&st(ws)), "{list}");

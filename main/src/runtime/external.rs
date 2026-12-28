@@ -55,7 +55,7 @@ impl RuntimeStations {
             Ok(project) => {
                 let done = self
                     .runtime
-                    .external_call(tool, &project, self.user_id, args);
+                    .external_call(tool, &project, self.caller.user_id, args);
                 done.await
             }
             Err(e) => Err(e),

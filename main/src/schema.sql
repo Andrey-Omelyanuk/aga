@@ -78,6 +78,13 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id);
 CREATE INDEX IF NOT EXISTS idx_messages_parent ON messages(parent_id);
 
+-- По какому сообщению агент написал своё: по цепочке виден человек, с чьей просьбы
+-- всё началось, даже если её передавали боты (`ChatStore::request_of`).
+CREATE TABLE IF NOT EXISTS message_triggers (
+    message_id INTEGER PRIMARY KEY,
+    trigger_id INTEGER NOT NULL
+);
+
 -- До какого сообщения корневой чат прочитан пользователем.
 CREATE TABLE IF NOT EXISTS chat_reads (
     chat_id INTEGER NOT NULL REFERENCES chats(id),
@@ -278,6 +285,46 @@ CREATE TABLE IF NOT EXISTS publications (
     workstation_id INTEGER NOT NULL,
     port INTEGER NOT NULL
 );
+
+-- Планы проекта (platform/plans.rs). Чат и сообщение, откуда пункт или правка, —
+-- id без внешнего ключа: чат удалят, а план останется.
+CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    closed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_plans_project ON plans(project_id);
+
+CREATE TABLE IF NOT EXISTS plan_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    -- Кто и когда попросил; имя — снимком.
+    asked_by_name TEXT NOT NULL,
+    asked_at DATETIME NOT NULL,
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plan_items ON plan_items(plan_id);
+
+-- Все правки плана. Без просьбы и чата — отмена кнопкой: её сделал сам человек.
+CREATE TABLE IF NOT EXISTS plan_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    actor_id INTEGER NOT NULL,
+    actor_name TEXT NOT NULL,
+    asked_by_name TEXT,
+    chat_id INTEGER,
+    message_id INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_plan_history ON plan_history(plan_id);
 
 -- Каталог скиллов и сокращений: у записи одно текущее содержимое. Удаление —
 -- мягкое (deleted = 1), имя остаётся занятым, историю можно открыть.

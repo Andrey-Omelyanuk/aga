@@ -24,7 +24,7 @@
 //! текущих переменных/секретов проекта, убрать удалённые из него и
 //! перезапустить; затёрли значение другого проекта — предупреждает), публикация
 //! приложений (админ, `runtime/apps.rs`), внешний репозиторий проекта (админ,
-//! `runtime/external.rs`). `shell`
+//! `runtime/external.rs`), планы проекта (любой агент, `runtime/plans.rs`). `shell`
 //! требует `station` и работает только при `station_access` (станция `ready`):
 //! админ — root, cwd `/work` (`scope::admin_command`); обычный агент — только в
 //! выданных папках от своего пользователя станции без root/sudo
@@ -42,7 +42,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::AgentRuntime;
+use super::plans::{plan_tool_specs, PLAN_TOOLS};
+use super::{AgentRuntime, Caller};
 use crate::access::agent_answers;
 use crate::agent::{run_as, BoxError, RunAs};
 use crate::chat::{StationAccess, StationError, Workstation};
@@ -166,18 +167,21 @@ impl AgentRuntime {
         }
     }
 
-    pub(super) fn stations_for(
-        &self,
-        user_id: i64,
-        chat_id: i64,
-        is_admin: bool,
-    ) -> RuntimeStations {
+    pub(super) fn stations_for(&self, caller: Caller, is_admin: bool) -> RuntimeStations {
         RuntimeStations {
             runtime: self.clone(),
-            user_id,
-            chat_id,
+            caller,
             is_admin,
         }
+    }
+
+    /// Проект чата.
+    pub(super) async fn chat_project(&self, chat_id: i64) -> Result<Project, BoxError> {
+        let chat = self.chat_store.get_chat(chat_id).await?;
+        let id = chat.ok_or("чата нет")?.project_id;
+        let id = id.ok_or("у чата нет проекта")?;
+        let project = self.platform.get_project(id).await?;
+        Ok(project.ok_or("проекта чата нет")?)
     }
 }
 
@@ -186,11 +190,9 @@ impl AgentRuntime {
 #[derive(Clone)]
 pub(super) struct RuntimeStations {
     pub(super) runtime: AgentRuntime,
-    /// Пользователь, которого обслуживает агент: от его имени выдаются и
-    /// отзываются папки станции.
-    pub(super) user_id: i64,
-    /// Чат, где агент работает: по нему — проект для переменных и секретов.
-    chat_id: i64,
+    /// Пользователь, от имени которого выдаются и отзываются папки станции, и чат,
+    /// где агент работает: по нему — проект для переменных, секретов и планов.
+    pub(super) caller: Caller,
     /// Агент-админ: root на станциях своих команд и управление доступом к папкам.
     pub(super) is_admin: bool,
 }
@@ -264,7 +266,7 @@ impl RuntimeStations {
             return Ok(false);
         };
         let platform = &self.runtime.platform;
-        platform.is_team_member(team, self.user_id).await
+        platform.is_team_member(team, self.caller.user_id).await
     }
 
     /// Станции команд агента: остальных он не видит.
@@ -299,7 +301,14 @@ impl RuntimeStations {
         for v in &vars {
             let value = v.value.as_deref().unwrap_or_default();
             let other = store
-                .set_station_env(ws_id, project, &v.name, value, v.is_secret, self.user_id)
+                .set_station_env(
+                    ws_id,
+                    project,
+                    &v.name,
+                    value,
+                    v.is_secret,
+                    self.caller.user_id,
+                )
                 .await?;
             replaced.extend(other.map(|p| (v.name.as_str(), p)));
         }
@@ -330,11 +339,7 @@ impl RuntimeStations {
 
     /// Проект текущего чата.
     pub(super) async fn chat_project(&self) -> Result<Project, BoxError> {
-        let chat = self.runtime.chat_store.get_chat(self.chat_id).await?;
-        let id = chat.ok_or("чата нет")?.project_id;
-        let id = id.ok_or("у чата нет проекта")?;
-        let project = self.runtime.platform.get_project(id).await?;
-        Ok(project.ok_or("проекта чата нет")?)
+        self.runtime.chat_project(self.caller.chat_id).await
     }
 
     async fn placement_for(
@@ -342,7 +347,9 @@ impl RuntimeStations {
         ws: &Workstation,
         access: StationAccess,
     ) -> Result<Placement, BoxError> {
-        let access_to_core = self.runtime.core_access(self.user_id, self.chat_id);
+        let access_to_core = self
+            .runtime
+            .core_access(self.caller.user_id, self.caller.chat_id);
         let (core, revoke) = access_to_core.await?;
         let secrets = self.runtime.chat_store.station_secret_values(ws.id).await;
         Ok(Placement {
@@ -363,6 +370,9 @@ impl RuntimeStations {
         }
         if let Some(result) = self.external_tool(tool, args).await {
             return result;
+        }
+        if PLAN_TOOLS.contains(&tool) {
+            return self.runtime.plan_call(self.caller, tool, args).await;
         }
         let ws = self
             .station(required(args, "station", "ws-<номер>")?)
@@ -402,9 +412,16 @@ impl RuntimeStations {
                 let member = platform.is_team_member(team, agent.user_id).await;
                 in_team |= member.unwrap_or(false);
             }
-            if agent.user_id == self.user_id
+            if agent.user_id == self.caller.user_id
                 || !in_team
-                || !agent_answers(store, platform, self.chat_id, &agent, self.user_id).await
+                || !agent_answers(
+                    store,
+                    platform,
+                    self.caller.chat_id,
+                    &agent,
+                    self.caller.user_id,
+                )
+                .await
             {
                 continue;
             }
@@ -446,7 +463,7 @@ impl RuntimeStations {
                 lines.push(station_line(ws, None));
                 continue;
             }
-            let folders = store.station_folders(ws.id, self.user_id).await?;
+            let folders = store.station_folders(ws.id, self.caller.user_id).await?;
             lines.push(station_line(ws, Some(&folders)));
         }
         if !self.is_admin {
@@ -587,7 +604,7 @@ impl RuntimeStations {
         let name = station_handle(ws.id);
         let store = &self.runtime.chat_store;
         let replaced = store
-            .set_station_env(ws.id, project, var, &value, secret, self.user_id)
+            .set_station_env(ws.id, project, var, &value, secret, self.caller.user_id)
             .await
             .map_err(|e| format!("{name}: {e}"))?;
         let env = store.station_env(ws.id).await?;
@@ -627,7 +644,7 @@ impl RuntimeStations {
         let name = station_handle(ws.id);
         let store = &self.runtime.chat_store;
         let access = if !self.is_admin {
-            store.station_access(ws.id, self.user_id).await
+            store.station_access(ws.id, self.caller.user_id).await
         } else if ws.state == "ready" {
             Ok(StationAccess::Admin)
         } else {
@@ -650,7 +667,7 @@ impl RuntimeStations {
             if self.is_admin {
                 return self.placement_for(ws, StationAccess::Admin).await;
             }
-            let user_id = self.user_id;
+            let user_id = self.caller.user_id;
             let folders = store.station_folders(ws.id, user_id).await;
             let folders = folders.unwrap_or_default();
             if !folders.is_empty() {
@@ -684,6 +701,7 @@ impl Stations for RuntimeStations {
     /// О внешнем репозитории знает только агент-админ.
     fn tools(&self) -> Vec<Value> {
         let mut specs = agent_tool_specs();
+        specs.extend(plan_tool_specs());
         if self.is_admin {
             specs.extend(external_tool_specs());
         }

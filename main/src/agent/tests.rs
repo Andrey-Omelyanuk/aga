@@ -669,6 +669,56 @@ fn common_prompt_tells_to_ask_which_of_several_works_is_accepted_in_words_of_tas
     );
 }
 
+#[test]
+fn common_prompt_tells_to_create_plan_when_work_of_several_steps_is_agreed() {
+    assert!(
+        COMMON_PROMPT.contains(
+            "Договорились в чате о работе из нескольких шагов — заведи план (`create_plan`)"
+        ),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_extend_suitable_open_plan_instead_of_creating_second() {
+    assert!(
+        COMMON_PROMPT.contains(
+            "Есть подходящий открытый план, пусть и из другого чата, — дополни его \
+             (`update_plan`), а не заводи второй"
+        ),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_close_plan_himself_when_all_is_done_or_work_is_dropped() {
+    assert!(
+        COMMON_PROMPT.contains(
+            "Всё сделано или от работы отказались — закрой план сам (`close_plan`): разрешения \
+             не спрашивай и «принимаем» не жди"
+        ),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_to_reopen_plan_when_human_says_work_is_not_finished() {
+    assert!(
+        COMMON_PROMPT.contains(
+            "Человек говорит, что работа не доделана, — снова открой её план (`reopen_plan`)"
+        ),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_not_to_reopen_plan_cancelled_by_human_without_request() {
+    assert!(
+        COMMON_PROMPT.contains("План, который отменил человек, без просьбы не открывай"),
+        "{COMMON_PROMPT}"
+    );
+}
+
 /// Имя без просьбы выбирает модель: инструмент его требует и объясняет, каким
 /// оно должно быть.
 #[test]

@@ -632,7 +632,9 @@ async fn superadmin_creates_working_station_and_deletes_it_with_volume_on_consen
     let done = text(p.call("create_station", args).await);
     assert!(done.contains(&format!("{} готова", st(id))), "{done}");
 
-    let admin = p.agents.stations_for(p.stand.alice, p.stand.chat_id, true);
+    let admin = p
+        .agents
+        .stations_for(caller(p.stand.alice, p.stand.chat_id), true);
     let place = admin.place(st(id)).await.unwrap();
     let out = run_as(&place.executor, "id -u; ls -d /work/project", RunAs::Root);
     let out = out.await.unwrap();

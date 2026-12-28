@@ -130,6 +130,53 @@ impl ChatStore {
         .await
     }
 
+    /// Запомнить, по какому сообщению агент написал это: до публикации события —
+    /// по нему другой агент сразу берётся за просьбу.
+    pub async fn set_trigger(&self, message_id: i64, trigger_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO message_triggers (message_id, trigger_id) VALUES (?, ?)",
+        )
+        .bind(message_id)
+        .bind(trigger_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Сообщение человека, с которого началась просьба `message_id`: своё он
+    /// написал сам, а от агента цепочка идёт к сообщению, на которое тот отвечал.
+    /// Записи о нём нет (файл со станции) — к предыдущей реплике, из начала нити —
+    /// к сообщению, от которого она начата. Человека в цепочке нет — None.
+    pub async fn request_of(&self, message_id: i64) -> Result<Option<Message>, sqlx::Error> {
+        let mut id = message_id;
+        while let Some(message) = self.get_message(id).await? {
+            let trigger: Option<i64> =
+                sqlx::query_scalar("SELECT trigger_id FROM message_triggers WHERE message_id = ?")
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await?;
+            let author = self.get_user(message.author_id).await?;
+            let by_person = author.is_some_and(|u| u.kind != USER_BOT);
+            if trigger.is_none() && message.origin == "user" && by_person {
+                return Ok(Some(message));
+            }
+            let mut before = trigger;
+            if before.is_none() {
+                before = self.previous_message(message.chat_id, id).await?;
+            }
+            if before.is_none() {
+                let chat = self.get_chat(message.chat_id).await?;
+                before = chat.and_then(|c| c.start_message_id);
+            }
+            // Сообщение отвечает только на более раннее: цепочка конечна.
+            match before.filter(|b| *b < id) {
+                Some(before) => id = before,
+                None => break,
+            }
+        }
+        Ok(None)
+    }
+
     /// id сообщений новее `after` по возрастанию (не больше `limit`): догрузка
     /// событий, пропущенных агент-рантаймом, пока он был отключён от Centrifugo.
     pub async fn message_ids_after(&self, after: i64, limit: i64) -> Result<Vec<i64>, sqlx::Error> {

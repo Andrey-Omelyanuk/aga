@@ -94,6 +94,7 @@ use crate::trace::TraceStore;
 mod apps;
 mod external;
 mod job;
+mod plans;
 mod stations;
 mod superadmin;
 #[cfg(test)]
@@ -228,6 +229,23 @@ impl Job {
     fn trigger_id(&self) -> i64 {
         self.asked.iter().copied().max().unwrap_or_default()
     }
+
+    fn caller(&self) -> Caller {
+        Caller {
+            user_id: self.author_id,
+            chat_id: self.chat_id,
+            trigger_id: self.trigger_id(),
+        }
+    }
+}
+
+/// За кого, где и по какому сообщению агент вызывает инструменты.
+#[derive(Clone, Copy)]
+struct Caller {
+    /// Пользователь, которого обслуживает агент: правки — от его имени.
+    user_id: i64,
+    chat_id: i64,
+    trigger_id: i64,
 }
 
 /// Ответ на вопрос о согласии: рантайм выполнит вызов сам, до прогона агента.

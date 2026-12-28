@@ -23,6 +23,7 @@ erDiagram
     projects ||..o{ sessions : "сессии проекта"
     chats ||--o{ chat_reads : "прочитано"
     chat_users ||--o{ chat_reads : "кем"
+    messages ||..o| message_triggers : "повод сообщения агента"
 
     chat_users {
         integer id PK
@@ -82,6 +83,11 @@ erDiagram
         integer user_id PK, FK
         integer message_id "прочитано до него"
     }
+
+    message_triggers {
+        integer message_id PK "написал агент"
+        integer trigger_id "сообщение, на которое он отвечал"
+    }
 ```
 
 - Чат бывает только в проекте: у корневого чата есть сессия, нить берёт проект
@@ -102,6 +108,11 @@ erDiagram
     projects ||..o{ project_history : "история правок"
     projects ||..o{ publications : "приложения"
     workstations ||..o{ publications : "где запущено"
+    projects ||..o{ plans : "планы"
+    plans ||--o{ plan_items : "пункты"
+    plans ||--o{ plan_history : "история правок"
+    chats |o..o{ plan_items : "откуда; чат удалят — план останется"
+    chats |o..o{ plan_history : "откуда"
 
     teams {
         integer id PK
@@ -170,6 +181,39 @@ erDiagram
         integer project_id
         integer workstation_id
         integer port
+    }
+
+    plans {
+        integer id PK
+        integer project_id
+        text title
+        text state "open, done, cancelled"
+        datetime created_at
+        datetime closed_at
+    }
+
+    plan_items {
+        integer id PK
+        integer plan_id FK
+        text text
+        integer done
+        text asked_by_name "кто попросил, снимок имени"
+        datetime asked_at
+        integer chat_id "чат или нить"
+        integer message_id "сообщение, вызвавшее агента"
+    }
+
+    plan_history {
+        integer id PK
+        integer plan_id FK
+        text action
+        text detail "текст пункта, название"
+        integer actor_id
+        text actor_name "агент; у отмены кнопкой — человек"
+        text asked_by_name "нет — отменили кнопкой"
+        integer chat_id
+        integer message_id
+        datetime created_at
     }
 ```
 

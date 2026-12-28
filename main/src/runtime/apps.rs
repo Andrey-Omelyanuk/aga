@@ -196,7 +196,7 @@ impl RuntimeStations {
     async fn log_app(&self, project: i64, action: ProjectAction, app: &Publication) {
         let detail = format!("{} ({})", app.name, place(app));
         self.runtime
-            .log_project(self.user_id, project, action, &detail)
+            .log_project(self.caller.user_id, project, action, &detail)
             .await;
     }
 }

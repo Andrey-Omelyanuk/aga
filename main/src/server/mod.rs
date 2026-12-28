@@ -12,6 +12,7 @@
 //! - `files` — файлы проекта, чата и личные: по правам, по адресу с секретом,
 //!   со станции;
 //! - `apps` — опубликованные приложения: прокси по хосту запроса, список;
+//! - `plans` — планы проектов: список, история, отмена;
 //! - `env` — переменные окружения и секреты проекта, оповещение
 //!   агентов-админов;
 //! - `user` — кто пришёл с запросом и что ему можно: параметры хендлеров;
@@ -67,6 +68,7 @@ mod files;
 mod git;
 mod llm;
 mod mcp;
+mod plans;
 mod projects;
 mod sso;
 mod teams;
@@ -237,6 +239,10 @@ pub fn create_router(state: AppState) -> Router {
         )
         // Опубликованные приложения проекта; публикует и снимает агент-админ.
         .route("/projects/:id/apps", get(apps::project_apps))
+        // Планы: ведут их агенты, человек может только отменить.
+        .route("/plans", get(plans::list_plans))
+        .route("/plans/:id/history", get(plans::plan_history))
+        .route("/plans/:id/cancel", post(plans::cancel_plan))
         // Файлы ядра: проекта, чата и личные (по правам).
         .route(
             "/files/:area/:owner",

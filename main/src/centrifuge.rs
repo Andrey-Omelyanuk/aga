@@ -15,7 +15,8 @@
 //! решает сам `publish_*` по чату: вызывающему забыть об этом нельзя.
 //!
 //! Событие сообщения несёт его целиком, вместе с файлами: веб показывает его сразу, не
-//! перечитывая чат. По остальным событиям чат перечитывается.
+//! перечитывая чат. По остальным событиям чат перечитывается, а по `plan_changed` —
+//! только его планы.
 //!
 //! Публикация — через HTTP API Centrifugo (`POST /api`, method `publish`),
 //! best-effort: сбой не ломает отправку сообщения, только логируется.
@@ -37,6 +38,7 @@ use thiserror::Error;
 
 use crate::chat::{ChatStore, Message};
 use crate::config::CentrifugeConfig;
+use crate::platform::PlatformStore;
 
 #[derive(Error, Debug)]
 pub enum CentrifugeError {
@@ -271,6 +273,19 @@ impl CentrifugeClient {
             false => self.channel(),
         };
         self.publish(&channel, payload).await;
+    }
+
+    /// План изменился: событие `plan_changed` каждому чату, где он показан.
+    pub async fn publish_plan(
+        &self,
+        chats: &ChatStore,
+        platform: &PlatformStore,
+        plan_id: i64,
+    ) -> Result<(), sqlx::Error> {
+        for chat in platform.plan_chats(plan_id).await? {
+            self.publish_lifecycle(chats, "plan_changed", chat).await;
+        }
+        Ok(())
     }
 
     /// Имя общего канала из конфига (`common` по умолчанию).

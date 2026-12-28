@@ -28,8 +28,9 @@
 use serde_json::{json, Value};
 
 use super::apps::place;
+use super::plans::{plan_tool_specs, PLAN_TOOLS};
 use super::stations::{required, station_handle};
-use super::AgentRuntime;
+use super::{AgentRuntime, Caller};
 use crate::agent::{mask_secrets, BoxError};
 use crate::chat::{StationAccess, Workstation};
 use crate::cluster::{station_set, SHELL_POD, STAND_STATIONS};
@@ -72,18 +73,16 @@ fn own_set(ws: &Workstation) -> Option<String> {
 #[derive(Clone)]
 pub(super) struct SuperadminStations {
     runtime: AgentRuntime,
-    /// Пользователь суперадмина: от его имени — записи в историях проектов.
-    user_id: i64,
-    /// Закрытый чат прогона: с ним выдаётся доступ команд к ядру.
-    chat_id: i64,
+    /// Пользователь суперадмина, от имени которого пишутся истории проектов, и
+    /// закрытый чат прогона: с ним выдаётся доступ команд к ядру.
+    caller: Caller,
 }
 
 impl AgentRuntime {
-    pub(super) fn superadmin_stations(&self, user_id: i64, chat_id: i64) -> SuperadminStations {
+    pub(super) fn superadmin_stations(&self, caller: Caller) -> SuperadminStations {
         SuperadminStations {
             runtime: self.clone(),
-            user_id,
-            chat_id,
+            caller,
         }
     }
 }
@@ -140,7 +139,7 @@ impl SuperadminStations {
         })?;
         let call = self
             .runtime
-            .external_call(tool, project, self.user_id, args);
+            .external_call(tool, project, self.caller.user_id, args);
         call.await
     }
 
@@ -190,7 +189,9 @@ impl SuperadminStations {
     async fn station_or_cluster(&self, handle: &str) -> Result<Placement, BoxError> {
         let (pod, (core, revoke)) = match handle.trim() {
             CLUSTER => {
-                let access = self.runtime.core_access(self.user_id, self.chat_id);
+                let access = self
+                    .runtime
+                    .core_access(self.caller.user_id, self.caller.chat_id);
                 (SHELL_POD.to_string(), access.await?)
             }
             handle => (self.runtime.find_station(handle).await?.pod, (None, None)),
@@ -226,6 +227,9 @@ impl SuperadminStations {
                 )));
             }
             name if EXTERNAL_TOOLS.contains(&name) => self.external_tool(name, args).await?,
+            name if PLAN_TOOLS.contains(&name) => {
+                self.runtime.plan_call(self.caller, name, args).await?
+            }
             other => return Err(format!("неизвестный инструмент `{other}`").into()),
         };
         Ok(Reply::Text(text))
@@ -374,7 +378,7 @@ impl SuperadminStations {
             let detail = format!("{} ({})", app.name, place(app));
             self.runtime
                 .log_project(
-                    self.user_id,
+                    self.caller.user_id,
                     app.project_id,
                     ProjectAction::AppUnpublished,
                     &detail,
@@ -624,5 +628,6 @@ fn tool_specs() -> Vec<Value> {
         ),
     ];
     specs.extend(external_specs());
+    specs.extend(plan_tool_specs());
     specs
 }

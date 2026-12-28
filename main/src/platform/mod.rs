@@ -3,6 +3,7 @@
 //! - `types` — публичные типы;
 //! - `projects` — проекты: имя, команды, git в ядре, внешний репозиторий;
 //! - `env` — переменные окружения и секреты проекта;
+//! - `plans` — планы проекта: пункты, состояние, история;
 //! - `publications` — опубликованные приложения: субдомен → станция и порт;
 //! - `teams` — команды: члены, история состава;
 //! - `agents` — агенты, привязанные к пользователям: настройки, промпт и
@@ -21,12 +22,16 @@ mod capabilities;
 mod env;
 mod llm;
 mod mcp;
+mod plans;
 mod projects;
 mod publications;
 mod teams;
 mod types;
 
 pub use env::EnvError;
+#[cfg(test)]
+pub use plans::PlanAction;
+pub use plans::{Plan, PlanChanges, PlanEntry, PlanError, PlanFilter, PlanState, Request};
 pub use publications::{Publication, PublishError, Published};
 pub use teams::Actor;
 pub use types::*;
