@@ -183,17 +183,26 @@ async fn agent_marks_item_done() {
     let done = json!({"plan": plan.row.id, "done": [form]});
     let changed = s.plan_tool(&asked, "update_plan", done.clone()).await;
     assert!(changed.contains("сделано 1 из 2"), "{changed}");
-    let marks = |p: Plan| p.items.iter().map(|i| i.done).collect::<Vec<_>>();
-    assert_eq!(marks(s.only_plan().await), [true, false]);
+    let marks: Vec<bool> = s.only_plan().await.items.iter().map(|i| i.done).collect();
+    assert_eq!(marks, [true, false]);
     // Повторная отметка — не правка.
     s.plan_tool(&asked, "update_plan", done).await;
     let history = s.platform.plan_history(plan.row.id).await.unwrap();
     let marked = history.iter().filter(|e| e.action == PlanAction::ItemDone);
     assert_eq!(marked.count(), 1);
-    // Оказалось не сделано — отметку снимает.
-    let undone = json!({"plan": plan.row.id, "undone": [form]});
-    s.plan_tool(&asked, "update_plan", undone).await;
-    assert_eq!(marks(s.only_plan().await), [false, false]);
+}
+
+#[tokio::test]
+async fn agent_removes_mark_from_item_that_turned_out_not_done() {
+    let s = fixture("Готово").await;
+    let (plan, asked) = s.payment_plan().await;
+    let form = plan.items[0].id;
+    for field in ["done", "undone"] {
+        let args = json!({"plan": plan.row.id, field: [form]});
+        s.plan_tool(&asked, "update_plan", args).await;
+    }
+    assert!(s.only_plan().await.items.iter().all(|i| !i.done));
+    assert_eq!(s.last_edit(&plan).await.action, PlanAction::ItemUndone);
 }
 
 #[tokio::test]
