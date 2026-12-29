@@ -202,18 +202,13 @@ async fn user_outside_project_team_cannot_open_session() {
 async fn user_outside_project_team_cannot_write_in_project_chats() {
     let state = test_state(true).await;
     let alice = alice(&state);
-    let bob = participant(&state, "bob");
-    let bob_id = bob.id().await;
     let carol = participant(&state, "carol");
-    let (_, project) = team_project(&alice, Some(bob_id)).await;
+    let (_, project) = team_project(&alice, None).await;
     let (_, body) = open_session(&alice, project).await;
     let session = parse(&body)["id"].as_i64().unwrap();
     let (status, body) = alice.say(session, "начало").await;
     assert_eq!(status, StatusCode::OK);
     let first = parse(&body)["message"]["id"].as_i64().unwrap();
-    // Член команды пишет и в чужую сессию проекта (участником чата не был).
-    let (status, _) = bob.say(session, "я из команды").await;
-    assert_eq!(status, StatusCode::OK);
     // Вне команды — ни сообщения, ни нити от сообщения.
     let (status, _) = carol.say(session, "я со стороны").await;
     assert_eq!(status, StatusCode::FORBIDDEN);

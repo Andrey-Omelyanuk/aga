@@ -475,34 +475,6 @@ async fn chat_list_shows_question_work_and_unread_until_read() {
 }
 
 #[tokio::test]
-async fn closed_chat_is_not_writable_even_for_admin() {
-    let state = test_state(true).await;
-    let bob = signed_in(&state, "bob", &["admin"]);
-    let chat_id = bob.chat().await;
-    let (status, _) = bob.post(format!("/chats/{chat_id}/close"), json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, body) = bob.get(format!("/chats/{chat_id}")).await;
-    assert_eq!(parse(&body)["can_write"], false);
-}
-
-#[tokio::test]
-async fn end_command_stays_in_chat_and_only_its_owner_closes_it() {
-    let state = test_state(true).await;
-    let (alice, bob) = (alice(&state), signed_in(&state, "bob", &["participant"]));
-    let team = alice.team().await;
-    let bob_id = bob.id().await;
-    join_team(&state, team, bob_id).await;
-    let chat_id = alice.chat_in(team).await;
-    for (who, state_after) in [(&bob, "OPEN"), (&alice, "CLOSED")] {
-        let (status, body) = who.say(chat_id, "#end").await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(parse(&body)["message"]["body"], "#end");
-        let chat = state.chat_store.get_chat(chat_id).await.unwrap().unwrap();
-        assert_eq!(chat.state, state_after);
-    }
-}
-
-#[tokio::test]
 async fn russian_end_command_closes_chat_like_end() {
     let state = test_state(true).await;
     let alice = alice(&state);

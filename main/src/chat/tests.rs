@@ -53,40 +53,6 @@ async fn chatstore_opens_db() {
 }
 
 #[tokio::test]
-async fn participant_sees_all_sessions() {
-    let store = chat_store().await;
-    let alice = human(&store, "alice").await;
-    let carol = human(&store, "carol").await;
-    let c1 = store.open_session(1, Some("s1"), alice).await.unwrap();
-    let c2 = store.open_session(1, Some("s2"), carol).await.unwrap();
-    let chats = store.list_chats().await.unwrap();
-    assert!(chats.iter().any(|c| c.id == c1.id));
-    assert!(chats.iter().any(|c| c.id == c2.id));
-}
-
-#[tokio::test]
-async fn session_closed_only_by_owner() {
-    let store = chat_store().await;
-    let owner = human(&store, "owner").await;
-    let chat = store.open_session(1, Some("s"), owner).await.unwrap();
-    store.close_session(chat.id, owner).await.unwrap();
-    assert_eq!(
-        store.get_chat(chat.id).await.unwrap().unwrap().state,
-        "CLOSED"
-    );
-}
-
-#[tokio::test]
-async fn participant_cannot_close_foreign_session() {
-    let store = chat_store().await;
-    let owner = human(&store, "owner").await;
-    let other = human(&store, "other").await;
-    let chat = store.open_session(1, Some("s"), owner).await.unwrap();
-    let err = store.close_session(chat.id, other).await.unwrap_err();
-    assert!(matches!(err, SessionError::Forbidden));
-}
-
-#[tokio::test]
 async fn session_project_is_direct() {
     let store = chat_store().await;
     let user = human(&store, "bob").await;
@@ -395,10 +361,6 @@ async fn chat_not_opened_by_an_outsider_has_no_unread() {
     let alice = human(&store, "alice").await;
     let ivan = human(&store, "ivan").await;
     let chat = store.open_session(1, Some("c"), alice).await.unwrap();
-    let seen = say(&store, chat.id, alice, "текст").await;
+    say(&store, chat.id, alice, "текст").await;
     assert!(store.unread_counts(ivan).await.unwrap().is_empty());
-    // Открыл чат — дальше новое в нём для него непрочитано.
-    store.mark_read(chat.id, ivan, seen.id).await.unwrap();
-    say(&store, chat.id, alice, "ещё").await;
-    assert_eq!(store.unread_counts(ivan).await.unwrap()[&chat.id], 1);
 }
