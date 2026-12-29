@@ -133,7 +133,7 @@ async fn thread_depth_limited_to_max_level() {
     }
     // Следующий уровень за пределом не создаётся.
     assert!(store
-        .start_thread(origin.id, "т", "б", "", user)
+        .start_thread(origin.id, user, "б".into())
         .await
         .unwrap()
         .is_none());

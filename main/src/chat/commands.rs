@@ -6,6 +6,14 @@
 //! командой не является: нити начинаются только действием у сообщения (`POST
 //! /messages/:id/thread`). `#invite`/`#kick` — тоже обычный текст: в чат зовёт
 //! само `@имя` (`members.rs`).
+//!
+//! # Общие обращения
+//!
+//! `@team` — ко всем людям команд проекта (зовёт их в чат), `@here` — к тем, кто
+//! уже в чате (никого не зовёт). Это разговор людей: пишет их только человек, а
+//! агенты на такое сообщение не отвечают (`Message::is_to_people`, `runtime`). У
+//! агента и в тексте задачи по расписанию это обычные слова. Кто сейчас в сети,
+//! aga не знает, и `@here` на это не смотрит.
 
 use super::*;
 
@@ -35,6 +43,40 @@ pub fn mentioned_names(text: &str) -> Vec<String> {
         }
     }
     names
+}
+
+/// Обращение ко всем людям команд проекта.
+const TEAM: &str = "team";
+/// Обращение ко всем людям, которые уже в чате.
+const HERE: &str = "here";
+
+/// Зовёт ли `@имя` людей команд проекта.
+pub(super) fn is_team(name: &str) -> bool {
+    crate::names::same(name, TEAM)
+}
+
+/// Общее ли это обращение, а не имя пользователя: завести такого нельзя, а
+/// заведённого раньше по `@имени` не позвать — только кнопкой «Поделиться».
+pub fn is_common_address(name: &str) -> bool {
+    is_team(name) || crate::names::same(name, HERE)
+}
+
+impl Message {
+    /// Текст, в котором ищут обращения: у первого сообщения нити — и заголовок.
+    pub fn addressed_text(&self) -> String {
+        addressed_text(self.title.as_deref(), &self.body)
+    }
+
+    /// Человек обращается ко всем людям сразу, и агентам отвечать незачем.
+    /// Сообщение по расписанию хоть и от имени человека, но написал его бот.
+    pub fn is_to_people(&self) -> bool {
+        let names = mentioned_names(&self.addressed_text());
+        self.origin == "user" && !self.scheduled && names.iter().any(|n| is_common_address(n))
+    }
+}
+
+pub(super) fn addressed_text(title: Option<&str>, body: &str) -> String {
+    format!("{} {body}", title.unwrap_or_default())
 }
 
 /// Найти сокращения, вызванные в тексте: слова вида `/имя`. Возвращает имена

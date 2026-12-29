@@ -232,6 +232,97 @@ async fn mention_of_person_outside_project_teams_stays_plain_text() {
     assert_eq!(names(&s.detail(&s.alice).await["participants"]), ["alice"]);
 }
 
+// === `@team` и `@here` ===
+
+#[tokio::test]
+async fn team_in_message_of_person_invites_all_people_of_project_teams() {
+    let s = shared().await;
+    // dave — из второй команды проекта, carol — ни из какой.
+    let (dave, root) = (participant(&s.state, "dave"), admin(&s.state));
+    let second = root.team().await;
+    join_team(&s.state, second, dave.id().await).await;
+    let uri = format!("/projects/{}/teams", s.project);
+    let (status, body) = root.post(uri, json!({ "team_id": second })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    s.say(&s.alice, "@team, релиз сегодня").await;
+    for who in [&s.bob, &dave] {
+        assert_eq!(listed(who).await, [s.chat]);
+        assert_eq!(s.say(who, "вижу").await, StatusCode::OK);
+    }
+    assert!(listed(&s.carol).await.is_empty());
+}
+
+#[tokio::test]
+async fn team_in_thread_invites_people_to_whole_chat() {
+    let s = shared().await;
+    let (_, body) = s.alice.say(s.chat, "задача").await;
+    let uri = format!("/messages/{}/thread", parse(&body)["message"]["id"]);
+    let thread = json!({ "title": "нить", "body": "@team, обсудим" });
+    let (status, body) = s.alice.post(uri, thread).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed(&s.bob).await, [s.chat]);
+    // И в следующих сообщениях нити.
+    let thread = parse(&body)["chat"]["id"].as_i64().unwrap();
+    let dave = participant(&s.state, "dave");
+    s.join_team(&dave).await;
+    s.bob.say(thread, "@team, и ты").await;
+    assert_eq!(s.say(&dave, "пишу в чат").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn team_calls_back_person_who_left_chat() {
+    let s = shared().await;
+    s.invite(&s.alice, &s.bob).await;
+    let bob = s.bob.id().await;
+    let left = format!("/chats/{}/members/{bob}", s.chat);
+    assert_eq!(s.bob.delete(left).await.0, StatusCode::OK);
+    s.say(&s.alice, "@here без bob").await;
+    assert!(listed(&s.bob).await.is_empty());
+    s.say(&s.alice, "@team, все сюда").await;
+    assert_eq!(listed(&s.bob).await, [s.chat]);
+}
+
+#[tokio::test]
+async fn team_does_not_invite_bots() {
+    let s = shared().await;
+    let bot = create_bot(&s.state, "helper").await;
+    join_team(&s.state, s.team, bot).await;
+    s.say(&s.alice, "@team, релиз сегодня").await;
+    let people = s.detail(&s.alice).await["participants"].clone();
+    assert_eq!(names(&people), ["root", "alice", "bob"]);
+}
+
+#[tokio::test]
+async fn here_invites_nobody_new() {
+    let s = shared().await;
+    s.say(&s.alice, "@here, релиз сегодня").await;
+    assert_eq!(names(&s.detail(&s.alice).await["participants"]), ["alice"]);
+}
+
+#[tokio::test]
+async fn team_and_here_work_in_any_case() {
+    let s = shared().await;
+    s.say(&s.alice, "@HERE, релиз сегодня").await;
+    assert!(listed(&s.bob).await.is_empty());
+    s.say(&s.alice, "(@Team!) релиз сегодня").await;
+    assert_eq!(listed(&s.bob).await, [s.chat]);
+}
+
+#[tokio::test]
+async fn team_in_cluster_project_chat_invites_admins() {
+    let state = test_state(true).await;
+    let (chat, _) = private_chat(&state).await;
+    let (admin, boss) = (admin(&state), signed_in(&state, "boss", &["admin"]));
+    let alice = alice(&state);
+    // До первого входа пользователя в aga нет.
+    for who in [&boss, &alice] {
+        who.id().await;
+    }
+    admin.say(chat, "@team, кластер обновляем в пять").await;
+    assert_eq!(listed(&boss).await, [chat]);
+    assert!(listed(&alice).await.is_empty());
+}
+
 #[tokio::test]
 async fn chat_tells_whom_can_be_invited() {
     let s = shared().await;

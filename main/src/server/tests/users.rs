@@ -164,6 +164,27 @@ async fn user_with_name_differing_only_in_case_is_not_created() {
 }
 
 #[tokio::test]
+async fn user_named_team_or_here_is_not_created() {
+    let state = test_state(true).await;
+    let admin = admin(&state);
+    for name in ["team", "Here"] {
+        let (status, _) = admin.post("/users", json!({ "name": name })).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}");
+        let person = json!({"name": name, "password": "pass"});
+        let (status, _) = admin.post("/users/local", person).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}");
+        // И учётка Keycloak с таким логином под этим именем не входит.
+        let person = login_as(&state, "kc-common", name, &["participant"]);
+        assert_eq!(person.get("/users/me").await.0, StatusCode::CONFLICT);
+    }
+    let (_, list) = admin.get("/users").await;
+    let users: Vec<Value> = serde_json::from_str(&list).unwrap();
+    assert!(users
+        .iter()
+        .all(|u| u["name"] != "team" && u["name"] != "Here"));
+}
+
+#[tokio::test]
 async fn keycloak_person_signs_in_as_bot_whose_name_differs_only_in_case() {
     let state = test_state(true).await;
     let bot = create_bot(&state, "Ops").await;

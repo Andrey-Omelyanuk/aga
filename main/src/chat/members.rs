@@ -8,7 +8,8 @@
 //! Зовут кнопкой (`invite`) или `@именем` в сообщении — в обоих случаях только
 //! тех, кто в команде проекта, а в чат проекта кластера — админов
 //! (`callable`). `@имя` остальных остаётся обычным текстом: сначала человека
-//! добавляют в команду. Зовёт сама запись сообщения (`join_by_message`), а не
+//! добавляют в команду. `@team` человека зовёт всех людей из `callable`, но не
+//! ботов (`commands.rs`). Зовёт сама запись сообщения (`join_by_message`), а не
 //! хендлер: пишут и сервер, и рантайм, а агент отвечает, только если его
 //! пользователь уже в чате.
 //!
@@ -173,16 +174,20 @@ pub(super) async fn join_by_message(
     if !message.by_agent && message.thread_of_id.is_none() {
         add_member(db, chat.root_id, author_id).await?;
     }
-    let names = mentioned_names(&format!(
-        "{} {}",
-        message.title.unwrap_or_default(),
-        message.body
-    ));
+    let names = mentioned_names(&addressed_text(message.title, message.body));
     if names.is_empty() {
         return Ok(());
     }
     let people = callable(db, chat).await?;
     for name in names {
+        if is_common_address(&name) {
+            if is_team(&name) && !message.by_agent {
+                for person in people.iter().filter(|p| p.kind != USER_BOT) {
+                    add_invited(db, chat.root_id, person.id).await?;
+                }
+            }
+            continue;
+        }
         if let Some(user) = crate::names::pick(people.iter().collect(), &name, |u| &u.name) {
             add_invited(db, chat.root_id, user.id).await?;
         }

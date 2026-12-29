@@ -182,7 +182,11 @@ pub async fn start_thread(
     title: &str,
     body: &str,
 ) -> (Chat, Message) {
-    let started = chat.start_thread(message, title, body, "", author).await;
+    let first = NewMessage {
+        title: Some(title),
+        ..body.into()
+    };
+    let started = chat.start_thread(message, author, first).await;
     started.unwrap().unwrap()
 }
 

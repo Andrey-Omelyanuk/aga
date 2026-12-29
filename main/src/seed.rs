@@ -586,10 +586,11 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let (thread, _first) = chat
         .start_thread(
             review,
-            "Проверка даты",
-            "Проверять дату только на бэкенде или и в форме?",
-            "",
             alice,
+            NewMessage {
+                title: Some("Проверка даты"),
+                .."Проверять дату только на бэкенде или и в форме?".into()
+            },
         )
         .await?
         .ok_or("нить не создана")?;

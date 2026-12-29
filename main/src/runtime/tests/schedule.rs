@@ -428,6 +428,27 @@ async fn names_in_task_text_call_nobody_at_run() {
 }
 
 #[tokio::test]
+async fn team_in_task_text_calls_nobody_at_run() {
+    let s = fixture("Готово").await;
+    s.scheduled(json!({"title": "Т", "text": "@team, созвон", "every": "60"}))
+        .await;
+    // carol в команде, но в чат её не звали.
+    let carol = human(&s.chat, "carol").await;
+    s.join_team(carol).await;
+    s.due("2026-12-29 11:00").await;
+    assert!(!s.chat.is_member(s.chat_id, carol).await.unwrap());
+}
+
+#[tokio::test]
+async fn bot_of_task_answers_scheduled_message_with_team_or_here_in_text() {
+    let s = fixture("Готово").await;
+    s.scheduled(json!({"title": "Т", "text": "Напомни @team и @here о созвоне", "every": "60"}))
+        .await;
+    let run = s.due("2026-12-29 11:00").await.pop().unwrap();
+    assert_eq!(s.called_by(run.id).await, [s.alice]);
+}
+
+#[tokio::test]
 async fn scheduled_message_brings_text_of_shortcut_from_task() {
     let s = fixture("Готово").await;
     let kind = CapabilityKind::Shortcut;

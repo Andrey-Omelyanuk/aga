@@ -39,6 +39,12 @@
 //!   Пока дежурный занят, такие сообщения копятся, и отвечает он на них одним
 //!   прогоном (`RuntimeState::duty_waiting`).
 //!
+//! Сообщение с `@team` или `@here` человек пишет людям (`Message::is_to_people`):
+//! на него отвечают только боты, названные рядом по имени, и тот, на чей вопрос оно
+//! отвечает (`parent_id`) — иначе вопрос остался бы ждать. Ни начатая нить, ни ответ
+//! на файл, ни дежурство, ни место сразу после вопроса агента не вызывают; агент
+//! человека молчит, даже если этого человека назвали.
+//!
 //! # Суперадмин — отдельный процесс
 //!
 //! Суперадмин кластера работает в своём процессе (`aga superadmin`, `Serves`):
@@ -89,7 +95,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Semaphore;
 
 use crate::centrifuge::{parse_sse_event, CentrifugeClient};
-use crate::chat::{mentioned_names, ChatStore, KIND_STEP, USER_HUMAN};
+use crate::chat::{is_common_address, mentioned_names, ChatStore, KIND_STEP, USER_BOT, USER_HUMAN};
 use crate::cluster::Cluster;
 use crate::config::{Config, RoleConfig};
 use crate::llm::LlmClient;
@@ -579,35 +585,13 @@ impl AgentRuntime {
             }
         }
         // Кого спрашивают: упомянутые пользователи с привязанным агентом.
-        let mut asked: Vec<i64> = Vec::new();
-        // В закрытом чате, кроме суперадмина, спрашивать некого.
-        if self.serves_private() {
-            if let Ok(Some(agent)) = self.platform.superadmin().await {
-                asked.push(agent.user_id);
+        let to_people = msg.is_to_people();
+        let mut asked = self.mentioned(&msg, to_people).await;
+        if !to_people {
+            asked.extend(self.asked_without_name(&msg).await);
+            if jobs.is_empty() && asked.is_empty() {
+                jobs.extend(self.unaddressed(&msg).await);
             }
-        }
-        let text = format!("{} {}", msg.title.clone().unwrap_or_default(), msg.body);
-        for name in mentioned_names(&text) {
-            let Ok(Some(user)) = self.chat_store.find_user_by_name(&name).await else {
-                continue;
-            };
-            let here = self.chat_store.is_member(msg.chat_id, user.id).await;
-            if here.unwrap_or(false) {
-                asked.push(user.id);
-            }
-        }
-        // Нить, начатая пользователем X, — X реагирует на каждое сообщение в ней.
-        if let Ok(Some(chat)) = self.chat_store.get_chat(msg.chat_id).await {
-            if chat.start_message_id.is_some() {
-                asked.push(chat.created_by_id);
-            }
-        }
-        // Ответ на сообщение агента с файлом — замечание к его работе.
-        if let Some(author) = self.answered_file_author(&msg).await {
-            asked.push(author);
-        }
-        if jobs.is_empty() && asked.is_empty() {
-            jobs.extend(self.unaddressed(&msg).await);
         }
         for user_id in asked {
             if user_id == msg.author_id || jobs.iter().any(|j| j.author_id == user_id) {
@@ -629,6 +613,50 @@ impl AgentRuntime {
             }
         }
         jobs
+    }
+
+    /// Участники чата, названные в сообщении по имени; рядом с `@team` и `@here`
+    /// (`to_people`) — только боты.
+    async fn mentioned(&self, msg: &crate::chat::Message, to_people: bool) -> Vec<i64> {
+        let mut users = Vec::new();
+        for name in mentioned_names(&msg.addressed_text()) {
+            if is_common_address(&name) {
+                continue;
+            }
+            let Ok(Some(user)) = self.chat_store.find_user_by_name(&name).await else {
+                continue;
+            };
+            // Суперадмина в закрытый чат звать не нужно (`access::answering_agent`).
+            let here = self.serves_private()
+                || matches!(
+                    self.chat_store.is_member(msg.chat_id, user.id).await,
+                    Ok(true)
+                );
+            if here && (!to_people || user.kind == USER_BOT) {
+                users.push(user.id);
+            }
+        }
+        users
+    }
+
+    /// Кого сообщение спрашивает, даже не называя по имени.
+    async fn asked_without_name(&self, msg: &crate::chat::Message) -> Vec<i64> {
+        let mut users = Vec::new();
+        // В закрытом чате, кроме суперадмина, спрашивать некого.
+        if self.serves_private() {
+            if let Ok(Some(agent)) = self.platform.superadmin().await {
+                users.push(agent.user_id);
+            }
+        }
+        // Нить, начатая пользователем X, — X реагирует на каждое сообщение в ней.
+        if let Ok(Some(chat)) = self.chat_store.get_chat(msg.chat_id).await {
+            if chat.start_message_id.is_some() {
+                users.push(chat.created_by_id);
+            }
+        }
+        // Ответ на сообщение агента с файлом — замечание к его работе.
+        users.extend(self.answered_file_author(msg).await);
+        users
     }
 
     /// Кто возьмёт сообщение без обращения в чате проекта: сразу после вопроса
@@ -667,9 +695,9 @@ impl AgentRuntime {
     }
 
     /// На какое сообщение отвечает `msg`: в закрытом чате собеседников двое, и
-    /// реплика сразу после вопроса — ответ на него.
+    /// реплика сразу после вопроса — ответ на него, если она не для людей.
     async fn answered_message(&self, msg: &crate::chat::Message) -> Option<i64> {
-        if msg.parent_id.is_some() || !self.serves_private() {
+        if msg.parent_id.is_some() || !self.serves_private() || msg.is_to_people() {
             return msg.parent_id;
         }
         let previous = self.chat_store.previous_message(msg.chat_id, msg.id).await;

@@ -240,26 +240,18 @@ impl ChatStore {
     }
 
     /// Начать нить от сообщения: дочерний чат с привязкой к сообщению
-    /// (`start_message_id`) и первым сообщением, несущим заголовок нити.
+    /// (`start_message_id`) и первым сообщением `first`, несущим заголовок нити (`title`).
     /// Заголовок у самого чата-нити не хранится — у нити он один, на первом
     /// сообщении. От одного сообщения можно начать сколько угодно нитей.
     /// Первое сообщение нити отвечает на сообщение-источник (`parent_id`).
     pub async fn start_thread(
         &self,
         message_id: i64,
-        title: &str,
-        body: &str,
-        hidden: &str,
         author_id: i64,
+        first: NewMessage<'_>,
     ) -> Result<Option<(Chat, Message)>, sqlx::Error> {
         let Some(parent) = self.thread_parent(message_id).await? else {
             return Ok(None);
-        };
-        let first = NewMessage {
-            body,
-            hidden,
-            title: Some(title),
-            ..Default::default()
         };
         let mut tx = self.pool.begin().await?;
         let (thread_id, first_id) =

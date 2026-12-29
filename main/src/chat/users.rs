@@ -7,7 +7,8 @@
 //! первый админ — формой пустой aga (`POST /auth/first-admin`). Имена
 //! пользователей уникальны без учёта регистра (`names.rs`; точные совпадения держит
 //! и `idx_chat_users_name`); перед заведением ядро подтягивает пользователей realm
-//! (если включён SSO) — логин ещё не входившего человека тоже занимает имя.
+//! (если включён SSO) — логин ещё не входившего человека тоже занимает имя. Имён
+//! `team` и `here` не бывает: `@team` и `@here` — обращения ко всем (`commands.rs`).
 //! Человек из Keycloak с логином бота входит под этим ботом:
 //! `ChatStore::sso_user` привязывает его `sso_subject` к
 //! боту; `/users/me` отдаёт `kind='bot'` — веб-клиент предупреждает. Имя занято
@@ -103,7 +104,11 @@ impl ChatStore {
         Ok(names::pick(self.list_users().await?, name, |u| &u.name))
     }
 
+    /// Занято ли имя: другим пользователем или общим обращением (`@team`).
     async fn name_taken(&self, name: &str) -> Result<bool, sqlx::Error> {
+        if is_common_address(name) {
+            return Ok(true);
+        }
         let users = self.list_users().await?;
         Ok(users.iter().any(|u| names::same(&u.name, name)))
     }

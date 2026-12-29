@@ -513,6 +513,13 @@ fn common_prompt_tells_admin_agent_to_mention_who_asked_after_granting_access() 
 }
 
 #[test]
+fn common_prompt_tells_agent_that_its_team_and_here_call_nobody() {
+    let prompt = COMMON_PROMPT;
+    assert!(prompt.contains("`@team` и `@here`"), "{prompt}");
+    assert!(prompt.contains("У тебя они никого не зовут"), "{prompt}");
+}
+
+#[test]
 fn common_prompt_tells_admin_agent_to_update_description_after_installing_or_removing() {
     assert!(
         COMMON_PROMPT.contains(

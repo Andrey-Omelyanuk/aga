@@ -687,9 +687,14 @@ pub(super) async fn start_message_thread(
     }
     let StartThreadRequest { title, body, .. } = payload;
     let hidden = state.platform.hidden_from_shortcuts(&body).await;
+    let first = NewMessage {
+        title: Some(&title),
+        hidden: &hidden,
+        ..body.as_str().into()
+    };
     let started = state
         .chat_store
-        .start_thread(message_id, &title, &body, &hidden, user_id)
+        .start_thread(message_id, user_id, first)
         .await?;
     let (chat, message) = started.ok_or(StatusCode::BAD_REQUEST)?;
     remember_offset(&state, user_id, payload.utc_offset).await?;

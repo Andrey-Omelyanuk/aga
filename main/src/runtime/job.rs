@@ -339,8 +339,13 @@ impl AgentRuntime {
             let runtime = runtime.clone();
             Box::pin(async move {
                 let (chat_store, centrifuge) = (&runtime.chat_store, &runtime.centrifuge);
+                let first = NewMessage {
+                    title: Some(&title),
+                    by_agent: true,
+                    ..message.as_str().into()
+                };
                 match chat_store
-                    .start_thread(trigger_id, &title, &message, "", author_id)
+                    .start_thread(trigger_id, author_id, first)
                     .await
                 {
                     Ok(Some((_, first))) => {
