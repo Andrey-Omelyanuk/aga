@@ -15,7 +15,8 @@
 //!   включительно (отметка на пользователя и корневой чат, назад не
 //!   двигается). Считаются только чаты, где пользователь участвует; своё
 //!   сообщение прочитано сразу, а написанное его агентом — нет, шаги не
-//!   считаются. Приглашение отметку стирает: чат, куда позвали, непрочитан.
+//!   считаются, как и ход прогона по расписанию (`schedule.rs`): о нём говорит
+//!   отчёт. Приглашение отметку стирает: чат, куда позвали, непрочитан.
 //! - Чат без названия получает его из первого сообщения. Время активности
 //!   (`updated_at`) двигает и сообщение в нити.
 //! - Прогон агента отмечен в `agent_runs` от начала до конца (и при панике);
@@ -27,6 +28,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use super::schedule::RUN_LOG;
 use super::*;
 
 /// Предел длины названия чата, взятого из первого сообщения.
@@ -136,15 +138,15 @@ impl ChatStore {
     /// Сколько непрочитанных реплик у пользователя в его корневых чатах. Свои
     /// реплики прочитаны, а написанные его агентом — нет.
     pub async fn unread_counts(&self, user_id: i64) -> Result<HashMap<i64, i64>, sqlx::Error> {
-        let rows: Vec<(i64, i64)> = sqlx::query_as(
+        let rows: Vec<(i64, i64)> = sqlx::query_as(&format!(
             "SELECT c.root_id, COUNT(*) \
              FROM messages m JOIN chats c ON c.id = m.chat_id \
              JOIN chat_members p ON p.chat_id = c.root_id AND p.user_id = ?1 \
              LEFT JOIN chat_reads r ON r.chat_id = c.root_id AND r.user_id = ?1 \
              WHERE m.kind != ?2 AND NOT (m.author_id = ?1 AND m.origin = 'user') \
-               AND m.id > COALESCE(r.message_id, 0) \
-             GROUP BY c.root_id",
-        )
+               AND m.id > COALESCE(r.message_id, 0) AND NOT {RUN_LOG} \
+             GROUP BY c.root_id"
+        ))
         .bind(user_id)
         .bind(KIND_STEP)
         .fetch_all(&self.pool)

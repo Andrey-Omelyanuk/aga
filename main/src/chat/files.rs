@@ -252,34 +252,41 @@ fn free_name(name: &str, taken: &[String]) -> String {
         .expect("номера не кончаются")
 }
 
-/// Файлы сообщения `original` — и у его копии `copy` в том же корневом чате:
+/// Файлы сообщений `originals` — и у их копии `copy` в том же корневом чате:
 /// секрет файла прежний, значит и байты те же.
 pub(super) async fn copy_files(
     db: &mut SqliteConnection,
     root_chat_id: i64,
-    original: i64,
+    originals: &[i64],
     copy: i64,
 ) -> Result<(), sqlx::Error> {
-    let any: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM file_nodes WHERE message_id = ?)")
-            .bind(original)
-            .fetch_one(&mut *db)
-            .await?;
-    if !any {
+    let mut files: Vec<(i64, String)> = Vec::new();
+    for original in originals {
+        let of_message =
+            sqlx::query_as("SELECT id, name FROM file_nodes WHERE message_id = ? ORDER BY id");
+        files.extend(of_message.bind(original).fetch_all(&mut *db).await?);
+    }
+    if files.is_empty() {
         return Ok(());
     }
     let dir = message_dir(db, root_chat_id, copy).await?;
-    sqlx::query(
-        "INSERT INTO file_nodes (area_kind, area_id, parent_id, name, is_dir, secret, size, \
-         content_type, message_id, updated_by) \
-         SELECT area_kind, area_id, ?, name, is_dir, secret, size, content_type, ?, updated_by \
-         FROM file_nodes WHERE message_id = ? ORDER BY id",
-    )
-    .bind(dir)
-    .bind(copy)
-    .bind(original)
-    .execute(db)
-    .await?;
+    let mut names: Vec<String> = Vec::new();
+    for (id, name) in files {
+        let name = free_name(&name, &names);
+        sqlx::query(
+            "INSERT INTO file_nodes (area_kind, area_id, parent_id, name, is_dir, secret, size, \
+             content_type, message_id, updated_by) \
+             SELECT area_kind, area_id, ?, ?, is_dir, secret, size, content_type, ?, updated_by \
+             FROM file_nodes WHERE id = ?",
+        )
+        .bind(dir)
+        .bind(&name)
+        .bind(copy)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+        names.push(name);
+    }
     Ok(())
 }
 

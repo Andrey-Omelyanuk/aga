@@ -9,7 +9,8 @@
 //! `#end` в нити убирает её одну. Своего возврата у нити нет: она открывается
 //! вместе с чатом.
 //!
-//! Удаление стирает чат с нитями, сообщениями, файлами и трассой работы агентов.
+//! Удаление стирает чат с нитями, сообщениями, файлами, задачами по расписанию и
+//! трассой работы агентов.
 //! Планы проекта остаются: чат в них — лишь ссылка (`platform/plans.rs`).
 
 use super::*;
@@ -73,6 +74,11 @@ impl ChatStore {
                 "message_triggers WHERE message_id IN ( \
                      SELECT id FROM messages WHERE chat_id IN ({TREE}))"
             ),
+            &format!(
+                "scheduled_runs WHERE task_id IN ( \
+                     SELECT id FROM scheduled_tasks WHERE chat_id IN ({TREE}))"
+            ),
+            &format!("scheduled_tasks WHERE chat_id IN ({TREE})"),
             &format!("messages WHERE chat_id IN ({TREE})"),
             "chat_reads WHERE chat_id = ?1",
             "sessions WHERE chat_id = ?1",

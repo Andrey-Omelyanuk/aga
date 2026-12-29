@@ -30,6 +30,9 @@
 //!   любого участника (`route_answer`): запрос закрывается, продолжает агент
 //!   автора вопроса. Ответить он не может (выключен, X больше не пишет в этот
 //!   чат) — запрос остаётся открытым;
+//! - сообщение по расписанию (`Message::scheduled`) — только бота, который поставил
+//!   задачу; ход прогона в её нити не зовёт никого, упомянутых зовёт отчёт в самом
+//!   чате (`runtime/schedule.rs`);
 //! - сообщение человека без обращения в чате проекта (не в нити): никто не
 //!   упомянут, и это не ответ другому человеку. Сразу после вопроса агента оно —
 //!   ответ на вопрос, иначе достаётся дежурному (`access::duty_agent`).
@@ -97,6 +100,7 @@ mod apps;
 mod external;
 mod job;
 mod plans;
+mod schedule;
 mod stations;
 mod superadmin;
 #[cfg(test)]
@@ -222,6 +226,9 @@ struct Job {
     asked: Vec<i64>,
     /// Сообщение без обращения: отвечает дежурный.
     duty: bool,
+    /// Сообщение по расписанию, чей это прогон: он кончится отчётом в чат. Ответ на
+    /// вопрос, заданный по ходу, прогон продолжает.
+    run: Option<i64>,
     /// Триггер — ответ на вопрос, согласен ли человек на вызов инструмента.
     consent: Option<Consent>,
 }
@@ -230,6 +237,12 @@ impl Job {
     /// Последнее сообщение, на которое отвечает агент.
     fn trigger_id(&self) -> i64 {
         self.asked.iter().copied().max().unwrap_or_default()
+    }
+
+    /// Повод того, что агент пишет в чат (`ChatStore::set_trigger`): весь прогон по
+    /// расписанию — от его запуска.
+    fn cause(&self) -> i64 {
+        self.run.unwrap_or_else(|| self.trigger_id())
     }
 
     fn caller(&self) -> Caller {
@@ -363,6 +376,7 @@ impl AgentRuntime {
     /// переподключение при обрыве. Есть ли агенты, проверяется перед каждым
     /// подключением — первый подхватывается без рестарта.
     pub async fn run(&self) {
+        // Сначала отметка: сообщения по расписанию приходят после неё.
         self.mark_start().await;
         // Прогоны прошлого процесса оборвались вместе с ним.
         if let Err(e) = self
@@ -372,6 +386,10 @@ impl AgentRuntime {
         {
             tracing::warn!("agent runtime: старые отметки о прогонах не сняты: {e}");
         }
+        tokio::join!(self.listen(), self.keep_schedule());
+    }
+
+    async fn listen(&self) {
         loop {
             let channels = self.listen_channels().await.unwrap_or_default();
             if channels.is_empty() {
@@ -528,6 +546,12 @@ impl AgentRuntime {
         if self.chat_store.is_private(msg.chat_id).await != self.serves_private() {
             return Vec::new();
         }
+        if msg.scheduled {
+            return self.scheduled_job(&msg).await.into_iter().collect();
+        }
+        if msg.origin == "agent" && self.chat_store.is_run_log(&msg).await.unwrap_or(false) {
+            return Vec::new();
+        }
         // Предохранитель от бесконечного пинг-понга агентов (и в корневом
         // чате, где лимитов нитей нет): после `AGA_MAX_AGENT_CHAIN` сообщений
         // агентов подряд следующее агентское никого не вызывает — нужен человек.
@@ -599,6 +623,7 @@ impl AgentRuntime {
                     agent,
                     asked: vec![msg.id],
                     duty: false,
+                    run: None,
                     consent: None,
                 });
             }
@@ -636,6 +661,7 @@ impl AgentRuntime {
             agent,
             asked: vec![msg.id],
             duty: true,
+            run: None,
             consent: None,
         })
     }
@@ -656,19 +682,10 @@ impl AgentRuntime {
         (parent.origin == "agent" && !parent.files.is_empty()).then_some(parent.author_id)
     }
 
-    /// Агент пользователя, который ответит автору `asker` в этом чате: он
-    /// есть, включён, пользователь — участник чата и может в него писать (агент
-    /// наследует его права), а бот — ещё и в одной команде с `asker`. Суперадмина в
-    /// закрытый чат звать не нужно.
+    /// Агент пользователя, который ответит автору `asker` в этом чате.
     async fn answering_agent(&self, user_id: i64, chat_id: i64, asker: i64) -> Option<AgentDef> {
-        let member = self.chat_store.is_member(chat_id, user_id).await;
-        if !self.serves_private() && !member.unwrap_or(false) {
-            return None;
-        }
-        let agent = self.platform.agent_for_user(user_id).await.ok()??;
-        crate::access::agent_answers(&self.chat_store, &self.platform, chat_id, &agent, asker)
-            .await
-            .then_some(agent)
+        let (chats, platform) = (&self.chat_store, &self.platform);
+        crate::access::answering_agent(chats, platform, user_id, chat_id, asker).await
     }
 
     /// Сообщение — ответ на вопрос агента (parent указывает на сообщение-вопрос
@@ -711,6 +728,7 @@ impl AgentRuntime {
             agent,
             asked: vec![msg.id],
             duty: false,
+            run: self.chat_store.run_of(question.id).await.ok().flatten(),
             consent: call.map(|call| Consent {
                 task_id: req.task_id,
                 call,
@@ -734,6 +752,14 @@ impl AgentRuntime {
         let result = std::panic::AssertUnwindSafe(self.perform_job(job))
             .catch_unwind()
             .await;
+        if let Some(scheduled) = job.run {
+            let report = match &result {
+                Ok(Ok(answer)) => answer.clone(),
+                Ok(Err(reason)) => Some(format!("Прогон сорвался: {reason}")),
+                Err(_) => Some("Прогон сорвался: внутренняя ошибка aga".to_string()),
+            };
+            self.end_run(scheduled, report.as_deref()).await;
+        }
         match run {
             Ok(id) => {
                 if let Err(e) = self.trace_store.finish_agent_run(id).await {
@@ -745,7 +771,10 @@ impl AgentRuntime {
         events
             .publish_lifecycle(chats, "agent_finished", job.chat_id)
             .await;
-        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        match result {
+            Ok(done) => done.is_ok(),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 
     /// Имя пользователя; не прочиталось — `#id`.

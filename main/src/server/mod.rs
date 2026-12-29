@@ -13,6 +13,7 @@
 //!   со станции;
 //! - `apps` — опубликованные приложения: прокси по хосту запроса, список;
 //! - `plans` — планы проектов: список, история, отмена;
+//! - `schedule` — задачи чата по расписанию: список в детали чата, отмена;
 //! - `env` — переменные окружения и секреты проекта, оповещение
 //!   агентов-админов;
 //! - `user` — кто пришёл с запросом и что ему можно: параметры хендлеров;
@@ -70,6 +71,7 @@ mod llm;
 mod mcp;
 mod plans;
 mod projects;
+mod schedule;
 mod sso;
 mod teams;
 mod user;
@@ -243,6 +245,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/plans", get(plans::list_plans))
         .route("/plans/:id/history", get(plans::plan_history))
         .route("/plans/:id/cancel", post(plans::cancel_plan))
+        .route(
+            "/scheduled-tasks/:id/cancel",
+            post(schedule::cancel_scheduled_task),
+        )
         // Файлы ядра: проекта, чата и личные (по правам).
         .route(
             "/files/:area/:owner",

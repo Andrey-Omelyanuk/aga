@@ -5,7 +5,7 @@ use crate::testing::Bodies;
 
 impl Stand {
     /// Бот с агентом в команде проекта, где alice и bob.
-    async fn team_bot(&self, name: &str, rules: &str) -> i64 {
+    pub(super) async fn team_bot(&self, name: &str, rules: &str) -> i64 {
         let bot = self.chat.create_bot(name).await.unwrap();
         let spec = AgentSpec {
             description: rules.into(),
@@ -26,7 +26,7 @@ impl Stand {
     }
 
     /// Дежурный бот в команде проекта.
-    async fn duty_bot(&self, name: &str) -> i64 {
+    pub(super) async fn duty_bot(&self, name: &str) -> i64 {
         let bot = self.team_bot(name, "Дежурю").await;
         self.put_on_duty(bot).await;
         bot
@@ -39,7 +39,7 @@ impl Stand {
     }
 
     /// Кого вызывает сообщение.
-    async fn called_by(&self, message: i64) -> Vec<i64> {
+    pub(super) async fn called_by(&self, message: i64) -> Vec<i64> {
         let jobs = self.runtime.route(message).await;
         jobs.iter().map(|job| job.author_id).collect()
     }

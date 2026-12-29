@@ -39,7 +39,7 @@
 
 use serde::Serialize;
 
-use crate::chat::{Chat, ChatStore, USER_BOT, USER_HUMAN};
+use crate::chat::{Chat, ChatStore, ScheduledTask, USER_BOT, USER_HUMAN};
 use crate::platform::{AgentDef, PlatformStore, Project};
 
 /// Видит ли пользователь чат: чат проекта — любой, закрытый — только активный
@@ -185,6 +185,73 @@ pub async fn agent_answers(
             read_only(chat, platform, &target, agent.user_id).await,
             Ok(None | Some(ReadOnly::NotInvited))
         )
+}
+
+/// Агент пользователя `user_id`, который ответит `asker`, если его в этом чате
+/// позвать: пользователь ещё в чате, и `agent_answers`. Суперадмина в закрытый чат
+/// звать не нужно.
+pub async fn answering_agent(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    user_id: i64,
+    chat_id: i64,
+    asker: i64,
+) -> Option<AgentDef> {
+    let target = chat.get_chat(chat_id).await.ok()??;
+    let here = target.is_private || chat.is_member(chat_id, user_id).await.unwrap_or(false);
+    if !here {
+        return None;
+    }
+    let agent = platform.agent_for_user(user_id).await.ok()??;
+    agent_answers(chat, platform, chat_id, &agent, asker)
+        .await
+        .then_some(agent)
+}
+
+/// Почему задача по расписанию не запускается.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocked {
+    Archived,
+    ProjectFrozen,
+    ChatFrozen,
+    /// Попросивший больше не пишет в чат: деактивирован, вышел из него или из команд.
+    AskerGone,
+    /// Бот, который её поставил, ему больше не отвечает.
+    AgentSilent,
+}
+
+/// Почему задача сейчас не запустилась бы; None — запустится. Сообщение приходит от
+/// имени попросившего, поэтому и правила те же, что для написанного им самим.
+pub async fn task_blocked(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    task: &ScheduledTask,
+) -> Result<Option<Blocked>, sqlx::Error> {
+    let (agent, asker) = (task.agent_user_id, task.asked_by_id);
+    run_blocked(chat, platform, task.chat_id, agent, asker).await
+}
+
+/// `task_blocked` для задачи, которой ещё нет: чат, пользователь агента, попросивший.
+pub async fn run_blocked(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    chat_id: i64,
+    agent: i64,
+    asker: i64,
+) -> Result<Option<Blocked>, sqlx::Error> {
+    let target = chat.get_chat(chat_id).await?;
+    let target = target.ok_or(sqlx::Error::RowNotFound)?;
+    Ok(match read_only(chat, platform, &target, asker).await? {
+        Some(ReadOnly::Archived) => Some(Blocked::Archived),
+        Some(ReadOnly::ProjectFrozen) => Some(Blocked::ProjectFrozen),
+        Some(ReadOnly::ChatFrozen) => Some(Blocked::ChatFrozen),
+        Some(_) => Some(Blocked::AskerGone),
+        None => answering_agent(chat, platform, agent, chat_id, asker)
+            .await
+            .is_none()
+            .then_some(Blocked::AgentSilent),
+    })
 }
 
 /// Дежурный, который ответит `asker` в чате на сообщение без обращения. Подходят

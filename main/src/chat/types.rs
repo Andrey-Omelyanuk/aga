@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
 use super::files::FileEntry;
+use super::schedule::Run;
 
 /// Глубина дерева чатов (вложенность нитей) по умолчанию; env
 /// `AGA_MAX_THREAD_DEPTH`.
@@ -162,6 +163,13 @@ pub struct Message {
     pub kind: String,
     /// Вызов инструмента шага JSON-ом (`{"name", "arguments"}`); у текста — None.
     pub tool_call: Option<String>,
+    /// Появилось по расписанию (`chat/schedule.rs`), а не набрано автором.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled: bool,
+    /// Отчёт о прогоне по расписанию: нить задачи. По `thread_of_id` её не узнать —
+    /// от одной просьбы бывает несколько задач.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_thread_id: Option<i64>,
     /// Прикреплённые файлы, в порядке прикрепления (`chat/files.rs`).
     #[sqlx(skip)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -188,8 +196,10 @@ pub struct NewMessage<'a> {
     pub uploads: &'a [i64],
     /// Какие из `uploads` — записи голоса, чей текст уже в `body`: агент их не видит.
     pub voices: &'a [i64],
-    /// Сообщение, чьи файлы несёт и это, — у копии из нити в родителе.
-    pub files_of: Option<i64>,
+    /// Сообщения, чьи файлы несёт и это, — у копии из нити в родителе.
+    pub files_of: &'a [i64],
+    /// Запуск задачи по расписанию: отмечается вместе с сообщением.
+    pub run: Option<Run>,
 }
 
 impl<'a> From<&'a str> for NewMessage<'a> {

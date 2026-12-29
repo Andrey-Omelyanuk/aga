@@ -101,6 +101,48 @@ CREATE TABLE IF NOT EXISTS chat_reads (
     PRIMARY KEY (chat_id, user_id)
 );
 
+-- === Задачи по расписанию (chat/schedule.rs) ===
+-- Всё время — в UTC, записанное ядром (не CURRENT_TIMESTAMP): сроки сравниваются
+-- строками одного вида.
+
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Нить задачи: в ней появляются сообщения по расписанию.
+    chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id),
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    -- Человек, который попросил: сообщения по расписанию — от его имени.
+    asked_by_id INTEGER NOT NULL REFERENCES chat_users(id),
+    -- Чей агент поставил задачу и отвечает на них.
+    agent_user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    -- От него считаются повторы: время дня, число месяца.
+    first_at DATETIME NOT NULL,
+    -- Повтор (`Every`); NULL — один раз.
+    every TEXT,
+    -- Часовой пояс попросившего, минут от UTC: по нему — дни недели и числа.
+    utc_offset INTEGER NOT NULL,
+    -- NULL — запусков больше не будет.
+    next_at DATETIME,
+    -- Сообщение, по которому бот сейчас работает.
+    run_message_id INTEGER,
+    -- active; done — разовая, чей прогон кончился; cancelled.
+    state TEXT NOT NULL DEFAULT 'active'
+);
+
+-- Сообщения по расписанию и отчёты о них в самом чате.
+CREATE TABLE IF NOT EXISTS scheduled_runs (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id),
+    task_id INTEGER NOT NULL REFERENCES scheduled_tasks(id),
+    report_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_runs_report ON scheduled_runs(report_id);
+
+-- Часовой пояс пользователя, минут от UTC: его присылает браузер с сообщением.
+CREATE TABLE IF NOT EXISTS user_offsets (
+    user_id INTEGER PRIMARY KEY REFERENCES chat_users(id),
+    minutes INTEGER NOT NULL
+);
+
 -- === Станции (chat/stations.rs) ===
 
 CREATE TABLE IF NOT EXISTS workstations (

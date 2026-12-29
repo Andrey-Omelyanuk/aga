@@ -14,12 +14,14 @@ const BOT_ABOUT_CHARS: usize = 300;
 
 impl AgentRuntime {
     /// Запуск цикла агента по размеченной задаче и ответ в чат от имени автора.
-    pub(super) async fn perform_job(&self, job: &Job) -> bool {
+    /// Возвращает этот ответ; None — агент спросил и ждёт или его пользователя
+    /// деактивировали. Ошибка — почему ответа нет.
+    pub(super) async fn perform_job(&self, job: &Job) -> Result<Option<String>, String> {
         let role_config = match resolve_agent(&self.platform, &job.agent).await {
             Ok(config) => config,
             Err(e) => {
                 tracing::error!("runtime: агент {} не собран: {e}", job.agent.id);
-                return false;
+                return Err(format!("агент не собран: {e}"));
             }
         };
         let user_name = self.user_name(job.author_id).await;
@@ -27,9 +29,8 @@ impl AgentRuntime {
         // Согласованный вызов — до прогона: агент продолжит с его итога.
         let mut asked = job.asked.clone();
         if let Some(consent) = &job.consent {
-            let Some(step) = self.settle(job, consent).await else {
-                return false;
-            };
+            let step = self.settle(job, consent).await;
+            let step = step.ok_or("чат не принял итог согласованного действия")?;
             asked = vec![step];
         }
 
@@ -46,7 +47,7 @@ impl AgentRuntime {
             Ok(context) => context,
             Err(e) => {
                 tracing::error!("runtime: не собрать контекст чата {}: {e}", job.chat_id);
-                return false;
+                return Err(format!("чат не прочитан: {e}"));
             }
         };
 
@@ -55,13 +56,15 @@ impl AgentRuntime {
         if job.agent.is_superadmin {
             let all = self.superadmin_stations(job.caller());
             let plans = self.plans_note(job.chat_id).await;
-            let notes: Vec<String> = [all.note().await].into_iter().chain(plans).collect();
+            let mut notes = vec![all.note().await];
+            notes.extend(plans);
+            notes.push(self.clock_note(job).await);
             note = Some(notes.join("\n"));
             instructions = Instructions::SUPERADMIN;
             stations = Arc::new(all);
         } else {
             let own = self.stations_for(job.caller(), job.agent.is_admin);
-            note = self.note(job, &own, native).await;
+            note = Some(self.note(job, &own, native).await);
             instructions = Instructions::AGENTS;
             stations = Arc::new(own);
         }
@@ -92,7 +95,7 @@ impl AgentRuntime {
         // Без записи о чате трасса закрытого чата была бы видна всем.
         if let Err(e) = self.trace_store.link_task_chat(&task_id, job.chat_id).await {
             tracing::error!("runtime: чат задачи не записан: {e}");
-            return false;
+            return Err(format!("трасса не начата: {e}"));
         }
         let text = match runner.run(&task_id, context, Some(tx)).await {
             Ok(AgentOutcome::Question {
@@ -106,13 +109,12 @@ impl AgentRuntime {
                     let saved = self.trace_store.await_confirmation(&request_id, &call);
                     if let Err(e) = saved.await {
                         tracing::error!("runtime: вызов на согласование не записан: {e}");
-                        return false;
+                        return Err(format!("вопрос не записан: {e}"));
                     }
                 }
                 // В чат — сам текст вопроса; ответ — «ответ на это сообщение».
-                let Some(message) = self.say(job, &question).await else {
-                    return false;
-                };
+                let message = self.say(job, &question).await;
+                let message = message.ok_or("чат не принял вопрос")?;
                 let _ = self
                     .trace_store
                     .link_human_request_chat(&request_id, job.chat_id, message.id, &user_name)
@@ -120,13 +122,13 @@ impl AgentRuntime {
                 self.centrifuge
                     .publish_message(&self.chat_store, &message)
                     .await;
-                return true;
+                return Ok(None);
             }
             // Пользователь деактивирован посреди работы: шаг доделан, ответа
             // в чат нет — писать он больше не может.
             Ok(AgentOutcome::Stopped) => {
                 let _ = poster.await;
-                return true;
+                return Ok(None);
             }
             Ok(AgentOutcome::Answer(text)) => text,
             Err(e) => {
@@ -139,13 +141,12 @@ impl AgentRuntime {
         // Шаги уже в чате — финальный ответ идёт после них.
         let _ = poster.await;
 
-        let Some(reply) = self.say(job, &text).await else {
-            return false;
-        };
+        let reply = self.say(job, &text).await;
+        let reply = reply.ok_or("чат не принял ответ")?;
         self.centrifuge
             .publish_message(&self.chat_store, &reply)
             .await;
-        true
+        Ok(Some(text))
     }
 
     /// Выполнить вызов, на который человек ответил согласием, — или не
@@ -197,13 +198,13 @@ impl AgentRuntime {
             .send_message(job.chat_id, job.author_id, message)
             .await;
         let sent = sent.ok().flatten()?;
-        self.remember_trigger(sent.id, job.trigger_id()).await;
+        self.remember_trigger(sent.id, job.cause()).await;
         Some(sent)
     }
 
     /// Запомнить, на что агент отвечал: по этому видно, кто попросил
     /// (`ChatStore::request_of`). Сбой записи ответа не отменяет.
-    async fn remember_trigger(&self, message_id: i64, trigger_id: i64) {
+    pub(super) async fn remember_trigger(&self, message_id: i64, trigger_id: i64) {
         if let Err(e) = self.chat_store.set_trigger(message_id, trigger_id).await {
             tracing::warn!("runtime: повод сообщения {message_id} не записан: {e}");
         }
@@ -217,7 +218,7 @@ impl AgentRuntime {
     fn step_poster(&self, job: &Job) -> (StepSender, tokio::task::JoinHandle<()>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Step>();
         let runtime = self.clone();
-        let (chat_id, author_id, trigger_id) = (job.chat_id, job.author_id, job.trigger_id());
+        let (chat_id, author_id, trigger_id) = (job.chat_id, job.author_id, job.cause());
         let poster = tokio::spawn(async move {
             while let Some(step) = rx.recv().await {
                 let call = step.tool_call.as_ref().map(ToString::to_string);
@@ -244,8 +245,9 @@ impl AgentRuntime {
     /// Заметка агенту на прогон: проект чата, его открытые планы и станции с
     /// описаниями — чтобы он с первого шага знал, где что есть, и не искал сам. Агенту-админу — ещё и
     /// внешний репозиторий проекта, если есть чем с ним работать (`native`).
-    /// Дежурному — ещё и боты его команды.
-    async fn note(&self, job: &Job, stations: &RuntimeStations, native: bool) -> Option<String> {
+    /// Дежурному — ещё и боты его команды. Время — последним: до него заметка у
+    /// соседних прогонов одинакова, и провайдер LLM берёт её из кеша.
+    async fn note(&self, job: &Job, stations: &RuntimeStations, native: bool) -> String {
         let duty = match job.agent.is_duty {
             true => Some(self.duty_note(job).await),
             false => None,
@@ -271,8 +273,9 @@ impl AgentRuntime {
             .chain(external)
             .chain(plans)
             .chain(list)
+            .chain([self.clock_note(job).await])
             .collect();
-        (!notes.is_empty()).then(|| notes.join("\n"))
+        notes.join("\n")
     }
 
     /// Заметка дежурному: каким ботам в этом чате можно передать работу и чем

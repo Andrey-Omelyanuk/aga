@@ -17,6 +17,7 @@ mod duty;
 mod external;
 mod live;
 mod plans;
+mod schedule;
 mod stations;
 mod superadmin;
 
@@ -982,7 +983,12 @@ async fn agent_tools_skills_mcp_and_llm_are_same_in_every_project() {
     }
     let requests = seen.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
-    let system = |r: &Value| r["messages"][0]["content"].as_str().unwrap().to_string();
+    // Без строки о времени: она о том, кто попросил, а не о проекте.
+    let system = |r: &Value| -> String {
+        let prompt = r["messages"][0]["content"].as_str().unwrap();
+        let lines = prompt.lines().filter(|l| !l.starts_with("Сейчас "));
+        lines.collect::<Vec<_>>().join("\n")
+    };
     let tool_names = |r: &Value| -> Vec<String> {
         r["tools"]
             .as_array()

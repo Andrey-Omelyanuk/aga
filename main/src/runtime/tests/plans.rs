@@ -66,14 +66,14 @@ fn texts(plan: &Plan) -> Vec<&str> {
     plan.items.iter().map(|i| i.text.as_str()).collect()
 }
 
-fn system_prompt(bodies: &Bodies) -> String {
+pub(super) fn system_prompt(bodies: &Bodies) -> String {
     let bodies = bodies.lock().unwrap();
     let messages = bodies.last().unwrap()["messages"].clone();
     messages[0]["content"].as_str().unwrap().to_string()
 }
 
 /// LLM стенда, чьи запросы видны тесту.
-async fn watched_llm(s: &Stand) -> Bodies {
+pub(super) async fn watched_llm(s: &Stand) -> Bodies {
     let (url, bodies) = mock_llm(vec!["Готово"]).await;
     use_llm(&s.platform, "watched", url).await;
     bodies

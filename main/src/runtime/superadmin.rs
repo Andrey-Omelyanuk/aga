@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 
 use super::apps::place;
 use super::plans::{plan_tool_specs, PLAN_TOOLS};
+use super::schedule::{schedule_tool_specs, SCHEDULE_TOOLS};
 use super::stations::{required, station_handle};
 use super::{AgentRuntime, Caller};
 use crate::agent::{mask_secrets, BoxError};
@@ -229,6 +230,9 @@ impl SuperadminStations {
             name if EXTERNAL_TOOLS.contains(&name) => self.external_tool(name, args).await?,
             name if PLAN_TOOLS.contains(&name) => {
                 self.runtime.plan_call(self.caller, name, args).await?
+            }
+            name if SCHEDULE_TOOLS.contains(&name) => {
+                self.runtime.schedule_call(self.caller, name, args).await?
             }
             other => return Err(format!("неизвестный инструмент `{other}`").into()),
         };
@@ -629,5 +633,6 @@ fn tool_specs() -> Vec<Value> {
     ];
     specs.extend(external_specs());
     specs.extend(plan_tool_specs());
+    specs.extend(schedule_tool_specs());
     specs
 }

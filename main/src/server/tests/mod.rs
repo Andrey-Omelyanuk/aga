@@ -29,6 +29,7 @@ mod plans;
 mod private_chat;
 mod projects;
 mod router;
+mod schedule;
 mod shared_chats;
 mod sso;
 mod teams;

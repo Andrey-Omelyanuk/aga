@@ -6,6 +6,7 @@
 //! - `members` — участники чата: кого и как в него зовут, закрепление;
 //! - `archive` — архив, возврат и удаление чата;
 //! - `messages` — сообщения и нити;
+//! - `schedule` — задачи по расписанию: когда запускать, прогоны, отчёты;
 //! - `overview` — сводка списка чатов: последняя реплика, непрочитанное;
 //! - `sessions` — сессии (чат проекта);
 //! - `stations` — станции: папки доступа, описание;
@@ -25,6 +26,7 @@ pub mod files;
 mod members;
 mod messages;
 mod overview;
+mod schedule;
 mod sessions;
 mod stations;
 mod types;
@@ -33,6 +35,7 @@ mod users;
 pub use commands::*;
 pub use files::{FileArea, FileEntry, Resolved, Upload};
 pub use overview::*;
+pub use schedule::*;
 pub use types::*;
 
 #[cfg(test)]

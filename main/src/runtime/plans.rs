@@ -102,7 +102,7 @@ pub(super) fn plan_tool_specs() -> Vec<Value> {
 }
 
 /// Число из вызова: модель пишет его и строкой.
-fn number(value: &Value) -> Option<i64> {
+pub(super) fn number(value: &Value) -> Option<i64> {
     let text = value.as_str().map(|s| s.trim().trim_start_matches('#'));
     value.as_i64().or_else(|| text?.parse().ok())
 }

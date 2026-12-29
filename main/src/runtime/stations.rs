@@ -43,6 +43,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::plans::{plan_tool_specs, PLAN_TOOLS};
+use super::schedule::{schedule_tool_specs, SCHEDULE_TOOLS};
 use super::{AgentRuntime, Caller};
 use crate::access::agent_answers;
 use crate::agent::{run_as, BoxError, RunAs};
@@ -374,6 +375,9 @@ impl RuntimeStations {
         if PLAN_TOOLS.contains(&tool) {
             return self.runtime.plan_call(self.caller, tool, args).await;
         }
+        if SCHEDULE_TOOLS.contains(&tool) {
+            return self.runtime.schedule_call(self.caller, tool, args).await;
+        }
         let ws = self
             .station(required(args, "station", "ws-<номер>")?)
             .await?;
@@ -702,6 +706,7 @@ impl Stations for RuntimeStations {
     fn tools(&self) -> Vec<Value> {
         let mut specs = agent_tool_specs();
         specs.extend(plan_tool_specs());
+        specs.extend(schedule_tool_specs());
         if self.is_admin {
             specs.extend(external_tool_specs());
         }

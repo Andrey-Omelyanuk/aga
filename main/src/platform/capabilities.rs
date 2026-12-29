@@ -183,6 +183,21 @@ impl PlatformStore {
         Ok(names::pick(shortcuts, name, |s| &s.name).map(|s| s.content))
     }
 
+    /// Скрытая часть сообщения из сокращений: каждое слово `/имя` в тексте
+    /// добавляет текст привязанного сокращения (одно имя — один раз). Неизвестные
+    /// имена и пустой текст пропускаются.
+    pub async fn hidden_from_shortcuts(&self, body: &str) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for name in crate::chat::shortcut_names(body) {
+            if let Ok(Some(content)) = self.shortcut_text(&name).await {
+                if !content.is_empty() {
+                    parts.push(content);
+                }
+            }
+        }
+        parts.join("\n")
+    }
+
     /// Содержимое записи каталога: единственное текущее содержимое (версий
     /// нет — агент всегда берёт последнее). Удалённая запись агенту не даётся.
     pub async fn resolve_capability(

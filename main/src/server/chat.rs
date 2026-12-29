@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use super::projects::{refuse_frozen, visible_project};
+use super::schedule::{scheduled_tasks, TaskView};
 use super::{can_write, can_write_project, ActiveUser, Admin, AppError, AppState, Found, User};
 use crate::access::{can_read, read_only, ReadOnly};
 use crate::auth::hash_password;
@@ -354,6 +355,9 @@ pub struct ChatDetail {
     /// Имя дежурного, который ответит смотрящему без обращения.
     #[serde(skip_serializing_if = "Option::is_none")]
     duty: Option<String>,
+    /// Задачи чата и его нитей по расписанию, ближайшие — первыми.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    scheduled: Vec<TaskView>,
 }
 
 #[derive(Serialize)]
@@ -376,6 +380,7 @@ pub(super) async fn get_chat(
     let members = chats.list_members(chat.root_id).await?;
     let mut detail = chat_detail(&state, &activity, &members, chat).await?;
     detail.read_only = read_only(chats, platform, &detail.chat, user_id).await?;
+    detail.scheduled = scheduled_tasks(&state, detail.chat.id).await?;
     if detail.read_only.is_none() {
         detail.invitable = chats.invitable(&detail.chat).await?;
         let duty = crate::access::duty_agent(chats, platform, &detail.chat, user_id).await;
@@ -412,6 +417,7 @@ async fn chat_detail(
         read_only: None,
         invitable: Vec::new(),
         duty: None,
+        scheduled: Vec::new(),
         chat,
     })
 }
@@ -590,6 +596,9 @@ pub struct SendMessageRequest {
     /// Какие из `files` — записи голоса, чей текст уже в `body`: агент их не видит.
     #[serde(default)]
     pub voices: Vec<i64>,
+    /// Часовой пояс автора сейчас, минут от UTC: «в 9» в просьбе — по его часам.
+    #[serde(default)]
+    pub utc_offset: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -608,7 +617,7 @@ pub(super) async fn send_message(
     }
 
     let new = NewMessage {
-        hidden: &hidden_from_shortcuts(&state, &payload.body).await,
+        hidden: &state.platform.hidden_from_shortcuts(&payload.body).await,
         parent_id: payload.parent_id,
         uploads: &payload.files,
         voices: &payload.voices,
@@ -616,6 +625,7 @@ pub(super) async fn send_message(
     };
     let sent = state.chat_store.send_message(chat_id, user_id, new).await?;
     let message = sent.ok_or(StatusCode::BAD_REQUEST)?;
+    remember_offset(&state, user_id, payload.utc_offset).await?;
     // Команда — обычное сообщение с дополнительной реакцией: чужой чат `#end`
     // в архив не убирает, но сообщением остаётся.
     let archived = parse_command(&payload.body) == Some(ChatCommand::End)
@@ -636,10 +646,25 @@ pub(super) async fn send_message(
     Ok(Json(SendMessageResponse { message }))
 }
 
+/// Запомнить часовой пояс автора — до события о его сообщении: агент берётся за
+/// просьбу сразу.
+async fn remember_offset(
+    state: &AppState,
+    user_id: i64,
+    utc_offset: Option<i64>,
+) -> Result<(), AppError> {
+    if let Some(minutes) = utc_offset {
+        state.chat_store.set_utc_offset(user_id, minutes).await?;
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct StartThreadRequest {
     pub title: String,
     pub body: String,
+    #[serde(default)]
+    pub utc_offset: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -654,18 +679,20 @@ pub(super) async fn start_message_thread(
     User(user_id): User,
     Path(message_id): Path<i64>,
     State(state): State<AppState>,
-    Json(StartThreadRequest { title, body }): Json<StartThreadRequest>,
+    Json(payload): Json<StartThreadRequest>,
 ) -> Result<Json<StartThreadResponse>, AppError> {
     let origin = state.chat_store.get_message(message_id).await.found()?;
     if !can_write(&state, origin.chat_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    let hidden = hidden_from_shortcuts(&state, &body).await;
+    let StartThreadRequest { title, body, .. } = payload;
+    let hidden = state.platform.hidden_from_shortcuts(&body).await;
     let started = state
         .chat_store
         .start_thread(message_id, &title, &body, &hidden, user_id)
         .await?;
     let (chat, message) = started.ok_or(StatusCode::BAD_REQUEST)?;
+    remember_offset(&state, user_id, payload.utc_offset).await?;
     // Первое сообщение нити — обычное сообщение: событие уходит в каналы,
     // агент-процесс реагирует по привязке к автору, как в любом чате.
     // Родитель узнаёт, что в нём появилась свёрнутая нить.
@@ -706,19 +733,4 @@ pub(super) async fn list_chat_messages(
 ) -> Result<Json<Vec<Message>>, AppError> {
     let chat = visible_chat(&state, chat_id, user_id).await?;
     Ok(Json(state.chat_store.list_messages(chat.id).await?))
-}
-
-/// Скрытая часть сообщения из сокращений: каждое слово `/имя` в тексте
-/// добавляет текст привязанного сокращения (одно имя — один раз). Неизвестные
-/// имена и пустой текст пропускаются.
-async fn hidden_from_shortcuts(state: &AppState, body: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for name in crate::chat::shortcut_names(body) {
-        if let Ok(Some(content)) = state.platform.shortcut_text(&name).await {
-            if !content.is_empty() {
-                parts.push(content);
-            }
-        }
-    }
-    parts.join("\n")
 }
