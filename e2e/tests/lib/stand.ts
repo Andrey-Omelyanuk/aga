@@ -45,6 +45,31 @@ export async function api<T = any>(user: UserName, method: string, path: string,
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
+/** Сделать `work`, пока бот сида отвечает на mock-LLM; потом вернуть ему его LLM. */
+export async function withMockBot(bot: string, work: () => Promise<void>): Promise<void> {
+  const agent = (await api<any[]>('bob', 'GET', '/agents')).find((a) => a.user_name === bot);
+  const setLlm = (llm_id: number) =>
+    api('bob', 'PATCH', `/agents/${agent.id}`, {
+      user_id: agent.user_id,
+      description: agent.description,
+      max_iterations: agent.max_iterations,
+      skills: agent.skills,
+      mcp: agent.mcp,
+      enabled: agent.enabled,
+      llm_id,
+    });
+  const name = `e2e-${bot}`;
+  await api('bob', 'POST', '/llms', { name, api_url: 'http://llm-mock:8000/v1', model_name: 'mock', native_tools: true });
+  const mock = (await api<any[]>('bob', 'GET', '/llms')).find((l) => l.name === name);
+  try {
+    await setLlm(mock.id);
+    await work();
+  } finally {
+    await setLlm(agent.llm_id);
+    await api('bob', 'DELETE', `/llms/${mock.id}`);
+  }
+}
+
 /** kubectl в namespace стенда (бинарь и kubeconfig даёт run.sh): тесты
  *  устойчивости роняют и поднимают его поды. */
 function kubectl(...args: string[]): string {
