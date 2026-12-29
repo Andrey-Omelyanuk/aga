@@ -24,6 +24,11 @@ erDiagram
     chats ||--o{ chat_reads : "прочитано"
     chat_users ||--o{ chat_reads : "кем"
     messages ||..o| message_triggers : "повод сообщения агента"
+    chats ||--o| scheduled_tasks : "нить задачи по расписанию"
+    chat_users ||--o{ scheduled_tasks : "попросил; чей агент делает"
+    scheduled_tasks ||--o{ scheduled_runs : "прогоны"
+    messages ||--o| scheduled_runs : "сообщение по расписанию"
+    chat_users ||--o| user_offsets : "часовой пояс"
 
     chat_users {
         integer id PK
@@ -89,11 +94,38 @@ erDiagram
         integer message_id PK "написал агент"
         integer trigger_id "сообщение, на которое он отвечал"
     }
+
+    scheduled_tasks {
+        integer id PK
+        integer chat_id FK, UK "нить задачи"
+        text title
+        text text "что приходит боту"
+        integer asked_by_id FK "от его имени запуски"
+        integer agent_user_id FK "чей агент отвечает"
+        datetime first_at "от него считаются повторы"
+        text every "минуты, day, дни недели, month; нет — один раз"
+        integer utc_offset "минут от UTC у попросившего"
+        datetime next_at "нет — запусков больше не будет"
+        integer run_message_id "идущий прогон"
+        text state "active, done, cancelled"
+    }
+
+    scheduled_runs {
+        integer message_id PK, FK "сообщение по расписанию"
+        integer task_id FK
+        integer report_id "отчёт в самом чате"
+    }
+
+    user_offsets {
+        integer user_id PK, FK
+        integer minutes "от UTC, из последнего сообщения"
+    }
 ```
 
 - Чат бывает только в проекте: у корневого чата есть сессия, нить берёт проект
   у своего корня.
-- Удаления сообщений и чатов нет.
+- Сообщения поодиночке не удаляются; чат из архива удаляют целиком, вместе с задачами
+  по расписанию.
 
 ## Проекты и команды
 
