@@ -77,9 +77,10 @@ impl ChatStore {
 
     /// Кого ещё можно позвать в чат: в нём их пока нет.
     pub async fn invitable(&self, chat: &Chat) -> Result<Vec<ChatUser>, sqlx::Error> {
-        let mut db = self.pool.acquire().await?;
-        let mut people = callable(&mut db, chat).await?;
+        // Второе соединение берём, отпустив первое: иначе страницы, перечитанные
+        // разом по событию, заняли бы весь пул и ждали бы друг друга.
         let members = self.list_members(chat.root_id).await?;
+        let mut people = callable(&mut *self.pool.acquire().await?, chat).await?;
         people.retain(|p| members.iter().all(|m| m.id != p.id));
         Ok(people)
     }
