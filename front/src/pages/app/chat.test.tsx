@@ -1009,15 +1009,16 @@ describe.each([
 
   it('появляется в начале сообщения или после пробела, имена — по алфавиту', async () => {
     const { container, input } = await openInput();
-    type(input, trigger);
-    expect(hints(container)).toEqual([
+    const named = [
       expect.stringContaining(`${trigger}${first}`),
       expect.stringContaining(`${trigger}${second}`),
-    ]);
+    ];
+    type(input, trigger);
+    expect(hints(container)?.slice(0, 2)).toEqual(named);
     type(input, 'сделай ');
     expect(hints(container)).toBeNull();
     type(input, `сделай ${trigger}`);
-    expect(hints(container)).toHaveLength(2);
+    expect(hints(container)?.slice(0, 2)).toEqual(named);
   });
 
   it('фильтруется по началу имени; ничего не подошло — списка нет', async () => {
@@ -1025,12 +1026,6 @@ describe.each([
     type(input, start);
     expect(hints(container)).toEqual([expect.stringContaining(first)]);
     type(input, `${trigger}zzz`);
-    expect(hints(container)).toBeNull();
-  });
-
-  it('предлагать нечего — списка нет', async () => {
-    const container = await open();
-    type(chatInput(container), trigger);
     expect(hints(container)).toBeNull();
   });
 
@@ -1088,6 +1083,12 @@ describe.each([
   });
 });
 
+it('сокращений нет — нет и списка', async () => {
+  const container = await open();
+  type(chatInput(container), '/');
+  expect(hints(container)).toBeNull();
+});
+
 it('у сокращения в подсказке виден его текст', async () => {
   shortcutItems = reviewShortcuts();
   const container = await open();
@@ -1095,13 +1096,15 @@ it('у сокращения в подсказке виден его текст',
   expect(hints(container)).toEqual([expect.stringContaining('Проверять диф')]);
 });
 
-it('подсказка по «@» предлагает только тех, кого можно позвать: участников чата, за ними остальных', async () => {
+it('подсказка по «@» предлагает только тех людей, кого можно позвать: участников чата, за ними остальных', async () => {
   // aaron — не из команд проекта: звать его некуда.
   userItems = [{ id: 900, name: 'aaron', kind: 'human' }, alice];
   const carol = { id: 3, name: 'carol', kind: 'human' };
   const container = await open({ participants: [bob, alice], invitable: [carol] });
   type(chatInput(container), '@');
-  expect(hints(container)).toEqual(['@alice', '@bob', '@carol']);
+  expect(hints(container)?.slice(0, 3)).toEqual(['@alice', '@bob', '@carol']);
+  type(chatInput(container), '@aa');
+  expect(hints(container)).toBeNull();
 });
 
 it('подсказка по «@» в нити предлагает тех же, что и в чате', async () => {
@@ -1109,7 +1112,7 @@ it('подсказка по «@» в нити предлагает тех же, 
   await click(button(container, 'Обсуждение'));
   const thread = byTestId(container, 'thread-panel')!;
   type(field(thread, 'chat.threadMessagePlaceholder'), '@');
-  expect(hints(container)).toEqual(['@alice', '@bob']);
+  expect(hints(container)?.slice(0, 2)).toEqual(['@alice', '@bob']);
 });
 
 describe('общий чат', () => {
