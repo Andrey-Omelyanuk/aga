@@ -130,7 +130,12 @@ async fn participant_does_not_open_private_chat_by_link() {
         let read = json!({ "message_id": message });
         let (status, _) = alice.post(format!("/chats/{chat}/read"), read).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, _) = alice.post(format!("/chats/{chat}/close"), json!({})).await;
+        for action in ["archive", "restore", "pin"] {
+            let uri = format!("/chats/{chat}/{action}");
+            let (status, _) = alice.post(uri, json!({ "pinned": true })).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
+        }
+        let (status, _) = alice.delete(format!("/chats/{chat}")).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(alice.say(chat, "привет").await.0, StatusCode::FORBIDDEN);
     }

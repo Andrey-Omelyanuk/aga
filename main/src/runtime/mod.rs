@@ -14,12 +14,14 @@
 //!
 //! # Что вызывает агента
 //!
-//! В любом чате, куда X может писать (`access::can_write`: агент наследует права
-//! пользователя), и только если агент включён; бот отвечает лишь тем, с кем
-//! состоит в одной команде (`access::agent_answers`):
+//! В любом чате, где X участник и может писать (`access::can_write`: агент
+//! наследует права пользователя), и только если агент включён; бот отвечает лишь
+//! тем, с кем состоит в одной команде (`access::agent_answers`):
 //!
 //! - чужое сообщение упоминает `@X` (`chat::mentioned_names`; имя агента
-//!   триггером не является — только имя пользователя);
+//!   триггером не является — только имя пользователя). В чат X позвало само
+//!   сообщение (`chat/members.rs`); кого позвать нельзя, того `@имя` не зовёт — это
+//!   обычный текст, и достаётся он дежурному;
 //! - любое чужое сообщение в нити, которую начал X (`chats.created_by_id`);
 //! - чужой ответ (`parent_id`) на сообщение агента X с файлом: это замечание к
 //!   его ролику, картинке или отчёту. Ответ на обычный текст агента его не
@@ -562,7 +564,11 @@ impl AgentRuntime {
         }
         let text = format!("{} {}", msg.title.clone().unwrap_or_default(), msg.body);
         for name in mentioned_names(&text) {
-            if let Ok(Some(user)) = self.chat_store.find_user_by_name(&name).await {
+            let Ok(Some(user)) = self.chat_store.find_user_by_name(&name).await else {
+                continue;
+            };
+            let here = self.chat_store.is_member(msg.chat_id, user.id).await;
+            if here.unwrap_or(false) {
                 asked.push(user.id);
             }
         }
@@ -651,9 +657,14 @@ impl AgentRuntime {
     }
 
     /// Агент пользователя, который ответит автору `asker` в этом чате: он
-    /// есть, включён, пользователь может писать в чат (агент наследует его
-    /// права), а бот — ещё и в одной команде с `asker`.
+    /// есть, включён, пользователь — участник чата и может в него писать (агент
+    /// наследует его права), а бот — ещё и в одной команде с `asker`. Суперадмина в
+    /// закрытый чат звать не нужно.
     async fn answering_agent(&self, user_id: i64, chat_id: i64, asker: i64) -> Option<AgentDef> {
+        let member = self.chat_store.is_member(chat_id, user_id).await;
+        if !self.serves_private() && !member.unwrap_or(false) {
+            return None;
+        }
         let agent = self.platform.agent_for_user(user_id).await.ok()??;
         crate::access::agent_answers(&self.chat_store, &self.platform, chat_id, &agent, asker)
             .await

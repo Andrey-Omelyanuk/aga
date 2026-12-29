@@ -809,6 +809,51 @@ async fn agent_does_not_answer_in_chats_of_frozen_project() {
 }
 
 #[tokio::test]
+async fn agents_are_silent_in_frozen_chat() {
+    let s = fixture("Готово").await;
+    let project = s.platform.get_project(s.project).await.unwrap().unwrap();
+    let team = project.team_ids[0];
+    let backend = s.chat.create_bot("backend").await.unwrap();
+    let agent = agent_spec(backend);
+    s.platform.create_agent(&agent).await.unwrap();
+    let added = s.platform.add_team_member(team, backend, "backend", by(1));
+    added.await.unwrap();
+    let msg = s.say(s.bob, "@backend почини вход").await;
+    // Автора чата убрали из команды проекта; bob и backend в ней остались.
+    let removed = s
+        .platform
+        .remove_team_member(team, s.alice, "alice", by(1))
+        .await;
+    removed.unwrap();
+    assert!(!s.handle(msg.id).await);
+    // И тот, кто уже работал, ответа не допишет.
+    let late = NewMessage {
+        by_agent: true,
+        ..NewMessage::from("Починил")
+    };
+    let sent = s.chat.send_message(s.chat_id, backend, late).await;
+    assert!(sent.unwrap().is_none());
+    assert_eq!(s.messages().await.len(), 1);
+}
+
+#[tokio::test]
+async fn agent_does_not_answer_for_user_who_left_chat() {
+    let s = fixture("Готово").await;
+    let source = s.say(s.alice, "вход").await;
+    // Нить начал bob: на реплики в ней отвечает его агент, пока он в чате.
+    s.platform.create_agent(&agent_spec(s.bob)).await.unwrap();
+    let (thread, _) = start_thread(&s.chat, source.id, s.bob, "Вход", "обсудим").await;
+    let asked = say(&s.chat, thread.id, s.alice, "что с ним?").await;
+    assert!(s.handle(asked.id).await);
+    s.chat.remove_member(s.chat_id, s.bob).await.unwrap();
+    let asked = say(&s.chat, thread.id, s.alice, "а теперь?").await;
+    assert!(!s.handle(asked.id).await);
+    // Позвали снова — отвечает.
+    let asked = say(&s.chat, thread.id, s.alice, "@bob, вернись").await;
+    assert!(s.handle(asked.id).await);
+}
+
+#[tokio::test]
 async fn agent_answers_again_after_user_is_reactivated() {
     let s = fixture("Готово").await;
     s.chat.set_user_active(s.alice, false).await.unwrap();

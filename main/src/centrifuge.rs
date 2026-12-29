@@ -36,7 +36,7 @@
 use serde_json::json;
 use thiserror::Error;
 
-use crate::chat::{ChatStore, Message};
+use crate::chat::{Chat, ChatStore, Message};
 use crate::config::CentrifugeConfig;
 use crate::platform::PlatformStore;
 
@@ -267,8 +267,20 @@ impl CentrifugeClient {
     /// изменилось что-то кроме сообщений: веб перечитывает чат и список чатов.
     /// Best-effort, как `publish`.
     pub async fn publish_lifecycle(&self, chats: &ChatStore, action: &str, chat_id: i64) {
+        let private = chats.is_private(chat_id).await;
+        self.publish_chat(private, action, chat_id).await;
+    }
+
+    /// Чат удалён: был ли он закрытым, в БД уже не узнать, — говорит сам `chat`,
+    /// прочитанный до удаления.
+    pub async fn publish_deleted(&self, chat: &Chat) {
+        self.publish_chat(chat.is_private, "session_deleted", chat.id)
+            .await;
+    }
+
+    async fn publish_chat(&self, private: bool, action: &str, chat_id: i64) {
         let payload = json!({ "type": "chat", "action": action, "chat_id": chat_id });
-        let channel = match chats.is_private(chat_id).await {
+        let channel = match private {
             true => self.private_channel(),
             false => self.channel(),
         };

@@ -205,7 +205,7 @@ async fn superuser_opens_chat_with_superadmin_in_cluster_project() {
     let detail = parse(&body);
     assert_eq!(detail["chat"]["project_id"], cluster);
     assert_eq!(detail["chat"]["is_private"], true);
-    assert_eq!(detail["can_write"], true);
+    assert_eq!(detail["read_only"], Value::Null);
     let participants = detail["participants"].as_array().unwrap();
     assert!(participants.iter().any(|p| p["id"] == bot), "{body}");
     // Чат обычного проекта открыт всем, как и был.
@@ -222,7 +222,7 @@ async fn without_superadmin_chat_in_cluster_project_is_not_opened() {
     let (status, body) = admin(&state).post("/sessions", session).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains("суперадмин не назначен"), "{body}");
-    assert!(state.chat_store.list_chats().await.unwrap().is_empty());
+    assert_eq!(admin(&state).get("/chats").await.1, "[]");
 }
 
 #[tokio::test]
@@ -239,7 +239,7 @@ async fn chat_without_project_is_not_created_even_with_superadmin() {
     let missing = json!({ "project_id": 77 });
     let (status, _) = admin.post("/sessions", missing).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(state.chat_store.list_chats().await.unwrap().is_empty());
+    assert_eq!(admin.get("/chats").await.1, "[]");
 }
 
 #[tokio::test]

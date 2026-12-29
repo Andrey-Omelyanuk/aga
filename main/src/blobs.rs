@@ -114,6 +114,17 @@ impl Blobs {
             Blobs::S3(s3) => s3.get(key, range).await,
         }
     }
+
+    /// Удалить объект; уже нет — не ошибка.
+    pub async fn delete(&self, key: &str) -> Result<(), String> {
+        match self {
+            Blobs::Fs(root) => match tokio::fs::remove_file(root.join(key)).await {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            },
+            Blobs::S3(s3) => s3.delete(key).await,
+        }
+    }
 }
 
 async fn read_file(
@@ -303,6 +314,19 @@ impl S3 {
             )),
         }
     }
+
+    async fn delete(&self, key: &str) -> Result<(), String> {
+        let path = format!("/{}/{key}", self.bucket);
+        let request = self.request(reqwest::Method::DELETE, &path, Bytes::new())?;
+        let resp = request.send().await.map_err(|e| format!("S3: {e}"))?;
+        match resp.status() {
+            s if s.is_success() || s == reqwest::StatusCode::NOT_FOUND => Ok(()),
+            s => Err(format!(
+                "S3 DELETE {key}: {s} {}",
+                resp.text().await.unwrap_or_default()
+            )),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +346,10 @@ mod tests {
         assert_eq!(read(blobs, "a/b", Some(1..=3)).await.unwrap(), b"ell");
         assert_eq!(read(blobs, "a/none", None).await, None);
         assert_eq!(read(blobs, "a/none", Some(0..=1)).await, None);
+        // Удалённого нет; удалить ещё раз — не ошибка.
+        blobs.delete("a/b").await.unwrap();
+        blobs.delete("a/b").await.unwrap();
+        assert_eq!(read(blobs, "a/b", None).await, None);
     }
 
     /// Пример подписи GET из документации AWS SigV4 (examplebucket, test.txt):

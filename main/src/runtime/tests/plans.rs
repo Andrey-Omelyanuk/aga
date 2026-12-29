@@ -523,10 +523,10 @@ async fn agent_sees_only_titles_of_open_plans_from_other_chats_and_no_closed_one
 }
 
 #[tokio::test]
-async fn closing_chat_does_not_close_its_plans() {
+async fn archiving_chat_does_not_close_its_plans() {
     let s = fixture("Готово").await;
     s.payment_plan().await;
-    s.chat.close_chat(s.chat_id).await.unwrap();
+    s.chat.archive_chat(s.chat_id, s.alice).await.unwrap();
     let plan = s.only_plan().await;
     assert_eq!(plan.row.state, PlanState::Open);
     assert_eq!(plan.items[0].chat_id, Some(s.chat_id));

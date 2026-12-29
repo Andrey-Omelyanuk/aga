@@ -4,8 +4,7 @@
 //! (`owner_id`); здесь же `closed_at`. Станции у сессии нет: `POST
 //! /sessions` с `project_id` (член команды проекта или суперпользователь, иначе
 //! 403) создаёт чат и ничего не занимает и не разворачивает — станцию под
-//! работу выбирает агент. Закрытие (`close_session`, только владелец или
-//! суперпользователь локального режима) закрывает чат.
+//! работу выбирает агент. Архив, возврат и удаление — `archive.rs`.
 //! Проект чата, в том числе нити, — `Chat::project_id` (у корня — из сессии).
 //!
 //! # Закрытый чат — в проекте кластера
@@ -15,7 +14,7 @@
 //! закрытый чат был корневым чатом без сессии; `adopt_private_chats` переносит
 //! такие в проект кластера.
 
-use super::chats::add_participant;
+use super::members::add_member;
 use super::*;
 
 impl ChatStore {
@@ -68,30 +67,21 @@ impl ChatStore {
         Ok(chat_id)
     }
 
-    /// Закрыть сессию. Только владелец сессии (или суперпользователь
-    /// локального режима).
-    pub async fn close_session(&self, chat_id: i64, by_user_id: i64) -> Result<(), SessionError> {
-        self.get_chat(chat_id)
-            .await?
-            .ok_or(SessionError::NotFound)?;
-        let is_super = self.is_super_user(by_user_id).await?;
-        let is_owner = self.is_owner(chat_id, by_user_id).await?;
-        if !is_super && !is_owner {
-            return Err(SessionError::Forbidden);
-        }
-        self.close_chat(chat_id).await?;
-        Ok(())
-    }
-
-    /// Чат проекта для уведомлений: первый открытый по id. В закрытом никто
-    /// не ответит — ни человек, ни агент.
-    pub async fn first_project_chat(&self, project_id: i64) -> Result<Option<i64>, sqlx::Error> {
+    /// Открытые чаты проекта для уведомлений от имени пользователя: сначала те, что
+    /// есть у него в списке. В архивном никто не ответит — ни человек, ни агент.
+    pub async fn open_project_chats(
+        &self,
+        project_id: i64,
+        user_id: i64,
+    ) -> Result<Vec<i64>, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT s.chat_id FROM sessions s JOIN chats c ON c.id = s.chat_id \
-             WHERE s.project_id = ? AND c.state = 'OPEN' ORDER BY s.chat_id LIMIT 1",
+             LEFT JOIN chat_members m ON m.chat_id = c.id AND m.user_id = ? \
+             WHERE s.project_id = ? AND c.state = 'OPEN' ORDER BY m.user_id IS NULL, s.chat_id",
         )
+        .bind(user_id)
         .bind(project_id)
-        .fetch_optional(&self.pool)
+        .fetch_all(&self.pool)
         .await
     }
 }
@@ -115,6 +105,6 @@ async fn insert_root_chat(
         .bind(chat_id)
         .execute(&mut **tx)
         .await?;
-    add_participant(&mut **tx, chat_id, created_by_id).await?;
+    add_member(tx, chat_id, created_by_id).await?;
     Ok(chat_id)
 }

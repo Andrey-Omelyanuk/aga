@@ -11,8 +11,8 @@
 ```mermaid
 erDiagram
     chat_users ||--o{ chats : "создал"
-    chat_users ||--o{ chat_participants : "участвует"
-    chats ||--o{ chat_participants : "участники"
+    chat_users ||--o{ chat_members : "участвует"
+    chats ||--o{ chat_members : "участники корневого чата"
     chats ||..o{ chats : "нити (parent_id)"
     chats ||--o{ messages : "сообщения"
     chat_users ||..o{ messages : "автор"
@@ -46,7 +46,7 @@ erDiagram
         integer created_by_id FK
         datetime created_at
         datetime updated_at
-        text state "OPEN, CLOSED"
+        text state "OPEN, CLOSED (в архиве)"
     }
 
     sessions {
@@ -58,9 +58,10 @@ erDiagram
         datetime closed_at
     }
 
-    chat_participants {
+    chat_members {
         integer chat_id PK, FK
-        integer chat_user_id PK, FK
+        integer user_id PK, FK
+        boolean pinned "закрепил у себя"
     }
 
     messages {

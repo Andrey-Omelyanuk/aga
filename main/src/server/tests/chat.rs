@@ -368,11 +368,11 @@ async fn chat_lifecycle_events_reach_common_channel() {
     state.centrifuge = centrifuge_at(api_url);
     let alice = alice(&state);
     let team = alice.team().await;
-    let closed = alice.chat_in(team).await;
-    let (status, _) = alice
-        .post(format!("/chats/{closed}/close"), json!({}))
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    let archived = alice.chat_in(team).await;
+    for action in ["archive", "restore"] {
+        let uri = format!("/chats/{archived}/{action}");
+        assert_eq!(alice.post(uri, json!({})).await.0, StatusCode::OK);
+    }
 
     let ended = alice.chat_in(team).await;
     let (_, body) = alice.say(ended, "отчёт").await;
@@ -394,11 +394,12 @@ async fn chat_lifecycle_events_reach_common_channel() {
     assert_eq!(
         actions,
         [
-            ("session_opened", closed),
-            ("session_closed", closed),
+            ("session_opened", archived),
+            ("session_archived", archived),
+            ("session_restored", archived),
             ("session_opened", ended),
             ("thread_started", ended),
-            ("session_closed", ended),
+            ("session_archived", ended),
         ]
     );
 }
@@ -452,7 +453,7 @@ async fn chat_list_shows_question_work_and_unread_until_read() {
     let detail = parse(&body);
     assert_eq!(detail["messages"][0]["pending_question"], true);
     assert_eq!(detail["working"][0]["name"], "bob");
-    assert_eq!(detail["can_write"], true);
+    assert_eq!(detail["read_only"], Value::Null);
 
     // Прочитали, ответили на вопрос, прогон закончился.
     let (status, _) = alice

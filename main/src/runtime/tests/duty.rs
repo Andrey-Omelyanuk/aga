@@ -121,6 +121,7 @@ async fn reply_to_file_of_bot_goes_to_that_bot_not_to_duty() {
     let s = fixture("Готово").await;
     s.duty_bot("duty").await;
     let editor = s.team_bot("editor", "Монтаж").await;
+    s.chat.ensure_member(s.chat_id, editor).await.unwrap();
     let video = with_file(&s, editor, true).await;
     let remark = s.reply(s.bob, video.id, "0:07 — темно").await;
     assert_eq!(s.called_by(remark.id).await, [editor]);
@@ -151,12 +152,35 @@ async fn duty_bot_does_not_answer_in_thread() {
 }
 
 #[tokio::test]
-async fn duty_bot_does_not_answer_message_that_closed_chat() {
+async fn duty_bot_answers_in_chat_it_was_not_invited_to() {
+    let s = fixture("Готово").await;
+    let duty = s.duty_bot("duty").await;
+    assert!(!s.chat.is_member(s.chat_id, duty).await.unwrap());
+    let msg = s.say(s.alice, "Что с входом?").await;
+    assert!(s.handle(msg.id).await);
+    assert_eq!(s.last().await.author_id, duty);
+    // Раз ответил — он в чате: его видно среди участников.
+    assert!(s.chat.is_member(s.chat_id, duty).await.unwrap());
+}
+
+#[tokio::test]
+async fn mention_of_person_outside_project_teams_leaves_message_to_duty_bot() {
+    let s = fixture("Готово").await;
+    let duty = s.duty_bot("duty").await;
+    let stranger = s.chat.create_bot("stranger").await.unwrap();
+    let agent = agent_spec(stranger);
+    s.platform.create_agent(&agent).await.unwrap();
+    let msg = s.say(s.alice, "@stranger глянь").await;
+    assert_eq!(s.called_by(msg.id).await, [duty]);
+}
+
+#[tokio::test]
+async fn duty_bot_does_not_answer_message_that_archived_chat() {
     let s = fixture("Готово").await;
     s.duty_bot("duty").await;
     let msg = s.say(s.alice, "#конец").await;
-    // Сервер закрывает чат раньше, чем событие дойдёт до рантайма.
-    s.chat.close_session(s.chat_id, s.alice).await.unwrap();
+    // Сервер убирает чат в архив раньше, чем событие дойдёт до рантайма.
+    s.chat.archive_chat(s.chat_id, s.alice).await.unwrap();
     assert!(!s.handle(msg.id).await);
 }
 

@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS chats (
     created_by_id INTEGER NOT NULL REFERENCES chat_users(id),
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- 'CLOSED' — в архиве: так называлось закрытие, и прежние закрытые чаты
+    -- оказались в архиве без переноса.
     state TEXT NOT NULL DEFAULT 'OPEN'
 );
 CREATE INDEX IF NOT EXISTS idx_chats_root ON chats(root_id);
@@ -52,10 +54,16 @@ CREATE TABLE IF NOT EXISTS sessions (
     closed_at DATETIME
 );
 
-CREATE TABLE IF NOT EXISTS chat_participants (
+-- Участники корневого чата: автор, позванные и те, кто в нём писал. У них чат в
+-- списке; нити своих участников не имеют. Таблицей с новым именем, а не прежней
+-- `chat_participants`: в той были только авторы и агенты, и по пустоте этой видно,
+-- что чат прежней версии ещё не перенесён (`ChatStore::adopt_members`).
+CREATE TABLE IF NOT EXISTS chat_members (
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-    chat_user_id INTEGER NOT NULL REFERENCES chat_users(id),
-    PRIMARY KEY (chat_id, chat_user_id)
+    user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    -- Закрепил у себя; вышел из чата — закрепление пропало вместе со строкой.
+    pinned INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -287,7 +295,7 @@ CREATE TABLE IF NOT EXISTS publications (
 );
 
 -- Планы проекта (platform/plans.rs). Чат и сообщение, откуда пункт или правка, —
--- id без внешнего ключа: чат удалят, а план останется.
+-- id без внешнего ключа: чат удаляют, а план остаётся.
 CREATE TABLE IF NOT EXISTS plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER NOT NULL,

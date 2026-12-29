@@ -1,21 +1,22 @@
 use super::*;
 
 /// Чат с проектом: проект знает только сессия корневого чата. Закрыт ли чат —
-/// то же условие, что в `db::PRIVATE_CHATS`.
+/// то же условие, что в `db::PRIVATE_CHATS`. Заморожен — пока его автора нет ни в
+/// одной команде проекта: вернули — разморозился сам, хранить нечего. У проекта
+/// кластера команд нет, а админу они не нужны: их чаты не замораживаются.
 const SELECT_CHAT: &str = "SELECT c.*, s.project_id, \
      (s.project_id IS NULL OR s.project_id IN (SELECT project_id FROM cluster_project)) \
-     AS is_private \
+     AS is_private, \
+     (EXISTS (SELECT 1 FROM project_teams t WHERE t.project_id = s.project_id) \
+      AND NOT EXISTS (SELECT 1 FROM project_teams t \
+                      JOIN team_members m ON m.team_id = t.team_id \
+                      WHERE t.project_id = s.project_id AND m.user_id = s.owner_id) \
+      AND NOT EXISTS (SELECT 1 FROM chat_users u \
+                      WHERE u.id = s.owner_id AND u.is_super_user)) \
+     AS frozen \
      FROM chats c LEFT JOIN sessions s ON s.chat_id = c.root_id";
 
 impl ChatStore {
-    pub async fn is_owner(&self, chat_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
-        let owner: Option<i64> = sqlx::query_scalar("SELECT created_by_id FROM chats WHERE id = ?")
-            .bind(chat_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(owner == Some(user_id))
-    }
-
     pub async fn get_chat(&self, id: i64) -> Result<Option<Chat>, sqlx::Error> {
         sqlx::query_as(&format!("{SELECT_CHAT} WHERE c.id = ?"))
             .bind(id)
@@ -23,13 +24,14 @@ impl ChatStore {
             .await
     }
 
-    /// Все корневые чаты, вместе с закрытыми: кому какие показать, решает
-    /// вызывающий (`access::can_read`). Нити (дочерние чаты) живут внутри
-    /// родителя, свёрнутые у сообщения.
-    pub async fn list_chats(&self) -> Result<Vec<Chat>, sqlx::Error> {
+    /// Корневые чаты пользователя: свои и те, куда его позвали. Нити (дочерние
+    /// чаты) живут внутри родителя, свёрнутые у сообщения.
+    pub async fn list_chats(&self, user_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
         sqlx::query_as(&format!(
-            "{SELECT_CHAT} WHERE c.root_id = c.id ORDER BY c.updated_at DESC"
+            "{SELECT_CHAT} WHERE c.id IN (SELECT chat_id FROM chat_members WHERE user_id = ?) \
+             ORDER BY c.updated_at DESC"
         ))
+        .bind(user_id)
         .fetch_all(&self.pool)
         .await
     }
@@ -52,50 +54,4 @@ impl ChatStore {
             _ => true,
         }
     }
-
-    /// Добавить участника, если его ещё нет.
-    pub async fn ensure_participant(&self, chat_id: i64, user_id: i64) -> Result<(), sqlx::Error> {
-        add_participant(&self.pool, chat_id, user_id).await
-    }
-
-    pub async fn list_participants(&self, chat_id: i64) -> Result<Vec<ChatUser>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT u.* FROM chat_participants p JOIN chat_users u ON u.id = p.chat_user_id \
-             WHERE p.chat_id = ? ORDER BY u.id",
-        )
-        .bind(chat_id)
-        .fetch_all(&self.pool)
-        .await
-    }
-
-    /// Закрыть чат: корневой — вместе с нитями и своей сессией, нить — одну.
-    pub async fn close_chat(&self, chat_id: i64) -> Result<(), sqlx::Error> {
-        // У корневого чата `root_id` — он сам, у нити — чужой.
-        sqlx::query("UPDATE chats SET state = 'CLOSED' WHERE id = ? OR root_id = ?")
-            .bind(chat_id)
-            .bind(chat_id)
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
-            "UPDATE sessions SET closed_at = CURRENT_TIMESTAMP \
-             WHERE chat_id = ? AND closed_at IS NULL",
-        )
-        .bind(chat_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-}
-
-pub(super) async fn add_participant(
-    db: impl sqlx::SqliteExecutor<'_>,
-    chat_id: i64,
-    user_id: i64,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT OR IGNORE INTO chat_participants (chat_id, chat_user_id) VALUES (?, ?)")
-        .bind(chat_id)
-        .bind(user_id)
-        .execute(db)
-        .await?;
-    Ok(())
 }

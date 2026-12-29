@@ -6,15 +6,16 @@
 //!
 //! Строка `GET /chats` несёт `last_message` (последняя реплика; шаги агента не
 //! в счёт), `unread`, `pending_question` и `working` (имена пользователей, чьи
-//! агенты работают) — всё вместе с нитями корня; деталь — `can_write`,
-//! `working` чата и каждой нити и `pending_question` у сообщения с вопросом без
-//! ответа.
+//! агенты работают) — всё вместе с нитями корня — и `pinned` (закреплён у
+//! смотрящего); деталь — `read_only` (почему он не пишет в чат; нет — пишет),
+//! `invitable` (кого может позвать), `working` чата и каждой нити и
+//! `pending_question` у сообщения с вопросом без ответа.
 //!
 //! - `POST /chats/:id/read {message_id}` — прочитано до сообщения
 //!   включительно (отметка на пользователя и корневой чат, назад не
-//!   двигается). Считаются только чаты, где пользователь участвует или
-//!   которые открывал; своё сообщение прочитано сразу, а написанное его
-//!   агентом — нет, шаги не считаются.
+//!   двигается). Считаются только чаты, где пользователь участвует; своё
+//!   сообщение прочитано сразу, а написанное его агентом — нет, шаги не
+//!   считаются. Приглашение отметку стирает: чат, куда позвали, непрочитан.
 //! - Чат без названия получает его из первого сообщения. Время активности
 //!   (`updated_at`) двигает и сообщение в нити.
 //! - Прогон агента отмечен в `agent_runs` от начала до конца (и при панике);
@@ -132,26 +133,20 @@ impl ChatStore {
             .collect())
     }
 
-    /// Сколько непрочитанных реплик у пользователя в корневых чатах. Считаются
-    /// чаты, которые он открывал или в которых участвует: чужие чаты видны
-    /// всем, но внимания не требуют. Свои реплики прочитаны, а написанные его
-    /// агентом — нет.
+    /// Сколько непрочитанных реплик у пользователя в его корневых чатах. Свои
+    /// реплики прочитаны, а написанные его агентом — нет.
     pub async fn unread_counts(&self, user_id: i64) -> Result<HashMap<i64, i64>, sqlx::Error> {
         let rows: Vec<(i64, i64)> = sqlx::query_as(
             "SELECT c.root_id, COUNT(*) \
              FROM messages m JOIN chats c ON c.id = m.chat_id \
-             LEFT JOIN chat_reads r ON r.chat_id = c.root_id AND r.user_id = ? \
-             WHERE m.kind != ? AND NOT (m.author_id = ? AND m.origin = 'user') \
+             JOIN chat_members p ON p.chat_id = c.root_id AND p.user_id = ?1 \
+             LEFT JOIN chat_reads r ON r.chat_id = c.root_id AND r.user_id = ?1 \
+             WHERE m.kind != ?2 AND NOT (m.author_id = ?1 AND m.origin = 'user') \
                AND m.id > COALESCE(r.message_id, 0) \
-               AND (r.chat_id IS NOT NULL OR EXISTS ( \
-                    SELECT 1 FROM chat_participants p \
-                    WHERE p.chat_id = c.root_id AND p.chat_user_id = ?)) \
              GROUP BY c.root_id",
         )
         .bind(user_id)
         .bind(KIND_STEP)
-        .bind(user_id)
-        .bind(user_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().collect())

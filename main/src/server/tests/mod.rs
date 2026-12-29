@@ -10,6 +10,7 @@ use tower::ServiceExt;
 
 mod agents;
 mod apps;
+mod archive;
 mod attachments;
 mod capabilities;
 mod chat;
@@ -28,6 +29,7 @@ mod plans;
 mod private_chat;
 mod projects;
 mod router;
+mod shared_chats;
 mod sso;
 mod teams;
 mod users;

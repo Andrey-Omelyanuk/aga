@@ -161,25 +161,14 @@ async fn plan_change_is_announced_to_every_chat_that_shows_it() {
     assert_eq!(*events, [("common".to_string(), expected)]);
 }
 
-/// Удалить чат API пока не умеет, но план на него не рассчитывает.
-async fn delete_chat(state: &AppState, chat: i64) {
-    let pool = state.chat_store.pool();
-    for sql in [
-        "DELETE FROM chat_participants WHERE chat_id = ?",
-        "DELETE FROM messages WHERE chat_id = ?",
-        "DELETE FROM sessions WHERE chat_id = ?",
-        "DELETE FROM chats WHERE id = ?",
-    ] {
-        sqlx::query(sql).bind(chat).execute(pool).await.unwrap();
-    }
-}
-
 #[tokio::test]
 async fn plan_stays_when_chat_where_it_was_created_is_deleted() {
     let state = test_state(true).await;
     let (_, chat, plan) = project_with_plan(&state).await;
-    delete_chat(&state, chat).await;
     let alice = alice(&state);
+    let uri = format!("/chats/{chat}");
+    alice.post(format!("{uri}/archive"), json!({})).await;
+    assert_eq!(alice.delete(uri).await.0, StatusCode::OK);
     let listed = plans(&alice, "").await.remove(0);
     assert_eq!(listed["id"], plan);
     // Кто попросил, видно и без чата; ссылки на него нет.

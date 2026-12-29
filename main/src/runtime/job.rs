@@ -80,9 +80,10 @@ impl AgentRuntime {
         .with_note(note)
         .with_keep_going(self.keep_going(job.author_id));
 
+        // Дежурного в чат не звали: раз он отвечает, он в нём участник.
         let _ = self
             .chat_store
-            .ensure_participant(job.chat_id, job.author_id)
+            .ensure_member(job.chat_id, job.author_id)
             .await;
 
         let (tx, poster) = self.step_poster(job);
@@ -351,7 +352,7 @@ impl AgentRuntime {
                         ))
                     }
                     Ok(None) => Err(format!(
-                        "нить не начата: чат закрыт или достигнута глубина нитей ({})",
+                        "нить не начата: чат в архиве или заморожен либо достигнута глубина нитей ({})",
                         crate::chat::max_chat_level()
                     )),
                     Err(e) => Err(e.to_string()),

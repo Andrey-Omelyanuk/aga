@@ -323,8 +323,12 @@ pub fn create_router(state: AppState) -> Router {
         .route("/users/:id/password", post(chat::set_user_password))
         .route("/connection-jwt/", get(chat::connection_jwt))
         .route("/chats", get(chat::list_chats))
-        .route("/chats/:id", get(chat::get_chat))
-        .route("/chats/:id/close", post(chat::close_chat))
+        .route("/chats/:id", get(chat::get_chat).delete(chat::delete_chat))
+        .route("/chats/:id/archive", post(chat::archive_chat))
+        .route("/chats/:id/restore", post(chat::restore_chat))
+        .route("/chats/:id/pin", post(chat::pin_chat))
+        .route("/chats/:id/members", post(chat::invite_member))
+        .route("/chats/:id/members/:user_id", delete(chat::remove_member))
         .route("/chats/:id/read", post(chat::mark_chat_read))
         // Сессия — чат проекта; станцию под работу занимает агент. В проекте
         // кластера — закрытый чат суперпользователя с суперадмином.

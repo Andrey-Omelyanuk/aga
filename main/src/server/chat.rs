@@ -2,7 +2,20 @@
 //! Centrifugo, чаты, сообщения и команды, нити.
 //!
 //! Чат в хендлер попадает через `visible_chat`: закрытого чата для участника нет
-//! (404) — ни страницы, ни сообщений, ни отметки о прочтении.
+//! (404) — ни страницы, ни сообщений, ни отметки о прочтении. Чужой чат проекта
+//! так открывается: в списке его нет, но ссылка на него работает.
+//!
+//! # Чат целиком: участники, закрепление, архив
+//!
+//! Роуты — только корневого чата, нить — 404:
+//!
+//! - `POST /chats/:id/members {user_id}` — позвать; может любой, кто пишет в чате,
+//!   и только того, кто есть в `invitable` детали чата (иначе 409);
+//! - `DELETE /chats/:id/members/:user_id` — выйти самому или убрать позванного
+//!   (владелец чата); автор остаётся в своём чате (409);
+//! - `POST /chats/:id/pin {pinned}` — закрепить у себя; чата нет в списке — 404;
+//! - `POST /chats/:id/archive`, `POST /chats/:id/restore`, `DELETE /chats/:id` —
+//!   владелец или админ; удаляется только чат из архива (`chat/archive.rs`).
 
 use axum::{
     extract::{Path, State},
@@ -14,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::projects::{refuse_frozen, visible_project};
 use super::{can_write, can_write_project, ActiveUser, Admin, AppError, AppState, Found, User};
-use crate::access::can_read;
+use crate::access::{can_read, read_only, ReadOnly};
 use crate::auth::hash_password;
 use crate::chat::{
     parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, NewMessage, SessionError,
@@ -205,6 +218,16 @@ pub(super) async fn visible_chat(
     Ok(chat)
 }
 
+/// Корневой чат, который пользователь видит: действия с чатом целиком — не для
+/// нитей.
+async fn root_chat(state: &AppState, id: i64, user_id: i64) -> Result<Chat, AppError> {
+    let chat = visible_chat(state, id, user_id).await?;
+    if chat.id != chat.root_id {
+        return Err(StatusCode::NOT_FOUND.into());
+    }
+    Ok(chat)
+}
+
 /// Строка списка чатов: чат и то, по чему его узнают, не открывая. Нити
 /// учтены в корне — своих строк у них нет.
 #[derive(Serialize)]
@@ -217,20 +240,24 @@ pub struct ChatListItem {
     pending_question: bool,
     /// Имена тех, чьи агенты сейчас работают в чате или его нитях.
     working: Vec<String>,
+    /// Закреплён у смотрящего.
+    pinned: bool,
 }
 
+/// Чаты пользователя: свои и те, куда его позвали. Чужих нет даже у админа.
 pub(super) async fn list_chats(
     User(user_id): User,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ChatListItem>>, AppError> {
     let mut chats = Vec::new();
-    for chat in state.chat_store.list_chats().await? {
+    for chat in state.chat_store.list_chats(user_id).await? {
         if can_read(&state.chat_store, &chat, user_id).await {
             chats.push(chat);
         }
     }
     let mut last = state.chat_store.last_messages().await?;
     let unread = state.chat_store.unread_counts(user_id).await?;
+    let pinned = state.chat_store.pinned_chats(user_id).await?;
     let activity = Activity::load(&state).await?;
     let roots = state.chat_store.open_chat_roots().await?;
     let pending: HashSet<i64> = activity
@@ -255,6 +282,7 @@ pub(super) async fn list_chats(
                 unread: unread.get(&chat.id).copied().unwrap_or(0),
                 pending_question: pending.contains(&chat.id),
                 working: working.remove(&chat.id).unwrap_or_default(),
+                pinned: pinned.contains(&chat.id),
                 chat,
             })
             .collect(),
@@ -311,14 +339,19 @@ pub(super) async fn mark_chat_read(
 pub struct ChatDetail {
     chat: Chat,
     messages: Vec<MessageView>,
+    /// Участники корневого чата: у нитей они те же.
     participants: Vec<ChatUser>,
     threads: Vec<ChatDetail>,
     /// Пользователи, чьи агенты сейчас работают в чате.
     working: Vec<ChatUser>,
-    /// Может ли смотрящий писать в чат — только у самого чата, не у нитей.
+    /// Почему смотрящий не может писать в чат; нет — может. Только у самого чата,
+    /// не у нитей, как и всё ниже.
     #[serde(skip_serializing_if = "Option::is_none")]
-    can_write: Option<bool>,
-    /// Имя дежурного, который ответит смотрящему без обращения, — у самого чата.
+    read_only: Option<ReadOnly>,
+    /// Кого смотрящий может позвать в чат: их в нём ещё нет.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    invitable: Vec<ChatUser>,
+    /// Имя дежурного, который ответит смотрящему без обращения.
     #[serde(skip_serializing_if = "Option::is_none")]
     duty: Option<String>,
 }
@@ -339,11 +372,12 @@ pub(super) async fn get_chat(
 ) -> Result<Json<ChatDetail>, AppError> {
     let chat = visible_chat(&state, id, user_id).await?;
     let activity = Activity::load(&state).await?;
-    let mut detail = chat_detail(&state, &activity, chat).await?;
-    let writes = can_write(&state, id, user_id).await;
-    detail.can_write = Some(writes);
-    if writes {
-        let (chats, platform) = (&state.chat_store, &state.platform);
+    let (chats, platform) = (&state.chat_store, &state.platform);
+    let members = chats.list_members(chat.root_id).await?;
+    let mut detail = chat_detail(&state, &activity, &members, chat).await?;
+    detail.read_only = read_only(chats, platform, &detail.chat, user_id).await?;
+    if detail.read_only.is_none() {
+        detail.invitable = chats.invitable(&detail.chat).await?;
         let duty = crate::access::duty_agent(chats, platform, &detail.chat, user_id).await;
         if let Some(agent) = duty {
             detail.duty = Some(chats.user_name(agent.user_id).await?);
@@ -355,11 +389,12 @@ pub(super) async fn get_chat(
 async fn chat_detail(
     state: &AppState,
     activity: &Activity,
+    members: &[ChatUser],
     chat: Chat,
 ) -> Result<ChatDetail, AppError> {
     let mut threads = Vec::new();
     for thread in state.chat_store.list_threads(chat.id).await? {
-        threads.push(Box::pin(chat_detail(state, activity, thread)).await?);
+        threads.push(Box::pin(chat_detail(state, activity, members, thread)).await?);
     }
     let messages = state.chat_store.list_messages(chat.id).await?;
     let working = activity.working.iter().filter(|(id, _)| *id == chat.id);
@@ -371,10 +406,11 @@ async fn chat_detail(
                 message,
             })
             .collect(),
-        participants: state.chat_store.list_participants(chat.id).await?,
+        participants: members.to_vec(),
         threads,
         working: working.map(|(_, user)| user.clone()).collect(),
-        can_write: None,
+        read_only: None,
+        invitable: Vec::new(),
         duty: None,
         chat,
     })
@@ -414,7 +450,7 @@ pub(super) async fn open_session(
         .await?;
     if let Some(agent) = superadmin {
         let chats = &state.chat_store;
-        chats.ensure_participant(chat.id, agent.user_id).await?;
+        chats.ensure_member(chat.id, agent.user_id).await?;
     }
     let events = &state.centrifuge;
     events
@@ -423,17 +459,122 @@ pub(super) async fn open_session(
     Ok(Json(chat))
 }
 
-/// Закрыть чат: только владелец или глобальный админ (иначе 403).
-pub(super) async fn close_chat(
+/// Убрать чат в архив: владелец или глобальный админ (иначе 403).
+pub(super) async fn archive_chat(
     ActiveUser(user_id): ActiveUser,
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<StatusCode, AppError> {
-    visible_chat(&state, id, user_id).await?;
-    state.chat_store.close_session(id, user_id).await?;
+    root_chat(&state, id, user_id).await?;
+    state.chat_store.archive_chat(id, user_id).await?;
+    changed(&state, "session_archived", id).await
+}
+
+/// Вернуть чат из архива: владелец или глобальный админ (иначе 403).
+pub(super) async fn restore_chat(
+    ActiveUser(user_id): ActiveUser,
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, AppError> {
+    root_chat(&state, id, user_id).await?;
+    state.chat_store.restore_chat(id, user_id).await?;
+    changed(&state, "session_restored", id).await
+}
+
+/// Удалить чат из архива навсегда: владелец или глобальный админ (иначе 403). В
+/// замороженном проекте — 409: его только читают.
+pub(super) async fn delete_chat(
+    ActiveUser(user_id): ActiveUser,
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, AppError> {
+    let chat = root_chat(&state, id, user_id).await?;
+    if let Some(project) = chat.project_id {
+        refuse_frozen(&state.platform.get_project(project).await.found()?)?;
+    }
+    let blobs = state.chat_store.delete_chat(id, user_id).await?;
+    state.centrifuge.publish_deleted(&chat).await;
+    // Файлы уже не открыть: их адресов в БД нет. Сбой хранилища оставит в нём
+    // только мусор, и чат из-за этого удалённым быть не перестаёт.
+    for key in blobs {
+        if let Err(e) = state.files.delete(&key).await {
+            tracing::warn!("файлы удалённого чата {id} остались в хранилище: {e}");
+            break;
+        }
+    }
+    Ok(StatusCode::OK)
+}
+
+#[derive(Deserialize)]
+pub struct InviteRequest {
+    pub user_id: i64,
+}
+
+/// Позвать в чат — тот, кто сам в нём пишет (иначе 403).
+pub(super) async fn invite_member(
+    User(user_id): User,
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(payload): Json<InviteRequest>,
+) -> Result<StatusCode, AppError> {
+    let chat = root_chat(&state, id, user_id).await?;
+    if !can_write(&state, id, user_id).await {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    if !state.chat_store.invite(&chat, payload.user_id).await? {
+        let reason = match chat.is_private {
+            true => "в чат проекта кластера зовут только админов",
+            false => "позвать можно только члена команды проекта: сначала его добавляют туда",
+        };
+        return Err(AppError::Text(StatusCode::CONFLICT, reason.into()));
+    }
+    changed(&state, "members_changed", id).await
+}
+
+/// Выйти из чата самому или, если чат свой, убрать позванного (иначе 403).
+pub(super) async fn remove_member(
+    ActiveUser(user_id): ActiveUser,
+    Path((id, member)): Path<(i64, i64)>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, AppError> {
+    let chat = root_chat(&state, id, user_id).await?;
+    let own = chat.created_by_id == user_id && !chat.frozen;
+    if member != user_id && !own {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    if member == chat.created_by_id {
+        let reason = "автор остаётся в своём чате: ненужный чат убирают в архив".to_string();
+        return Err(AppError::Text(StatusCode::CONFLICT, reason));
+    }
+    state.chat_store.remove_member(id, member).await?;
+    changed(&state, "members_changed", id).await
+}
+
+#[derive(Deserialize)]
+pub struct PinRequest {
+    pub pinned: bool,
+}
+
+/// Закрепить чат у себя или открепить. События нет: другим это не видно.
+pub(super) async fn pin_chat(
+    ActiveUser(user_id): ActiveUser,
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(payload): Json<PinRequest>,
+) -> Result<StatusCode, AppError> {
+    let chats = &state.chat_store;
+    chats
+        .set_pinned(id, user_id, payload.pinned)
+        .await
+        .found()?;
+    Ok(StatusCode::OK)
+}
+
+/// В чате изменилось что-то кроме сообщений: сказать об этом открытым страницам.
+async fn changed(state: &AppState, action: &str, chat_id: i64) -> Result<StatusCode, AppError> {
     let events = &state.centrifuge;
     events
-        .publish_lifecycle(&state.chat_store, "session_closed", id)
+        .publish_lifecycle(&state.chat_store, action, chat_id)
         .await;
     Ok(StatusCode::OK)
 }
@@ -476,9 +617,9 @@ pub(super) async fn send_message(
     let sent = state.chat_store.send_message(chat_id, user_id, new).await?;
     let message = sent.ok_or(StatusCode::BAD_REQUEST)?;
     // Команда — обычное сообщение с дополнительной реакцией: чужой чат `#end`
-    // не закрывает, но сообщением остаётся.
-    let closed = parse_command(&payload.body) == Some(ChatCommand::End)
-        && match state.chat_store.close_session(chat_id, user_id).await {
+    // в архив не убирает, но сообщением остаётся.
+    let archived = parse_command(&payload.body) == Some(ChatCommand::End)
+        && match state.chat_store.archive_chat(chat_id, user_id).await {
             Ok(()) => true,
             Err(SessionError::Forbidden) => false,
             Err(e) => return Err(AppError::internal(e)),
@@ -487,9 +628,9 @@ pub(super) async fn send_message(
     // (`aga agent`) сам решает, запускать ли агента по привязке к автору.
     let events = &state.centrifuge;
     events.publish_message(&state.chat_store, &message).await;
-    if closed {
+    if archived {
         events
-            .publish_lifecycle(&state.chat_store, "session_closed", chat_id)
+            .publish_lifecycle(&state.chat_store, "session_archived", chat_id)
             .await;
     }
     Ok(Json(SendMessageResponse { message }))

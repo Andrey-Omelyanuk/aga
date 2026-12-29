@@ -97,7 +97,7 @@ mod tests {
         let ordinary = chats.open_session(app, None, boss).await.unwrap().id;
         let open = chats.open_chat_without_project(boss).await.unwrap();
         let closed = chats.open_chat_without_project(boss).await.unwrap();
-        chats.close_chat(closed).await.unwrap();
+        chats.archive_chat(closed, boss).await.unwrap();
         // Закрыты они и до переноса: сервер мог ещё не подняться.
         assert!(chats.is_private(open).await);
 
@@ -112,8 +112,7 @@ mod tests {
             assert_eq!(chat.state, state);
             assert_eq!(chat.is_private, project == id);
         }
-        // Владелец прежний: закрыть свой чат он может по-прежнему.
-        assert!(chats.is_owner(open, boss).await.unwrap());
-        chats.close_session(open, boss).await.unwrap();
+        // Владелец прежний: чатом он распоряжается по-прежнему.
+        chats.archive_chat(open, boss).await.unwrap();
     }
 }

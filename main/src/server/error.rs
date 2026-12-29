@@ -114,6 +114,7 @@ impl From<SessionError> for AppError {
         match e {
             SessionError::NotFound => StatusCode::NOT_FOUND.into(),
             SessionError::Forbidden => StatusCode::FORBIDDEN.into(),
+            SessionError::NotArchived => Self::Text(StatusCode::CONFLICT, e.to_string()),
             SessionError::Db(e) => Self::internal(e),
         }
     }

@@ -20,15 +20,16 @@
 
 use std::collections::HashMap;
 
-use super::chats::add_participant;
 use super::files::{attach_uploads, copy_files};
+use super::members::join_by_message;
 use super::*;
 
 impl ChatStore {
-    /// Отправить сообщение: обычное, ответ, шаг агента. Чат закрыт, его нет,
-    /// нить заполнена или нет загруженного файла — None. Сообщение и его файлы
-    /// появляются вместе: по событию или догрузке рантайм запускает агента
-    /// сразу, и файлов, пришедших позже, агент уже не увидел бы.
+    /// Отправить сообщение: обычное, ответ, шаг агента. Чат в архиве или заморожен,
+    /// его нет, нить заполнена или нет загруженного файла — None. Сообщение, его
+    /// файлы и те, кого оно позвало в чат, появляются вместе: по событию или
+    /// догрузке рантайм запускает агента сразу, и того, что пришло позже, он уже не
+    /// увидел бы.
     pub async fn send_message(
         &self,
         chat_id: i64,
@@ -39,7 +40,7 @@ impl ChatStore {
         let Some(chat) = self.get_chat(chat_id).await? else {
             return Ok(None);
         };
-        if chat.state != "OPEN" || self.thread_full(&chat).await? {
+        if chat.state != "OPEN" || chat.frozen || self.thread_full(&chat).await? {
             return Ok(None);
         }
         let mut tx = self.pool.begin().await?;
@@ -51,6 +52,7 @@ impl ChatStore {
         if let Some(original) = message.files_of {
             copy_files(&mut tx, chat.root_id, original, id).await?;
         }
+        join_by_message(&mut tx, &chat, author_id, &message).await?;
         tx.commit().await?;
         self.touch(&chat).await?;
         if message.tool_call.is_none() {
@@ -224,7 +226,7 @@ impl ChatStore {
         let Some(parent) = self.get_chat(origin.chat_id).await? else {
             return Ok(None);
         };
-        if parent.state != "OPEN" || parent.level + 1 > max_chat_level() {
+        if parent.state != "OPEN" || parent.frozen || parent.level + 1 > max_chat_level() {
             return Ok(None);
         }
 
@@ -240,7 +242,6 @@ impl ChatStore {
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();
-        add_participant(&mut *tx, thread_id, author_id).await?;
         let first = NewMessage {
             body,
             hidden,
@@ -249,6 +250,7 @@ impl ChatStore {
             ..Default::default()
         };
         let first_id = insert(&mut tx, thread_id, author_id, &first).await?;
+        join_by_message(&mut tx, &parent, author_id, &first).await?;
         tx.commit().await?;
         self.touch(&parent).await?;
         let thread = self.get_chat(thread_id).await?;

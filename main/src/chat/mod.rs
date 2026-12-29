@@ -2,7 +2,9 @@
 //! и сессии. Разбита по доменам:
 //! - `types` — типы и константы;
 //! - `users` — пользователи чата;
-//! - `chats` — чаты, участники, закрытие;
+//! - `chats` — чаты: чтение, список пользователя;
+//! - `members` — участники чата: кого и как в него зовут, закрепление;
+//! - `archive` — архив, возврат и удаление чата;
 //! - `messages` — сообщения и нити;
 //! - `overview` — сводка списка чатов: последняя реплика, непрочитанное;
 //! - `sessions` — сессии (чат проекта);
@@ -16,9 +18,11 @@
 
 use sqlx::SqlitePool;
 
+mod archive;
 mod chats;
 mod commands;
 pub mod files;
+mod members;
 mod messages;
 mod overview;
 mod sessions;
@@ -50,6 +54,7 @@ impl ChatStore {
                 .insert_user("anonymous", "anonymous", true, None)
                 .await?;
         }
+        store.adopt_members().await?;
 
         Ok(store)
     }

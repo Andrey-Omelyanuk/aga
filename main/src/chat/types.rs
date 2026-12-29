@@ -120,14 +120,18 @@ pub struct Chat {
     pub created_by_id: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// `OPEN` или `CLOSED` — в архиве.
     pub state: String,
     /// Проект чата (в БД — у сессии корневого чата); None — закрытый чат прежней
     /// версии, который ещё не перенесён в проект кластера.
     pub project_id: Option<i64>,
     /// Закрытый чат — чат проекта кластера: его видят только суперпользователи
-    /// (`access::can_read`). Не путать с закрытием (`state`): оно
+    /// (`access::can_read`). Не путать с архивом (`state`): он
     /// запрещает писать, а не читать.
     pub is_private: bool,
+    /// Автора чата убрали из всех команд проекта: чат только читают, пока его не
+    /// вернут (`chats.rs`).
+    pub frozen: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -232,13 +236,15 @@ pub enum ChatCommand {
     End,
 }
 
-/// Ошибки закрытия сессии.
+/// Ошибки архива, возврата и удаления чата.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
-    #[error("сессия не найдена")]
+    #[error("чат не найден")]
     NotFound,
-    #[error("закрыть сессию может только её владелец")]
+    #[error("чатом распоряжается его владелец или админ, замороженным — только админ")]
     Forbidden,
+    #[error("удалить можно только чат из архива")]
+    NotArchived,
     #[error("база данных: {0}")]
     Db(#[from] sqlx::Error),
 }

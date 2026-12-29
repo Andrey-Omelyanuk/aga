@@ -43,7 +43,7 @@ pub fn hint(team: &[String], shortcuts: &[String]) -> String {
 }
 
 /// Расшифровка с упоминаниями и сокращениями. `into_empty` — поле ввода пустое:
-/// закрывающую чат команду ядро понимает только в начале сообщения.
+/// команду, которая убирает чат в архив, ядро понимает только в начале сообщения.
 pub fn as_typed(text: &str, known: &Known, into_empty: bool) -> String {
     if into_empty && plain(text) == "выполникомандуконец" {
         return "#конец".into();

@@ -364,3 +364,65 @@ async fn chat_not_opened_by_an_outsider_has_no_unread() {
     say(&store, chat.id, alice, "текст").await;
     assert!(store.unread_counts(ivan).await.unwrap().is_empty());
 }
+
+/// Чаты прежней версии: участников в них не вели, закрытие было навсегда.
+async fn forget_members(store: &ChatStore) {
+    let gone = sqlx::query("DELETE FROM chat_members").execute(&store.pool);
+    gone.await.unwrap();
+}
+
+#[tokio::test]
+async fn previous_chat_is_in_list_of_author_and_everyone_who_wrote_in_it() {
+    let store = chat_store().await;
+    let [alice, bob, carol, ivan] = [
+        human(&store, "alice").await,
+        human(&store, "bob").await,
+        human(&store, "carol").await,
+        human(&store, "ivan").await,
+    ];
+    let chat = store.open_session(1, Some("c"), alice).await.unwrap();
+    let empty = store.open_session(1, Some("пустой"), alice).await.unwrap();
+    let said = say(&store, chat.id, bob, "текст").await;
+    start_thread(&store, said.id, carol, "Нить", "в нити").await;
+    forget_members(&store).await;
+    assert!(store.list_chats(alice).await.unwrap().is_empty());
+
+    store.adopt_members().await.unwrap();
+    let listed = |user| {
+        let store = store.clone();
+        async move {
+            let chats = store.list_chats(user).await.unwrap();
+            let mut ids: Vec<i64> = chats.iter().map(|c| c.id).collect();
+            ids.sort();
+            ids
+        }
+    };
+    assert_eq!(listed(alice).await, [chat.id, empty.id]);
+    assert_eq!(listed(bob).await, [chat.id]);
+    assert_eq!(listed(carol).await, [chat.id]);
+    assert!(listed(ivan).await.is_empty());
+
+    // Вышедшего следующий запуск не возвращает.
+    store.remove_member(chat.id, bob).await.unwrap();
+    store.adopt_members().await.unwrap();
+    assert!(listed(bob).await.is_empty());
+}
+
+#[tokio::test]
+async fn chat_closed_before_is_restored_from_archive() {
+    let store = chat_store().await;
+    let alice = human(&store, "alice").await;
+    let chat = store.open_session(1, Some("c"), alice).await.unwrap();
+    let said = say(&store, chat.id, alice, "текст").await;
+    let (thread, _) = start_thread(&store, said.id, alice, "Нить", "в нити").await;
+    // Так чат закрывали раньше: вместе с нитями.
+    for sql in [
+        "UPDATE chats SET state = 'CLOSED'",
+        "UPDATE sessions SET closed_at = CURRENT_TIMESTAMP",
+    ] {
+        sqlx::query(sql).execute(&store.pool).await.unwrap();
+    }
+    store.restore_chat(chat.id, alice).await.unwrap();
+    say(&store, chat.id, alice, "снова").await;
+    say(&store, thread.id, alice, "и в нити").await;
+}

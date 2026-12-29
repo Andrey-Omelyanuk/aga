@@ -19,14 +19,16 @@
 //! .../secrets/:name` — только админ. Со станции — `GET/PUT/DELETE
 //! /station/env[/:name]` по доступу команды (проект — чат агента; секреты
 //! строкой `ИМЯ=***`, менять секрет нельзя). Ответ на правку — `{notice}`:
-//! `sent`, `no_chat` (нет открытого чата) или `no_agent` (никто не ответит:
+//! `sent`, `no_chat` (нет чата, куда автор правки может писать) или `no_agent`
+//! (никто не ответит:
 //! агентов-админов нет, выключены, не пишут в чат или это агент самого автора).
 //! `workstation_env.project_id` — чьё значение на станции; `GET
 //! /projects/:id/env-stations` — состояние переменных по станциям без значений
 //! (`current`/`stale`/`missing`/`deleted`/`other_project`).
 //! После изменения — `env::notify_admin_agents`: каждому агенту-админу
-//! (`agents.is_admin`) сообщение с `@его_пользователь` в чат первой сессии
-//! проекта от того, кто изменил (`origin` — user/agent); значения секретов в
+//! (`agents.is_admin`) сообщение с `@его_пользователь` от того, кто изменил
+//! (`origin` — user/agent), в чат проекта, куда он может писать
+//! (`access::notice_chat`: сначала — из его списка); значения секретов в
 //! сообщение не попадают. Перезапуск (`RuntimeStations::restart`, инструмент
 //! `restart_station` — агент-админ): `scope::station_restart_command` пишет
 //! `/etc/aga/env` (`export ИМЯ='значение'`, 0600) и в фоне зовёт `aga-restart`
@@ -76,7 +78,7 @@ pub struct VarView {
 pub enum Notice {
     /// Сообщение в чате проекта есть, и хотя бы один агент-админ на него ответит.
     Sent,
-    /// Открытых чатов у проекта нет — сообщение писать некуда.
+    /// В проекте нет чата, куда автор правки может писать.
     NoChat,
     /// Отвечать некому: агентов-админов нет, они выключены, не могут писать в
     /// чат проекта, это боты не из команд автора правки или агент его самого
@@ -105,7 +107,9 @@ async fn notify_admin_agents(
     if agents.is_empty() || project.is_cluster {
         return Ok(Notice::NoAgent);
     }
-    let Some(chat) = state.chat_store.first_project_chat(project.id).await? else {
+    let (chats, platform) = (&state.chat_store, &state.platform);
+    let chat = crate::access::notice_chat(chats, platform, project.id, actor).await?;
+    let Some(chat) = chat else {
         return Ok(Notice::NoChat);
     };
     let mut notice = Notice::NoAgent;
@@ -127,7 +131,6 @@ async fn notify_admin_agents(
             .publish_message(&state.chat_store, &message)
             .await;
         // То же правило, по которому рантайм решает, отвечать ли агенту.
-        let (chats, platform) = (&state.chat_store, &state.platform);
         if agent.user_id != actor
             && crate::access::agent_answers(chats, platform, chat, &agent, actor).await
         {

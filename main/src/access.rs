@@ -2,8 +2,18 @@
 //! HTTP-сервера (хендлеры) и агент-рантайма: агент наследует права своего
 //! пользователя — отвечает только туда, куда тот может писать.
 //!
-//! Видимость открытая — читать любой чат проекта может любой участник; права
-//! ограничивают только запись и правку. Исключение одно — закрытые чаты.
+//! # Список, чтение и запись — три разных права
+//!
+//! В списке у каждого — только его чаты: свои и те, куда его позвали
+//! (`chat/members.rs`). Читать по прямой ссылке можно и чужой чат: на него ведут
+//! пункты планов. Исключение одно — закрытые чаты.
+//!
+//! Писать (сообщение, нить, отправка в родителя) может участник чата, пока он
+//! член любой из команд проекта, и админ — без приглашения и команды. Никто, даже
+//! админ, не пишет в чат из архива, в замороженный (`Chat::frozen`: его автора в
+//! командах проекта больше нет) и в чат замороженного проекта; деактивированный —
+//! никуда: он не заводит и чатов и не распоряжается ими (`ActiveUser`, 403).
+//! Почему писать нельзя, человеку говорит страница чата (`read_only`).
 //!
 //! # Закрытый чат
 //!
@@ -17,17 +27,6 @@
 //! Сам проект кластера виден тем же людям (`can_read_project`), а его git —
 //! только командам суперадмина (`can_open_git`); почему — `cluster_project.rs`.
 //!
-//! # Видимость открытая, запись — по правам
-//!
-//! Все участники видят все проекты, кроме проекта кластера, и их сессии. Писать (сообщение, нить,
-//! отправка в родителя): деактивированный пользователь — никуда (и
-//! суперпользователь тоже); закрытый чат и чат замороженного проекта — никто;
-//! остальные чаты — суперпользователь и член любой из команд проекта, участники
-//! чата не важны.
-//! Деактивированный не заводит и чатов, сессий, не
-//! закрывает их (`ActiveUser`, 403). Тем же `access::can_write` рантайм
-//! решает, отвечать ли агенту за пользователя.
-//!
 //! # Бот отвечает только членам своих команд
 //!
 //! У проекта может быть несколько команд, и чужих ботов в его чате можно
@@ -35,7 +34,10 @@
 //! сообщения в одной команде (`agent_answers`) — исключений нет ни для админа,
 //! ни для ботов других команд, ни для ответа на вопрос бота. Агента человека
 //! это не касается: он отвечает всем, кто пишет в чат. Правило действует и на
-//! дежурного (`duty_agent`) — бота, который берёт сообщения без обращения.
+//! дежурного (`duty_agent`) — бота, который берёт сообщения без обращения; его
+//! одного в чат не зовут.
+
+use serde::Serialize;
 
 use crate::chat::{Chat, ChatStore, USER_BOT, USER_HUMAN};
 use crate::platform::{AgentDef, PlatformStore, Project};
@@ -64,9 +66,61 @@ async fn is_active_super_user(chat: &ChatStore, user_id: i64) -> bool {
         && chat.is_super_user(user_id).await.unwrap_or(false)
 }
 
-/// Может ли пользователь писать в чат: чат открыт, его проект не заморожен, а
-/// сам он может писать в проект. Закрытый и замороженный только читают — даже
-/// суперпользователь; участники чата не важны.
+/// Почему пользователь не пишет в чат. По нему страница чата говорит, что делать.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadOnly {
+    /// Чат в архиве.
+    Archived,
+    /// Проект заморожен.
+    ProjectFrozen,
+    /// Автора чата нет в командах проекта.
+    ChatFrozen,
+    /// Пользователь деактивирован.
+    Deactivated,
+    /// Он не в командах проекта: сначала его добавляют туда.
+    NotInTeam,
+    /// В чат его не звали.
+    NotInvited,
+}
+
+/// Почему пользователь не может писать в чат; None — может.
+pub async fn read_only(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    target: &Chat,
+    user_id: i64,
+) -> Result<Option<ReadOnly>, sqlx::Error> {
+    if target.state != "OPEN" {
+        return Ok(Some(ReadOnly::Archived));
+    }
+    let project = target.project_id.filter(|_| !target.is_private);
+    if let Some(project) = project {
+        if platform.project_frozen(project).await? {
+            return Ok(Some(ReadOnly::ProjectFrozen));
+        }
+    }
+    if target.frozen {
+        return Ok(Some(ReadOnly::ChatFrozen));
+    }
+    if !chat.is_active(user_id).await? {
+        return Ok(Some(ReadOnly::Deactivated));
+    }
+    if chat.is_super_user(user_id).await? {
+        return Ok(None);
+    }
+    let Some(project) = project else {
+        let superadmin = is_superadmin(platform, user_id).await;
+        return Ok((!superadmin).then_some(ReadOnly::NotInTeam));
+    };
+    if !in_project_team(platform, project, user_id).await {
+        return Ok(Some(ReadOnly::NotInTeam));
+    }
+    let member = chat.is_member(target.id, user_id).await?;
+    Ok((!member).then_some(ReadOnly::NotInvited))
+}
+
+/// Может ли пользователь писать в чат (`read_only`); чата нет — нет.
 pub async fn can_write(
     chat: &ChatStore,
     platform: &PlatformStore,
@@ -76,19 +130,22 @@ pub async fn can_write(
     let Ok(Some(target)) = chat.get_chat(chat_id).await else {
         return false;
     };
-    if target.state != "OPEN" {
-        return false;
-    }
-    let project = match target.project_id {
-        Some(project) if !target.is_private => project,
-        _ => {
-            return is_active_super_user(chat, user_id).await
-                || (is_superadmin(platform, user_id).await
-                    && chat.is_active(user_id).await.unwrap_or(false));
+    matches!(read_only(chat, platform, &target, user_id).await, Ok(None))
+}
+
+/// Чат проекта, куда пользователь может написать уведомление; None — такого нет.
+pub async fn notice_chat(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    project_id: i64,
+    user_id: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    for id in chat.open_project_chats(project_id, user_id).await? {
+        if can_write(chat, platform, id, user_id).await {
+            return Ok(Some(id));
         }
-    };
-    let frozen = platform.project_frozen(project).await;
-    !frozen.unwrap_or(true) && can_write_project(chat, platform, project, user_id).await
+    }
+    Ok(None)
 }
 
 /// Отвечает ли за пользователя суперадмин кластера.
@@ -99,7 +156,8 @@ async fn is_superadmin(platform: &PlatformStore, user_id: i64) -> bool {
 
 /// Ответит ли агент в чате, если его пользователя там спросит `asker`: он
 /// включён, наследует право пользователя писать в чат, а бот — ещё и состоит с
-/// `asker` в одной команде. В закрытом чате отвечает только суперадмин и только
+/// `asker` в одной команде. Приглашения не проверяем: `@имя` само зовёт в чат, а
+/// дежурному оно не нужно. В закрытом чате отвечает только суперадмин и только
 /// человеку-суперпользователю, в чатах проектов суперадмин молчит.
 pub async fn agent_answers(
     chat: &ChatStore,
@@ -108,18 +166,25 @@ pub async fn agent_answers(
     agent: &AgentDef,
     asker: i64,
 ) -> bool {
-    let private = chat.is_private(chat_id).await;
-    if private != agent.is_superadmin {
+    let Ok(Some(target)) = chat.get_chat(chat_id).await else {
+        return false;
+    };
+    if target.is_private != agent.is_superadmin {
         return false;
     }
-    let served = if private {
+    let served = if target.is_private {
         let person = chat.get_user(asker).await;
         person.is_ok_and(|u| u.is_some_and(|u| u.kind == USER_HUMAN))
             && is_active_super_user(chat, asker).await
     } else {
         serves(chat, platform, agent.user_id, asker).await
     };
-    agent.enabled && served && can_write(chat, platform, chat_id, agent.user_id).await
+    agent.enabled
+        && served
+        && matches!(
+            read_only(chat, platform, &target, agent.user_id).await,
+            Ok(None | Some(ReadOnly::NotInvited))
+        )
 }
 
 /// Дежурный, который ответит `asker` в чате на сообщение без обращения. Подходят
