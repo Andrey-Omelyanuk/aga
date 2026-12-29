@@ -22,6 +22,8 @@ export interface ThreadPanelProps {
   thread: ChatThread | null;
   origin: ThreadOrigin | null;
   users: FeedUser[];
+  /** Кого ещё можно позвать в чат. */
+  invitable: ComposerProps['invitable'];
   shortcuts: ComposerProps['shortcuts'];
   canWrite: boolean;
   /** Нить открыта по ссылке на это сообщение. */
@@ -40,7 +42,7 @@ export interface ThreadPanelProps {
 /** Нить справа от чата (на узком экране — поверх него): сообщение-источник,
  *  своя лента и своё поле ввода. Вложенная нить открывается здесь же. */
 export const ThreadPanel = observer((props: ThreadPanelProps) => {
-  const { thread, origin, users, shortcuts, canWrite, onClose, onBack, onChanged } = props;
+  const { thread, origin, users, invitable, shortcuts, canWrite, onClose, onBack, onChanged } = props;
   const { t } = useTranslation();
   const { act, busy } = useAction(onChanged);
   const { reply, startReply, cancelReply } = useReply();
@@ -112,7 +114,7 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
                 chatId={thread.id}
                 placeholder={t('chat.threadMessagePlaceholder')}
                 participants={thread.participants}
-                users={users}
+                invitable={invitable}
                 shortcuts={shortcuts}
                 replyTo={reply && { author: nameOf(reply.message.author_id), ...reply }}
                 onCancelReply={cancelReply}

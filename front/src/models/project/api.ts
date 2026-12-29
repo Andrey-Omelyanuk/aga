@@ -142,8 +142,8 @@ export interface ProjectVar {
   updated_at: string;
 }
 
-/** Узнает ли об изменении агент-админ: `no_chat` — у проекта нет открытых
- *  чатов, `no_agent` — отвечать некому. */
+/** Узнает ли об изменении агент-админ: `no_chat` — в проекте нет
+ *  чата, куда может писать автор правки, `no_agent` — отвечать некому. */
 export type EnvNotice = 'sent' | 'no_chat' | 'no_agent';
 
 export interface EnvChanged {

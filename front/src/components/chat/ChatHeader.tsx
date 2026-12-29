@@ -1,5 +1,5 @@
 import { observer } from 'mobx-react-lite';
-import { ListChecks } from 'lucide-react';
+import { Archive, ArchiveRestore, ListChecks, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
@@ -7,6 +7,7 @@ import { chatApi, type Chat } from '@/models/chat';
 import me from '@/services/me';
 import { useAction } from '@/utils/useAction';
 import { Avatar } from './Avatar';
+import { ShareDialog } from './ShareDialog';
 
 const MAX_AVATARS = 5;
 
@@ -23,14 +24,15 @@ export interface ChatHeaderProps {
 }
 
 /** Шапка чата: название, проект (у закрытого чата — кто его видит), участники;
- *  владельцу и админу — «Закрыть». */
+ *  «Поделиться»; владельцу и админу — архив: убрать в него, вернуть, удалить. */
 export const ChatHeader = observer((props: ChatHeaderProps) => {
   const { chat, projectName, onBack, openPlans, onPlans, onChanged } = props;
   const { t } = useTranslation();
-  const { act } = useAction(onChanged);
-  const closed = chat.state !== 'OPEN';
-  const canClose =
-    !closed && !!me.user && (me.user.is_super_user || chat.created_by_id === me.user.id);
+  const { act, busy } = useAction(onChanged);
+  const archived = chat.state !== 'OPEN';
+  // Замороженным чатом распоряжается только админ.
+  const canManage =
+    !!me.user && (me.user.is_super_user || (chat.created_by_id === me.user.id && !chat.frozen));
   const people = chat.participants ?? [];
 
   return (
@@ -49,7 +51,7 @@ export const ChatHeader = observer((props: ChatHeaderProps) => {
           {chat.title || t('chat.untitled')}
         </h1>
         <p className="truncate text-xs text-muted-foreground">
-          {[chat.is_private ? t('chat.privateNote') : projectName, closed && t('chat.closed')].filter(Boolean).join(', ')}
+          {[chat.is_private ? t('chat.privateNote') : projectName, archived && t('chat.archived')].filter(Boolean).join(', ')}
         </p>
       </div>
       {people.length > 0 && (
@@ -77,17 +79,48 @@ export const ChatHeader = observer((props: ChatHeaderProps) => {
         <ListChecks />
         {openPlans > 0 && openPlans}
       </Button>
-      {canClose && (
-        <ConfirmButton
+      <ShareDialog chat={chat} onChanged={onChanged} />
+      {canManage && !archived && (
+        <Button
           variant="outline"
           size="sm"
-          dialogTitle={t('chat.closeConfirmTitle')}
-          dialogMessage={t('chat.closeConfirmMessage')}
-          confirmLabel={t('chat.closeChat')}
-          onConfirm={() => act(() => chatApi.close(chat.id), null, 'chat.closeFailed')}
+          className="px-2"
+          aria-label={t('chat.toArchive')}
+          title={t('chat.toArchive')}
+          disabled={busy}
+          onClick={() => void act(() => chatApi.archive(chat.id), null, 'chat.archiveFailed')}
         >
-          {t('chat.closeChat')}
-        </ConfirmButton>
+          <Archive />
+        </Button>
+      )}
+      {canManage && archived && (
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            className="px-2"
+            aria-label={t('chat.restore')}
+            title={t('chat.restore')}
+            disabled={busy}
+            onClick={() => void act(() => chatApi.restore(chat.id), null, 'chat.restoreFailed')}
+          >
+            <ArchiveRestore />
+          </Button>
+          <ConfirmButton
+            variant="outline"
+            size="sm"
+            className="px-2"
+            aria-label={t('chat.remove')}
+            title={t('chat.remove')}
+            disabled={busy}
+            dialogTitle={t('chat.removeConfirmTitle')}
+            dialogMessage={t('chat.removeConfirmMessage')}
+            confirmLabel={t('chat.remove')}
+            onConfirm={() => act(() => chatApi.remove(chat.id), null, 'chat.removeFailed')}
+          >
+            <Trash2 />
+          </ConfirmButton>
+        </>
       )}
     </header>
   );

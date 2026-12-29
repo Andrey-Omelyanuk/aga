@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { ThreadPanel } from './ThreadPanel';
-import { storyMessages, storyPeople, storyThread } from './fixtures.stories-data';
+import { reviewer, storyMessages, storyPeople, storyThread } from './fixtures.stories-data';
 
 const noop = () => {};
 const origin = { author: 'coder', message: storyMessages[5] };
@@ -12,6 +12,7 @@ const meta = {
     thread: storyThread,
     origin,
     users: storyPeople,
+    invitable: [reviewer],
     shortcuts: [],
     canWrite: true,
     onClose: noop,

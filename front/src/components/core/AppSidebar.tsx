@@ -53,6 +53,7 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
     frozen,
     canCreate,
     createChat,
+    pinChat,
   } = useProjectChats(chatMode);
   // Переходы сохраняют проект в адресе (`?project=`).
   const go = (pathname: string) => navigate({ pathname, search: location.search });
@@ -129,7 +130,9 @@ export const AppSidebar = observer(({ noProjects = false }: AppSidebarProps) => 
         <ChatList
           chats={chats}
           currentId={currentChatId}
+          userId={me.user?.id ?? null}
           onSelect={(cid) => go(`/chat/${cid}`)}
+          onPin={(chat) => void pinChat(chat)}
           compact={collapsed}
         />
       ) : (

@@ -20,6 +20,6 @@ type Story = StoryObj<typeof meta>;
 
 export const Open: Story = {};
 
-export const Closed: Story = {
-  args: { chat: storyChat(2, { title: 'Старый чат', state: 'CLOSED' }) },
+export const Archived: Story = {
+  args: { chat: storyChat(2, { title: 'Старый чат', state: 'CLOSED', read_only: 'archived' }) },
 };

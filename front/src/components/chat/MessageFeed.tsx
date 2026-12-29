@@ -37,8 +37,7 @@ export interface MessageFeedProps {
   feedId: number;
   messages: ChatMessage[];
   participants: ChatParticipant[];
-  /** Все пользователи: автор может не быть участником чата (написал в чужую
-   *  нить) — без них в ленте был бы `#id`. */
+  /** Все пользователи: автор мог выйти из чата — без них в ленте был бы `#id`. */
   users?: FeedUser[];
   threads: ChatThread[];
   workers?: ChatParticipant[];
@@ -102,9 +101,11 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
     if (atBottom.current) setHasNew(false);
   };
 
-  // Имена — одной строкой в зависимости: списки обновляются на каждое событие,
-  // а перерисовывать markdown всех реплик ради тех же имён незачем.
-  const nameKey = [...new Set([...participants, ...users].map((u) => u.name))].join('\n');
+  // Упоминание — только имя участника чата: кого позвать нельзя, того `@имя` не
+  // зовёт, и выделять его нечего. Имена — одной строкой в зависимости: списки
+  // обновляются на каждое событие, а перерисовывать markdown всех реплик ради
+  // тех же имён незачем.
+  const nameKey = participants.map((u) => u.name).join('\n');
   const names = useMemo(() => nameKey.split('\n').filter(Boolean), [nameKey]);
 
   const userOf = (id: number): FeedUser =>

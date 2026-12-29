@@ -51,6 +51,16 @@ export interface ChatThread {
   workers?: ChatParticipant[];
 }
 
+/** Почему текущий пользователь не пишет в чат. */
+export type ReadOnly =
+  | 'archived'
+  | 'project_frozen'
+  /** Автора чата нет в командах проекта. */
+  | 'chat_frozen'
+  | 'deactivated'
+  | 'not_in_team'
+  | 'not_invited';
+
 /** Последняя реплика чата — для списка. */
 export interface ChatLastMessage {
   id: number;
@@ -99,7 +109,10 @@ function flatten(raw: any, shown?: Chat | ChatThread) {
 export class Chat extends Model {
   @id(NUMBER()) id!: number;
   @field(STRING()) title!: string;
+  /** 'OPEN' или 'CLOSED' — чат в архиве. */
   @field(STRING()) state!: string;
+  /** Автора чата нет в командах проекта: пишет в чат никто, распоряжается админ. */
+  @field() frozen: boolean = false;
   /** Проект чата. Станции у сессии нет — станции под работу занимают агенты. */
   @field(NUMBER()) project_id!: number;
   /** Закрытый чат — админа с суперадмином, в проекте кластера: ядро отдаёт его
@@ -116,11 +129,15 @@ export class Chat extends Model {
   @field() pending_question: boolean = false;
   /** Имена тех, чьи агенты сейчас работают. */
   @field() working: string[] = [];
+  /** Закреплён у текущего пользователя. */
+  @field() pinned: boolean = false;
   // Из детали (`GET /chats/:id`):
   /** Чьи агенты работают в самом чате (без нитей). */
   @field() workers: ChatParticipant[] = [];
-  /** Может ли текущий пользователь сюда писать. */
-  @field() can_write: boolean = true;
+  /** Почему текущий пользователь сюда не пишет; пишет — null. */
+  @field() read_only: ReadOnly | null = null;
+  /** Кого он может сюда позвать. */
+  @field() invitable: ChatParticipant[] = [];
   /** Имя дежурного, который ответит текущему пользователю без `@имени`. */
   @field() duty: string | null = null;
 }
@@ -135,7 +152,8 @@ export async function loadChatDetail(id: number): Promise<Chat> {
   const shown = chats.cache.get(id) as Chat | undefined;
   const flat = {
     ...flatten(data, shown),
-    can_write: data.can_write ?? true,
+    read_only: data.read_only ?? null,
+    invitable: data.invitable ?? [],
     duty: data.duty ?? null,
   };
   return chats.updateCachedObject(flat) as Chat;
@@ -171,8 +189,16 @@ export const messageApi = {
 
 /** Операции с чатом целиком. */
 export const chatApi = {
-  /** Закрыть чат: только владелец или админ, обратно не открывается. */
-  close: (chatId: number) => http.post(`/chats/${chatId}/close`, {}),
+  /** В архив и обратно: владелец или админ. */
+  archive: (chatId: number) => http.post(`/chats/${chatId}/archive`, {}),
+  restore: (chatId: number) => http.post(`/chats/${chatId}/restore`, {}),
+  /** Удалить из архива навсегда — с нитями, сообщениями и файлами. */
+  remove: (chatId: number) => http.delete(`/chats/${chatId}`),
+  invite: (chatId: number, userId: number) => http.post(`/chats/${chatId}/members`, { user_id: userId }),
+  /** Выйти самому или, в своём чате, убрать позванного. */
+  removeMember: (chatId: number, userId: number) => http.delete(`/chats/${chatId}/members/${userId}`),
+  /** Закрепить у себя: другим это не видно. */
+  pin: (chatId: number, pinned: boolean) => http.post(`/chats/${chatId}/pin`, { pinned }),
   /** Прочитано до сообщения включительно (вместе с нитями). */
   markRead: (chatId: number, messageId: number) =>
     http.post(`/chats/${chatId}/read`, { message_id: messageId }),

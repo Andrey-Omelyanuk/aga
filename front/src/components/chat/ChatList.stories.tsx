@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { ChatList } from './ChatList';
-import { storyChats } from './fixtures.stories-data';
+import { alice, storyChats } from './fixtures.stories-data';
 
 const meta = {
   title: 'chat/ChatList',
   component: ChatList,
-  args: { chats: storyChats, currentId: 3, onSelect: () => {} },
+  args: { chats: storyChats, currentId: 3, userId: alice.id, onSelect: () => {}, onPin: () => {} },
   decorators: [
     (Story) => (
       <div className="w-64 border-r border-border">
@@ -18,7 +18,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Группы, статусы и непрочитанное; закрытые свёрнуты. */
+/** Закреплённые, свои, общие; статусы и непрочитанное; архив свёрнут. */
 export const Groups: Story = {};
 
 /** Свёрнутая боковая панель. */

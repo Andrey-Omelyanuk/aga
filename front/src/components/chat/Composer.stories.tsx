@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { Composer } from './Composer';
-import { storyMessages, storyPeople } from './fixtures.stories-data';
+import { reviewer, storyMessages, storyPeople } from './fixtures.stories-data';
 
 const meta = {
   title: 'chat/Composer',
@@ -9,7 +9,7 @@ const meta = {
     chatId: 1,
     placeholder: 'Введите сообщение...',
     participants: storyPeople,
-    users: storyPeople,
+    invitable: [reviewer],
     shortcuts: [{ id: 1, name: 'review', content: 'Проверь дифф и прогони тесты, замечания — списком.' }],
     onSent: () => {},
     hint: true,

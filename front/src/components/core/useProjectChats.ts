@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Chat, openSession } from '@/models/chat';
+import { Chat, chatApi, openSession } from '@/models/chat';
 import pub_sub from '@/services/pub-sub';
 import { firstProject } from '@/models/project';
 import { useApp } from '@/store-hooks';
@@ -17,6 +17,7 @@ export function useProjectChats(chatMode: boolean) {
   const navigate = useNavigate();
   const [chats] = useQuery(Chat, { autoupdate: true });
   const { act, busy: creating } = useAction();
+  const { act: actOnList } = useAction(() => void chats.load());
 
   // Список чатов обновляется по websocket: новое сообщение (в том числе из
   // другого процесса-агента) перезагружает список без опроса.
@@ -52,7 +53,9 @@ export function useProjectChats(chatMode: boolean) {
 
   // Открыт чат другого проекта (ссылка, закладка) — показать список его
   // проекта. Дальше выбор за человеком: сменил проект — чат остаётся открытым.
-  const openChatProject = chats.items.find((c) => c.id === currentChatId)?.project_id || null;
+  // Чужого чата в списке нет, он — среди загруженных.
+  const openChat = currentChatId === null ? undefined : Chat.getModelDescriptor().cache.get(currentChatId);
+  const openChatProject = (openChat as Chat | undefined)?.project_id || null;
   useEffect(() => {
     if (openChatProject === null || !hasProjects) return;
     if (Number(activeProject.value) !== openChatProject) activeProject.set(openChatProject);
@@ -71,6 +74,10 @@ export function useProjectChats(chatMode: boolean) {
     );
   };
 
+  // Закрепление видно только самому человеку: события о нём нет.
+  const pinChat = (chat: Chat) =>
+    actOnList(() => chatApi.pin(chat.id, !chat.pinned), null, 'chat.pinFailed');
+
   return {
     chats: visibleChats,
     currentChatId,
@@ -79,5 +86,6 @@ export function useProjectChats(chatMode: boolean) {
     frozen: selectedProject?.frozen ?? false,
     canCreate: !!selectedProject && !selectedProject.frozen && !creating,
     createChat,
+    pinChat,
   };
 }

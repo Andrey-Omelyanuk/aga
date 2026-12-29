@@ -1,30 +1,43 @@
 import { act } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import { action, observable } from 'mobx';
 import { NUMBER, ObjectInput, type Query } from 'mobx-model-ui';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppContext } from '@/store-hooks';
+import { Chat, loadChatDetail } from '@/models/chat';
 import type { Project } from '@/models/project';
 import { AppSidebar } from './AppSidebar';
 import { click, openTechDetails, renderLoaded, techDetails } from '@/test/render';
 
-const { me, openSession } = vi.hoisted(() => ({
-  me: { is_admin: false, user: null },
+const { me, openSession, http } = vi.hoisted(() => ({
+  me: { is_admin: false, user: null as object | null },
   openSession: vi.fn(async () => ({ id: 77 })),
+  http: { get: vi.fn(), post: vi.fn() },
 }));
+vi.mock('@/services/http', () => ({ default: http, API_BASE: 'http://api.test' }));
 vi.mock('@/services/me', () => ({ default: me }));
 vi.mock('@/models/chat', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/models/chat')>()),
   openSession,
 }));
 
-let chats: object[];
 const projectChats = [
-  { id: 10, title: 'Бэкенд', state: 'OPEN', project_id: 1 },
-  { id: 20, title: 'Мобильный', state: 'OPEN', project_id: 2 },
+  { id: 10, title: 'Бэкенд', state: 'OPEN', project_id: 1, created_by_id: 1 },
+  { id: 20, title: 'Мобильный', state: 'OPEN', project_id: 2, created_by_id: 1 },
 ];
-vi.mock('@/utils/mobx', () => ({
-  useQuery: () => [{ items: chats, load: vi.fn() }, Promise.resolve(true)],
-}));
+/** Список чатов в ядре; страница перечитывает его через `load`. */
+let chats: object[] = projectChats;
+const query = observable(
+  {
+    items: [] as Chat[],
+    load: async () => {
+      query.items = chats.map((row) => Chat.getModelDescriptor().updateCachedObject(row) as Chat);
+    },
+  },
+  { load: action },
+  { deep: false },
+);
+vi.mock('@/utils/mobx', () => ({ useQuery: () => [query, Promise.resolve(true)] }));
 
 let place = '';
 const Probe = () => {
@@ -34,6 +47,7 @@ const Probe = () => {
 };
 
 async function renderAt(url: string, project?: number) {
+  await query.load();
   const activeProject = new ObjectInput(NUMBER(), {
     options: {
       items: [
@@ -66,6 +80,7 @@ describe('AppSidebar: чаты', () => {
   beforeEach(() => {
     localStorage.clear();
     me.is_admin = false;
+    me.user = null;
     chats = projectChats;
   });
 
@@ -83,6 +98,33 @@ describe('AppSidebar: чаты', () => {
     expect(titles()[0]).toContain('Мобильный');
     await act(async () => activeProject.set(1));
     expect(activeProject.value).toBe(1);
+  });
+
+  it('чужой чат, открытый по ссылке, выбирает свой проект, а в списке его нет', async () => {
+    http.get.mockResolvedValue({
+      data: { chat: { id: 25, title: 'Чужой', state: 'OPEN', project_id: 2, created_by_id: 2 } },
+    });
+    const { activeProject, titles } = await renderAt('/chat/25');
+    await act(async () => void (await loadChatDetail(25)));
+    expect(activeProject.value).toBe(2);
+    expect(titles()).toHaveLength(1);
+    expect(titles()[0]).toContain('Мобильный');
+  });
+
+  it('откреплённый чат возвращается в свою группу', async () => {
+    me.user = { id: 1, name: 'alice' };
+    const pinned = (value: boolean) => [{ ...projectChats[0], pinned: value }];
+    chats = pinned(true);
+    const { container } = await renderAt('/chat?project=1', 1);
+    const groups = () => [...container.querySelectorAll('h2')].map((h) => h.textContent);
+    expect(groups()).toEqual(['chat.groupPinned']);
+
+    http.post.mockImplementation(async () => {
+      chats = pinned(false);
+    });
+    await click(container.querySelector('[aria-label="chat.unpin"]')!);
+    expect(http.post).toHaveBeenCalledWith('/chats/10/pin', { pinned: false });
+    expect(groups()).toEqual(['chat.groupMine']);
   });
 
   it('чаты с суперадмином — в проекте кластера, и новый открывают там же', async () => {
@@ -126,6 +168,7 @@ describe('AppSidebar: настройки участника', () => {
   beforeEach(() => {
     localStorage.clear();
     me.is_admin = false;
+    me.user = null;
     chats = projectChats;
   });
 

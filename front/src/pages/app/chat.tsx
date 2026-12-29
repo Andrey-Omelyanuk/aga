@@ -1,6 +1,6 @@
 import { observer } from 'mobx-react-lite';
 import { useContext, useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '@/components/ui/tabs';
 import { ChatHeader } from '@/components/chat/ChatHeader';
@@ -20,6 +20,7 @@ import {
   threadAt,
   type Chat,
   type ChatMessage,
+  type ReadOnly,
 } from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
@@ -31,6 +32,20 @@ import { throttle } from '@/utils/throttle';
 
 /** Адрес сообщения в чате: `/chat/7#msg-15`. */
 const MESSAGE_HASH = /^#msg-(\d+)$/;
+
+/** Что сказать вместо поля ввода. */
+const READ_ONLY: Record<ReadOnly, string> = {
+  archived: 'chat.readOnlyArchived',
+  project_frozen: 'sessions.projectFrozen',
+  chat_frozen: 'chat.readOnlyFrozen',
+  deactivated: 'chat.readOnlyDeactivated',
+  not_in_team: 'chat.readOnlyNotInTeam',
+  not_invited: 'chat.readOnlyNotInvited',
+};
+
+/** Ядро ответило, что чата нет. */
+const isNotFound = (e: unknown) =>
+  (e as { response?: { status?: number } })?.response?.status === 404;
 
 /** Открытая справа нить: путь id от корня чата; `draftFrom` — сообщение, от
  *  которого человек начинает новую нить (на уровне `path`). */
@@ -52,10 +67,14 @@ const ChatPage = observer(() => {
   const [plansOpen, setPlansOpen] = useState(false);
 
   const chatId = id !== undefined && /^\d+$/.test(id) ? Number(id) : null;
-  const { data: currentChat, reload } = useLoad(
-    async () => (chatId === null ? null : loadChatDetail(chatId)),
-    [chatId],
-  );
+  const { data, reload } = useLoad(async () => {
+    if (chatId === null) return null;
+    return loadChatDetail(chatId).catch((e) => {
+      if (isNotFound(e)) return 'gone' as const;
+      throw e;
+    });
+  }, [chatId]);
+  const currentChat = data === 'gone' ? null : data;
   const plans = usePlans(chatId === null ? null : { chat: chatId });
   const currentChatRef = useRef<Chat | null>(null);
   currentChatRef.current = currentChat;
@@ -122,6 +141,9 @@ const ChatPage = observer(() => {
     return () => document.removeEventListener('visibilitychange', mark);
   }, [currentChat, lastId]);
 
+  // Чат удалили (сам человек или кто-то другой, пока он открыт) — к списку.
+  if (data === 'gone') return <Navigate to={{ pathname: '/chat', search }} replace />;
+
   if (!currentChat) {
     return (
       <EmptyState>
@@ -130,14 +152,9 @@ const ChatPage = observer(() => {
     );
   }
 
-  const canWrite = currentChat.can_write !== false && currentChat.state === 'OPEN';
+  const readOnly = currentChat.read_only;
+  const canWrite = readOnly === null;
   const project = projects.find((p) => p.id === currentChat.project_id);
-  const readOnlyReason =
-    currentChat.state !== 'OPEN'
-      ? t('chat.closedReadOnly')
-      : project?.frozen
-        ? t('sessions.projectFrozen')
-        : t('chat.readOnly');
 
   const nameOf = (userId: number) =>
     currentChat.participants.find((p) => p.id === userId)?.name ??
@@ -199,7 +216,7 @@ const ChatPage = observer(() => {
               chatId={currentChat.id}
               placeholder={t('chat.messagePlaceholder')}
               participants={currentChat.participants}
-              users={users.items}
+              invitable={currentChat.invitable}
               shortcuts={shortcuts.items}
               replyTo={reply && { author: nameOf(reply.message.author_id), ...reply }}
               onCancelReply={cancelReply}
@@ -212,7 +229,7 @@ const ChatPage = observer(() => {
               data-testid="read-only"
               className="mx-auto max-w-[720px] rounded-xl bg-muted px-3 py-2.5 text-center text-sm text-muted-foreground"
             >
-              {readOnlyReason}
+              {t(READ_ONLY[readOnly], { name: nameOf(currentChat.created_by_id) })}
             </p>
           )}
         </div>
@@ -223,6 +240,7 @@ const ChatPage = observer(() => {
           thread={thread}
           origin={origin}
           users={users.items}
+          invitable={currentChat.invitable}
           shortcuts={shortcuts.items}
           canWrite={canWrite && (!thread || thread.state === 'OPEN')}
           jumpTo={openThread?.jumpTo}

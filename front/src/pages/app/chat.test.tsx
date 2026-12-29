@@ -5,6 +5,7 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import ChatPage from './chat';
 import type { PubSubEvent } from '@/services/pub-sub';
 import http from '@/services/http';
+import me from '@/services/me';
 import { loadChatDetail } from '@/models/chat';
 import { Shortcut } from '@/models/project';
 import { User } from '@/models/core';
@@ -21,6 +22,14 @@ const eventHandlers = new Set<(event: PubSubEvent) => void>();
 let shortcutItems: any[] = [];
 let userItems: any[] = [];
 
+// Кого просить о приглашении, строка узнаёт из параметра `name`: его и проверяем.
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: { name?: string }) => (params?.name ? `${key} ${params.name}` : key),
+  }),
+  initReactI18next: { type: '3rdParty', init: vi.fn() },
+}));
+
 vi.mock('@/services/pub-sub', () => ({
   default: {
     on_event: (h: (event: PubSubEvent) => void) => {
@@ -31,7 +40,7 @@ vi.mock('@/services/pub-sub', () => ({
 }));
 
 vi.mock('@/services/http', () => ({
-  default: { get: vi.fn(), post: vi.fn(), put: vi.fn() },
+  default: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
   API_BASE: 'http://api.test',
 }));
 
@@ -39,6 +48,7 @@ vi.mock('@/services/http', () => ({
 vi.mock('@/services/me', () => ({
   default: { user: { id: 1, name: 'alice', kind: 'human', is_super_user: false } },
 }));
+const viewer = me.user as { is_super_user: boolean };
 
 vi.mock('@/models/chat', async (importOriginal) => ({
   // Настоящие messageApi/addMessage — поверх замоканного http.
@@ -86,7 +96,8 @@ const withThread = () => ({
 /** Открыть чат; `fields` — его деталь поверх пустого открытого чата. */
 async function open(fields: object = {}, id = 42, hash = ''): Promise<HTMLElement> {
   const chat: any = observable({
-    id, title: 'Тест', state: 'OPEN', participants: [], messages: [], threads: [], ...fields,
+    id, title: 'Тест', state: 'OPEN', created_by_id: 1, read_only: null, invitable: [],
+    participants: [], messages: [], threads: [], ...fields,
   });
   vi.mocked(loadChatDetail).mockResolvedValue(chat);
   const { container } = await renderLoaded(
@@ -138,6 +149,9 @@ beforeEach(() => {
   vi.mocked(http.get).mockResolvedValue({ data: [] });
   vi.mocked(http.post).mockReset();
   vi.mocked(http.post).mockResolvedValue({});
+  vi.mocked(http.delete).mockReset();
+  vi.mocked(http.delete).mockResolvedValue({});
+  viewer.is_super_user = false;
   eventHandlers.clear();
   shortcutItems = [];
   userItems = [];
@@ -245,7 +259,7 @@ describe('ChatPage', () => {
     expect(md.querySelector('code')?.textContent).toBe('cargo test');
     expect(md.querySelector('br')).not.toBeNull();
     expect(md.querySelector('table')).not.toBeNull();
-    // Выделен только существующий пользователь.
+    // Выделен только участник чата.
     expect([...md.querySelectorAll('.mention')].map((m) => m.textContent)).toEqual(['@alice']);
     // Чужая картинка сама не загружается.
     expect(md.querySelector('img')).toBeNull();
@@ -298,9 +312,9 @@ describe('ChatPage', () => {
   });
 
   it('в архивном чате нет ни поля ввода, ни действий у сообщений', async () => {
-    const container = await open({ state: 'CLOSED', messages: [msg(4, 'текст')] });
+    const container = await open({ state: 'CLOSED', read_only: 'archived', messages: [msg(4, 'текст')] });
     expect(container.querySelector('textarea')).toBeNull();
-    expect(byTestId(container, 'read-only')?.textContent).toBe('chat.closedReadOnly');
+    expect(byTestId(container, 'read-only')?.textContent).toContain('chat.readOnlyArchived');
     expect(button(container, 'chat.reply')).toBeUndefined();
   });
 
@@ -591,7 +605,7 @@ describe('файлы сообщений', () => {
   });
 
   it('в чате только для чтения видео смотрят, но замечаний не пишут', async () => {
-    const container = await open({ can_write: false, messages: [videoMessage()] });
+    const container = await open({ read_only: 'not_in_team', messages: [videoMessage()] });
     expect(container.querySelector('video')).toBeTruthy();
     expect(button(container, 'files.remark')).toBeUndefined();
   });
@@ -858,7 +872,7 @@ describe('голос', () => {
     const container = await open();
     type(chatInput(container), '');
     await record(container);
-    const other = { id: 43, title: 'Другой', state: 'OPEN', participants: [], threads: [] };
+    const other = { id: 43, title: 'Другой', state: 'OPEN', read_only: null, invitable: [], participants: [], threads: [] };
     vi.mocked(loadChatDetail).mockImplementation(async (id) =>
       observable({ ...other, id, messages: [msg(id, `чат ${id}`)] }) as never,
     );
@@ -1067,6 +1081,144 @@ it('у сокращения в подсказке виден его текст',
   const container = await open();
   type(chatInput(container), '/rev');
   expect(hints(container)).toEqual([expect.stringContaining('Проверять диф')]);
+});
+
+it('подсказка по «@» предлагает только тех, кого можно позвать: участников чата, за ними остальных', async () => {
+  // aaron — не из команд проекта: звать его некуда.
+  userItems = [{ id: 900, name: 'aaron', kind: 'human' }, alice];
+  const carol = { id: 3, name: 'carol', kind: 'human' };
+  const container = await open({ participants: [bob, alice], invitable: [carol] });
+  type(chatInput(container), '@');
+  expect(hints(container)).toEqual(['@alice', '@bob', '@carol']);
+});
+
+it('подсказка по «@» в нити предлагает тех же, что и в чате', async () => {
+  const container = await open({ ...withThread(), invitable: [bob] });
+  await click(button(container, 'Обсуждение'));
+  const thread = byTestId(container, 'thread-panel')!;
+  type(field(thread, 'chat.threadMessagePlaceholder'), '@');
+  expect(hints(container)).toEqual(['@alice', '@bob']);
+});
+
+describe('общий чат', () => {
+  const dialog = () => document.querySelector('[role="dialog"]')!;
+  const person = (name: string) =>
+    [...dialog().querySelectorAll('[data-testid="chat-person"]')].find((p) => p.textContent?.includes(name))!;
+
+  it('любой, кто пишет в чате, зовёт в него кнопкой «Поделиться»', async () => {
+    const container = await open({ created_by_id: 2, participants: [alice, bob], invitable: [{ ...coder, id: 3 }] });
+    await click(button(container, 'chat.share'));
+    await press(person('coder'), 'chat.invite');
+    expect(http.post).toHaveBeenCalledWith('/chats/42/members', { user_id: 3 });
+    // Чат перечитан: позванный — уже среди участников.
+    expect(loadChatDetail).toHaveBeenCalledTimes(2);
+  });
+
+  it('кто в чат не пишет, видит участников, но никого не зовёт', async () => {
+    const container = await open({ created_by_id: 2, participants: [bob], read_only: 'not_invited' });
+    expect(button(container, 'chat.share')).toBeUndefined();
+    await click(button(container, 'chat.participants'));
+    expect(person('bob')).toBeDefined();
+    expect(byTestId(dialog(), 'invitable')).toBeNull();
+  });
+
+  it('позванный может выйти из чата, а других не убирает', async () => {
+    const carol = { id: 3, name: 'carol', kind: 'human' };
+    const container = await open({ created_by_id: 2, participants: [alice, bob, carol] });
+    await click(button(container, 'chat.share'));
+    expect(person('bob').textContent).toContain('chat.author');
+    expect(person('carol').querySelector('button')).toBeNull();
+    await press(person('alice'), 'chat.leave');
+    expect(http.delete).not.toHaveBeenCalled();
+    await press([...document.querySelectorAll('[role="dialog"]')].at(-1)!, 'chat.leave');
+    expect(http.delete).toHaveBeenCalledWith('/chats/42/members/1');
+  });
+
+  it('владелец может убрать позванного из чата', async () => {
+    const container = await open({ participants: [alice, bob] });
+    await click(button(container, 'chat.share'));
+    expect(person('alice').querySelector('button')).toBeNull();
+    await press(person('bob'), 'chat.removeMember');
+    expect(http.delete).toHaveBeenCalledWith('/chats/42/members/2');
+  });
+
+  it('в чужом чате вместо поля ввода сказано, кого попросить позвать', async () => {
+    const container = await open({ created_by_id: 2, participants: [bob], read_only: 'not_invited' });
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(byTestId(container, 'read-only')?.textContent).toBe('chat.readOnlyNotInvited bob');
+  });
+
+  it('в замороженном чате сказано, почему в него нельзя писать', async () => {
+    const container = await open({ created_by_id: 2, participants: [bob], frozen: true, read_only: 'chat_frozen' });
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(byTestId(container, 'read-only')?.textContent).toBe('chat.readOnlyFrozen bob');
+  });
+
+  it.each([
+    ['project_frozen', 'sessions.projectFrozen'],
+    ['deactivated', 'chat.readOnlyDeactivated'],
+    ['not_in_team', 'chat.readOnlyNotInTeam'],
+  ])('человек видит, почему не пишет в чат (%s)', async (read_only, text) => {
+    const container = await open({ created_by_id: 1, participants: [alice], read_only });
+    expect(byTestId(container, 'read-only')?.textContent).toBe(`${text} alice`);
+  });
+
+  it('ссылка из пункта плана открывает и чужой чат', async () => {
+    const foreign = { ...withThread(), created_by_id: 2, participants: [bob], read_only: 'not_invited' };
+    const container = await open(foreign, 42, '#msg-20');
+    expect(byTestId(container, 'thread-panel')?.textContent).toContain('Что падает?');
+    expect(container.querySelector('textarea')).toBeNull();
+  });
+});
+
+describe('архив чата', () => {
+  const archived = { state: 'CLOSED', read_only: 'archived' };
+  const manage = ['chat.toArchive', 'chat.restore', 'chat.remove'];
+  const offered = (container: Element) => manage.filter((label) => button(container, label));
+
+  it('владелец чата или админ убирает его в архив', async () => {
+    await click(button(await open(), 'chat.toArchive'));
+    expect(http.post).toHaveBeenCalledWith('/chats/42/archive', {});
+    unmountAll();
+    viewer.is_super_user = true;
+    expect(offered(await open({ created_by_id: 2 }))).toEqual(['chat.toArchive']);
+  });
+
+  it('владелец или админ возвращает чат из архива', async () => {
+    await click(button(await open(archived), 'chat.restore'));
+    expect(http.post).toHaveBeenCalledWith('/chats/42/restore', {});
+    unmountAll();
+    viewer.is_super_user = true;
+    expect(offered(await open({ ...archived, created_by_id: 2 }))).toEqual(['chat.restore', 'chat.remove']);
+  });
+
+  it('владелец или админ удаляет архивный чат навсегда, подтвердив это', async () => {
+    await click(button(await open(archived), 'chat.remove'));
+    expect(http.delete).not.toHaveBeenCalled();
+    await press(document.querySelector('[role="dialog"]')!, 'chat.remove');
+    expect(http.delete).toHaveBeenCalledWith('/chats/42');
+  });
+
+  it('позванный участник чат не архивирует, не возвращает и не удаляет', async () => {
+    expect(offered(await open({ created_by_id: 2 }))).toEqual([]);
+    unmountAll();
+    expect(offered(await open({ created_by_id: 2, ...archived }))).toEqual([]);
+  });
+
+  it('замороженный чат архивирует, возвращает и удаляет только админ', async () => {
+    const frozen = { frozen: true, read_only: 'chat_frozen' };
+    expect(offered(await open(frozen))).toEqual([]);
+    unmountAll();
+    viewer.is_super_user = true;
+    expect(offered(await open(frozen))).toEqual(['chat.toArchive']);
+  });
+
+  it('страница удалённого чата возвращает к списку чатов', async () => {
+    const container = await open();
+    vi.mocked(loadChatDetail).mockRejectedValue({ response: { status: 404 } });
+    await emit({ type: 'chat', action: 'session_deleted', chat_id: 42 });
+    expect(byTestId(container, 'chat-list-route')).not.toBeNull();
+  });
 });
 
 describe('планы чата', () => {

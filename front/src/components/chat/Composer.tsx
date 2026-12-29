@@ -16,7 +16,6 @@ import { coreFilesApi } from '@/models/files';
 import { formatPlayTime } from '@/utils/dates';
 import { toaster } from '@/utils/toaster';
 import { useAction } from '@/utils/useAction';
-import type { FeedUser } from './MessageFeed';
 import type { ReplyNote } from './useReply';
 import { useHold } from './useHold';
 import { useVoice } from './useVoice';
@@ -52,7 +51,8 @@ export interface ComposerProps {
   chatId: number;
   placeholder: string;
   participants: ChatParticipant[];
-  users: FeedUser[];
+  /** Кого ещё можно позвать в чат через `@имя`. */
+  invitable: ChatParticipant[];
   shortcuts: Array<{ id: number; name: string; content: string }>;
   /** Сообщение, на которое пойдёт ответ, и что вписать в поле. */
   replyTo?: { author: string; message: ChatMessage; note?: ReplyNote } | null;
@@ -72,7 +72,7 @@ export interface ComposerProps {
  *  сообщение (`parent_id`) — так же отвечают на вопрос агента.
  *  Монтировать с `key={chatId}`. */
 export const Composer = observer((props: ComposerProps) => {
-  const { chatId, placeholder, participants, users, shortcuts, replyTo, onCancelReply, onSent } = props;
+  const { chatId, placeholder, participants, invitable, shortcuts, replyTo, onCancelReply, onSent } = props;
   const { t } = useTranslation();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachInput = useRef<HTMLInputElement>(null);
@@ -240,10 +240,8 @@ export const Composer = observer((props: ComposerProps) => {
       list
         .filter((p) => p.name.toLowerCase().startsWith(q))
         .sort((a, b) => a.name.localeCompare(b.name));
-    const inChat = people(participants);
-    const others = people(users).filter((u) => !inChat.some((p) => p.id === u.id));
-    return [...inChat, ...others].map((p) => ({ id: p.id, name: p.name, kind: p.kind }));
-  }, [queryPart, trigger, shortcuts, users, participants]);
+    return [...people(participants), ...people(invitable)].map((p) => ({ id: p.id, name: p.name, kind: p.kind }));
+  }, [queryPart, trigger, shortcuts, participants, invitable]);
 
   const [dismissed, setDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);

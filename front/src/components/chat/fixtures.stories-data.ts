@@ -8,6 +8,7 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * MINUTE).toISOSt
 export const alice: ChatParticipant = { id: 1, name: 'alice', kind: 'human' };
 export const bob: ChatParticipant = { id: 2, name: 'bob', kind: 'human' };
 export const coder: ChatParticipant = { id: 3, name: 'coder', kind: 'bot' };
+export const reviewer: ChatParticipant = { id: 4, name: 'reviewer', kind: 'bot' };
 export const storyPeople = [alice, bob, coder];
 
 let nextId = 1;
@@ -60,6 +61,9 @@ export function storyChat(id: number, extra: Partial<Chat> = {}): Chat {
     title: `Чат ${id}`,
     state: 'OPEN',
     project_id: 1,
+    created_by_id: alice.id,
+    frozen: false,
+    pinned: false,
     participants: storyPeople,
     messages: storyMessages,
     threads: [storyThread],
@@ -67,17 +71,20 @@ export function storyChat(id: number, extra: Partial<Chat> = {}): Chat {
     working: [],
     workers: [],
     pending_question: false,
-    can_write: true,
+    read_only: null,
+    invitable: [reviewer],
     last_message: { id: 1, author: 'coder', body: 'Готово', created_at: ago(5) },
     ...extra,
   } as Chat;
 }
 
 export const storyChats: Chat[] = [
+  storyChat(5, { title: 'Правила ревью', pinned: true }),
   storyChat(1, { title: 'Токен после смены пароля', pending_question: true, unread: 2 }),
   storyChat(2, { title: 'Обновить зависимости', working: ['coder'] }),
   storyChat(3, {
     title: 'Тёмная тема',
+    created_by_id: bob.id,
     unread: 5,
     last_message: { id: 2, author: 'bob', body: '**Готово**, посмотри', created_at: ago(90) },
   }),
