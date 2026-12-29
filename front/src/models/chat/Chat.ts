@@ -2,6 +2,7 @@ import { Model, model, field, id, NUMBER, STRING } from 'mobx-model-ui';
 import { api } from '@/services/http-adapter';
 import http from '@/services/http';
 import type { CoreFile } from '@/models/files';
+import type { ScheduledTask } from './schedule';
 
 export interface ChatMessage {
   id: number;
@@ -27,6 +28,10 @@ export interface ChatMessage {
   origin?: string;
   /** Файлы, прикреплённые к сообщению (из файлов корневого чата). */
   files?: CoreFile[];
+  /** Пришло по расписанию: автор попросил о задаче раньше. */
+  scheduled?: boolean;
+  /** Отчёт о прогоне по расписанию: нить его задачи. */
+  report_thread_id?: number;
 }
 
 export interface ChatParticipant {
@@ -140,6 +145,8 @@ export class Chat extends Model {
   @field() invitable: ChatParticipant[] = [];
   /** Имя дежурного, который ответит текущему пользователю без `@имени`. */
   @field() duty: string | null = null;
+  /** Действующие задачи по расписанию — вместе с задачами нитей. */
+  @field() scheduled: ScheduledTask[] = [];
 }
 
 // GET /chats/:id возвращает обёртку {chat, messages, participants, threads}, а
@@ -155,6 +162,7 @@ export async function loadChatDetail(id: number): Promise<Chat> {
     read_only: data.read_only ?? null,
     invitable: data.invitable ?? [],
     duty: data.duty ?? null,
+    scheduled: data.scheduled ?? [],
   };
   return chats.updateCachedObject(flat) as Chat;
 }
@@ -166,6 +174,9 @@ export async function openSession(projectId: number, title?: string): Promise<Ch
   return Chat.getModelDescriptor().updateCachedObject(data) as Chat;
 }
 
+/** Часовой пояс человека: «в 9» в его просьбе — это 9 по его часам. */
+const utcOffset = () => ({ utc_offset: -new Date().getTimezoneOffset() });
+
 /** Операции с сообщениями, которых нет в CRUD модели `Chat`: компоненты ходят
  *  сюда, а не в `http` напрямую. */
 export const messageApi = {
@@ -176,13 +187,14 @@ export const messageApi = {
   send: (chatId: number, body: string, parentId?: number, files: number[] = [], voices: number[] = []) =>
     http.post(`/chats/${chatId}/messages`, {
       body,
+      ...utcOffset(),
       ...(parentId != null && { parent_id: parentId }),
       ...(files.length > 0 && { files }),
       ...(voices.length > 0 && { voices }),
     }),
   /** Новая нить от сообщения: заголовок и первое сообщение. */
   startThread: (messageId: number, title: string, body: string) =>
-    http.post(`/messages/${messageId}/thread`, { title, body }),
+    http.post(`/messages/${messageId}/thread`, { title, body, ...utcOffset() }),
   /** Копия сообщения нити в родительский чат (со ссылкой на источник). */
   toParent: (messageId: number) => http.post(`/messages/${messageId}/to-parent`, {}),
 };

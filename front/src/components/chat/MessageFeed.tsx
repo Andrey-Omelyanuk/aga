@@ -9,6 +9,7 @@ import {
   type ChatParticipant,
   type ChatThread,
   findThreadPath,
+  pathToThread,
   threadAt,
 } from '@/models/chat';
 import me from '@/services/me';
@@ -126,14 +127,18 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
     onScroll();
   }, [jumpTo]);
 
+  // От одного сообщения бывает несколько нитей: известна сама нить — ищем её.
+  const pathOf = (originId: number, threadId?: number) =>
+    threadId !== undefined ? pathToThread(threads, threadId) : findThreadPath(threads, originId);
+
   const openThread = (originId: number, threadId?: number) => {
-    const path = threadId !== undefined ? [threadId] : findThreadPath(threads, originId);
+    const path = pathOf(originId, threadId);
     if (path) props.onOpenThread(path);
     else jump(originId);
   };
 
-  const sourceThread = (originId: number): string | undefined => {
-    const path = findThreadPath(threads, originId);
+  const sourceThread = (originId: number, threadId?: number): string | undefined => {
+    const path = pathOf(originId, threadId);
     const thread = path && threadAt(threads, path);
     return thread ? threadTitle(thread, t('chat.threadFallback')) : undefined;
   };
@@ -233,7 +238,9 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
                           names={names}
                           threads={threads.filter((th) => th.start_message_id === message.id)}
                           sourceThread={
-                            message.thread_of_id ? sourceThread(message.thread_of_id) : undefined
+                            message.thread_of_id
+                              ? sourceThread(message.thread_of_id, message.report_thread_id)
+                              : undefined
                           }
                           actions={actions}
                           onOpenThread={openThread}

@@ -10,6 +10,8 @@ import { ThreadPanel, type ThreadOrigin } from '@/components/chat/ThreadPanel';
 import { useReply } from '@/components/chat/useReply';
 import { PlansPanel } from '@/components/plan/PlansPanel';
 import { usePlans } from '@/components/plan/usePlans';
+import { PanelSection } from '@/components/core/PanelSection';
+import { TaskCard } from '@/components/schedule/TaskCard';
 import {
   addMessage,
   chatApi,
@@ -17,6 +19,7 @@ import {
   findMessagePath,
   lastMessageId,
   loadChatDetail,
+  pathToThread,
   threadAt,
   type Chat,
   type ChatMessage,
@@ -154,6 +157,7 @@ const ChatPage = observer(() => {
 
   const readOnly = currentChat.read_only;
   const canWrite = readOnly === null;
+  const tasks = currentChat.scheduled ?? [];
   const project = projects.find((p) => p.id === currentChat.project_id);
 
   const nameOf = (userId: number) =>
@@ -189,6 +193,11 @@ const ChatPage = observer(() => {
           onBack={() => navigate({ pathname: '/chat', search })}
           openPlans={plans.data?.filter((plan) => plan.state === 'open').length ?? 0}
           onPlans={() => setPlansOpen(true)}
+          onTasks={() => {
+            // Открытая нить занимает место задач.
+            setOpenThread(null);
+            setPlansOpen(true);
+          }}
           onChanged={() => void reload()}
         />
         <MessageFeed
@@ -261,7 +270,24 @@ const ChatPage = observer(() => {
           open={plansOpen}
           onClose={() => setPlansOpen(false)}
           onChanged={() => void plans.reload()}
-        />
+        >
+          {tasks.length > 0 && (
+            <PanelSection title={t('schedule.title')}>
+              {tasks.map((task) => (
+                <TaskCard
+                  key={task.id}
+                  task={task}
+                  canCancel={canWrite}
+                  onOpenThread={() => {
+                    const path = pathToThread(currentChat.threads, task.chat_id);
+                    if (path) setOpenThread({ path, draftFrom: null });
+                  }}
+                  onChanged={() => void reload()}
+                />
+              ))}
+            </PanelSection>
+          )}
+        </PlansPanel>
       )}
     </div>
   );

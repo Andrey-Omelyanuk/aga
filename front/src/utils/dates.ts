@@ -40,6 +40,25 @@ export function formatDay(iso: string, now: Date = new Date()): string {
   });
 }
 
+/** Когда это будет: «30 дек., 09:00», другой год — с годом. */
+export function formatMoment(iso: string, now: Date = new Date()): string {
+  const date = new Date(iso);
+  return date.toLocaleString(i18n.language, {
+    day: 'numeric',
+    month: 'short',
+    year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/** День недели коротко («пн»); 0 — воскресенье. */
+export function formatWeekday(day: number): string {
+  // 4 января 1970 года — воскресенье.
+  const date = new Date(Date.UTC(1970, 0, 4 + day));
+  return date.toLocaleDateString(i18n.language, { weekday: 'short', timeZone: 'UTC' });
+}
+
 /** Короткая отметка в списке: сегодня — время, раньше — «19 дек.». */
 export function formatShort(iso: string, now: Date = new Date()): string {
   if (daysAgo(iso, now) <= 0) return formatClock(iso);

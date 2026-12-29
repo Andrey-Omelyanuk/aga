@@ -8,6 +8,7 @@ const TOPICS = [
   { title: 'help.startTitle', text: 'help.start' },
   { title: 'help.chatTitle', text: 'help.chat' },
   { title: 'help.plansTitle', text: 'help.plans' },
+  { title: 'help.scheduleTitle', text: 'help.schedule' },
   { title: 'help.resultTitle', text: 'help.result' },
   { title: 'help.agentsTitle', text: 'help.agents' },
   { title: 'help.projectsTitle', text: 'help.projects' },

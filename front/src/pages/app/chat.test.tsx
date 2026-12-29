@@ -12,6 +12,7 @@ import { User } from '@/models/core';
 import { toaster } from '@/utils/toaster';
 import { click, field, press, renderLoaded, type, unmountAll } from '@/test/render';
 import { plan, planItem } from '@/components/plan/fixtures';
+import { scheduledTask } from '@/components/schedule/fixtures';
 import type { Plan } from '@/models/plan';
 
 // Подписчиков двое: чат и его планы.
@@ -124,9 +125,16 @@ const emit = (event: PubSubEvent) => act(async () => eventHandlers.forEach((h) =
 const messageEvent = (chatId: number, body = 'новое', extra: object = {}) =>
   emit({ type: 'message', chat_id: chatId, message_id: 31, message: msg(31, body, extra) });
 
-/** Отправленные сообщения (кроме них POST-ом уходит отметка «прочитано»). */
+/** Отправленные сообщения (кроме них POST-ом уходит отметка «прочитано»). Часовой
+ *  пояс уходит с каждым — о нём свой тест. */
 const sentMessages = () =>
-  vi.mocked(http.post).mock.calls.filter(([url]) => String(url).endsWith('/messages'));
+  vi
+    .mocked(http.post)
+    .mock.calls.filter(([url]) => String(url).endsWith('/messages'))
+    .map(([url, body]) => {
+      const { utc_offset: _, ...rest } = body as Record<string, unknown>;
+      return [url, rest] as const;
+    });
 
 /** Кнопка, чей текст или подпись содержит ключ. */
 const button = (container: Element, label: string): HTMLButtonElement =>
@@ -227,7 +235,7 @@ describe('ChatPage', () => {
     vi.mocked(http.post).mockRejectedValue(new Error('500'));
     type(chatInput(container), 'важный текст');
     await click(button(container, 'chat.send'));
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'важный текст' });
+    expect(sentMessages()).toContainEqual(['/chats/42/messages', { body: 'важный текст' }]);
     expect(chatInput(container).value).toBe('важный текст');
   });
 
@@ -301,7 +309,7 @@ describe('ChatPage', () => {
     expect(byTestId(container, 'reply-to')?.textContent).toContain('coder: Сливать?');
     type(chatInput(container), 'да');
     await click(button(container, 'chat.send'));
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'да', parent_id: 5 });
+    expect(sentMessages()).toContainEqual(['/chats/42/messages', { body: 'да', parent_id: 5 }]);
     // Ответили — следующее сообщение уже обычное.
     expect(byTestId(container, 'reply-to')).toBeNull();
   });
@@ -358,6 +366,7 @@ describe('ChatPage', () => {
     expect(http.post).toHaveBeenCalledWith('/messages/5/thread', {
       title: 'Обсуждение',
       body: 'Что падает?',
+      utc_offset: expect.any(Number),
     });
   });
 
@@ -387,7 +396,7 @@ describe('ChatPage', () => {
     await click(button(container, 'chat.reply'));
     type(chatInput(container), 'Порт 8080');
     await click(button(container, 'chat.send'));
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: 'Порт 8080', parent_id: 5 });
+    expect(sentMessages()).toContainEqual(['/chats/42/messages', { body: 'Порт 8080', parent_id: 5 }]);
   });
 
   it('внутри открытой нити от сообщения можно начать вложенную нить и вернуться из неё', async () => {
@@ -405,7 +414,10 @@ describe('ChatPage', () => {
     type(field(container, 'chat.threadTitlePlaceholder'), 'Вложенная');
     type(field(container, 'chat.firstMessagePlaceholder'), 'глубже');
     await click(container.querySelector('form button[type="submit"]')!);
-    expect(http.post).toHaveBeenCalledWith('/messages/20/thread', { title: 'Вложенная', body: 'глубже' });
+    expect(http.post).toHaveBeenCalledWith(
+      '/messages/20/thread',
+      expect.objectContaining({ title: 'Вложенная', body: 'глубже' }),
+    );
   });
 
   it('клик по ссылке в сообщении родителя открывает нить сообщения-источника', async () => {
@@ -1072,7 +1084,7 @@ describe.each([
     expect(input.value).toBe(`${trigger}${first} `);
     expect(sentMessages()).toHaveLength(0);
     await act(async () => keyDown(input, 'Enter'));
-    expect(http.post).toHaveBeenCalledWith('/chats/42/messages', { body: `${trigger}${first}` });
+    expect(sentMessages()).toContainEqual(['/chats/42/messages', { body: `${trigger}${first}` }]);
   });
 });
 
@@ -1342,5 +1354,99 @@ describe('планы чата', () => {
     await press(document.querySelector('[role="dialog"]')!, 'plans.cancel');
     expect(http.post).toHaveBeenCalledWith('/plans/1/cancel', {});
     expect(titles(byTestId(container, 'closed-plans')!)).toEqual(['Вход']);
+  });
+});
+
+describe('задачи по расписанию', () => {
+  const panel = (container: Element) => byTestId(container, 'plans-panel')!;
+  const titles = (within: ParentNode) =>
+    [...within.querySelectorAll('[data-testid="scheduled-task"] h3')].map((h) => h.textContent);
+  const withTasks = () => ({
+    ...withThread(),
+    scheduled: [scheduledTask(1, 'Сайт'), scheduledTask(2, 'Сводка')],
+  });
+
+  beforeEach(() => {
+    vi.mocked(http.get).mockResolvedValue({ data: [] });
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('справа от чата видны его задачи', async () => {
+    expect(titles(panel(await open(withTasks())))).toEqual(['Сайт', 'Сводка']);
+    expect(panel(await open(withThread())).textContent).not.toContain('schedule.title');
+  });
+
+  it('в шапке чата видно, сколько в нём задач', async () => {
+    const count = (container: Element) => byTestId(container, 'tasks-count');
+    expect(count(await open(withTasks()))!.textContent).toBe('2');
+    expect(count(await open(withThread()))).toBeNull();
+  });
+
+  it('число задач в шапке открывает их список, даже если его место заняла нить', async () => {
+    const container = await open(withTasks());
+    await click(button(container, 'Обсуждение'));
+    expect(byTestId(container, 'plans-panel')).toBeNull();
+    await click(byTestId(container, 'tasks-count')!);
+    expect(titles(panel(container))).toEqual(['Сайт', 'Сводка']);
+    expect(panel(container).classList).not.toContain('hidden');
+  });
+
+  it('из списка задач открывается нить задачи', async () => {
+    const container = await open(withTasks());
+    await press(container, 'schedule.thread');
+    expect(byTestId(container, 'thread-panel')!.textContent).toContain('Что падает?');
+  });
+
+  it('отмену задачи видно в открытом чате сразу', async () => {
+    const container = await open(withTasks());
+    vi.mocked(loadChatDetail).mockClear();
+    await emit({ type: 'chat', action: 'schedule_changed', chat_id: 42 });
+    expect(loadChatDetail).toHaveBeenCalledWith(42);
+    expect(titles(panel(container))).toHaveLength(2);
+  });
+
+  it('тот, кто в чате не пишет, отменить задачу не может', async () => {
+    const container = await open({ ...withTasks(), read_only: 'not_invited' });
+    expect(titles(panel(container))).toEqual(['Сайт', 'Сводка']);
+    expect(button(container, 'schedule.cancel')).toBeUndefined();
+  });
+
+  it('сообщение по расписанию помечено', async () => {
+    const container = await open({
+      messages: [msg(5, 'задача'), msg(6, 'Проверь сайт', { scheduled: true })],
+    });
+    const marked = [...container.querySelectorAll('[data-testid="scheduled"]')];
+    expect(marked.map((m) => m.closest('[data-testid="message"]')!.id)).toEqual(['msg-6']);
+  });
+
+  it('отчёт ведёт в нить своей задачи', async () => {
+    const chat = withThread();
+    // От одной просьбы — две задачи: нитей у сообщения две.
+    chat.threads.push({
+      ...chat.threads[0],
+      id: 10,
+      messages: [msg(21, 'Проверь сайт', { title: 'Сайт' })],
+    });
+    chat.messages.push(msg(30, 'Всё хорошо', { thread_of_id: 5, report_thread_id: 10 }));
+    const container = await open(chat);
+    await click(button(container, 'chat.fromThread: Сайт'));
+    expect(byTestId(container, 'thread-panel')!.textContent).toContain('Проверь сайт');
+  });
+
+  it('с сообщением и с началом нити уходит часовой пояс человека', async () => {
+    vi.stubEnv('TZ', 'Asia/Tokyo');
+    const container = await open(withThread());
+    type(field(container, 'chat.messagePlaceholder'), 'завтра в 9 напомни');
+    await click(button(container, 'chat.send') ?? field(container, 'chat.send'));
+    await click(button(container, 'chat.startThread'));
+    type(field(container, 'chat.threadTitlePlaceholder'), 'Нить');
+    type(field(container, 'chat.firstMessagePlaceholder'), 'текст');
+    await click(container.querySelector('form button[type="submit"]')!);
+    const sent = vi.mocked(http.post).mock.calls;
+    const bodyTo = (url: string) => sent.find(([to]) => to === url)![1];
+    expect(bodyTo('/chats/42/messages')).toMatchObject({ utc_offset: 540 });
+    expect(bodyTo('/messages/5/thread')).toMatchObject({ utc_offset: 540 });
   });
 });

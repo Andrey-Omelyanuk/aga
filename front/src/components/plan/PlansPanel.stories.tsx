@@ -1,5 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { MemoryRouter } from 'react-router-dom';
+import { PanelSection } from '@/components/core/PanelSection';
+import { scheduledTask } from '@/components/schedule/fixtures';
+import { TaskCard } from '@/components/schedule/TaskCard';
 import { plan } from './fixtures';
 import { PlansPanel } from './PlansPanel';
 
@@ -39,5 +42,21 @@ export const WithPlans: Story = {};
 
 /** Планов в чате ещё не было. */
 export const Empty: Story = { args: { plans: { data: [], failed: false } } };
+
+/** Над планами — задачи чата по расписанию. */
+export const WithTasks: Story = {
+  args: {
+    children: (
+      <PanelSection title="По расписанию">
+        <TaskCard
+          task={scheduledTask(1, 'Проверка сайта')}
+          canCancel
+          onOpenThread={noop}
+          onChanged={noop}
+        />
+      </PanelSection>
+    ),
+  },
+};
 
 export const Failed: Story = { args: { plans: { data: null, failed: true } } };

@@ -1,3 +1,4 @@
+import { Clock } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -83,11 +84,17 @@ export function MessageItem({
       className="group/msg relative -mx-2 rounded-md px-2 py-0.5 hover:bg-muted/50"
     >
       {header}
+      {message.scheduled && (
+        <p data-testid="scheduled" className="flex items-center gap-1 text-xs text-muted-foreground">
+          <Clock aria-hidden className="h-3 w-3" />
+          {t('chat.scheduled')}
+        </p>
+      )}
       {message.thread_of_id ? (
         <button
           className="link block max-w-full truncate text-xs"
           title={t('chat.openThread')}
-          onClick={() => onOpenThread(message.thread_of_id!)}
+          onClick={() => onOpenThread(message.thread_of_id!, message.report_thread_id)}
         >
           {t('chat.fromThread')}
           {sourceThread ? `: ${sourceThread}` : ''}

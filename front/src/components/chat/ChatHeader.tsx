@@ -1,5 +1,5 @@
 import { observer } from 'mobx-react-lite';
-import { Archive, ArchiveRestore, ListChecks, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Clock, ListChecks, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { ConfirmButton } from '@/components/ui/ConfirmButton';
@@ -20,13 +20,15 @@ export interface ChatHeaderProps {
   openPlans: number;
   /** Узкий экран: открыть планы поверх чата. */
   onPlans: () => void;
+  /** Показать задачи чата по расписанию. */
+  onTasks: () => void;
   onChanged: () => void;
 }
 
 /** Шапка чата: название, проект (у закрытого чата — кто его видит), участники;
  *  «Поделиться»; владельцу и админу — архив: убрать в него, вернуть, удалить. */
 export const ChatHeader = observer((props: ChatHeaderProps) => {
-  const { chat, projectName, onBack, openPlans, onPlans, onChanged } = props;
+  const { chat, projectName, onBack, openPlans, onPlans, onTasks, onChanged } = props;
   const { t } = useTranslation();
   const { act, busy } = useAction(onChanged);
   const archived = chat.state !== 'OPEN';
@@ -34,6 +36,7 @@ export const ChatHeader = observer((props: ChatHeaderProps) => {
   const canManage =
     !!me.user && (me.user.is_super_user || (chat.created_by_id === me.user.id && !chat.frozen));
   const people = chat.participants ?? [];
+  const tasks = chat.scheduled?.length ?? 0;
 
   return (
     <header className="flex min-h-14 items-center gap-3 border-b border-border px-4 py-2">
@@ -68,6 +71,20 @@ export const ChatHeader = observer((props: ChatHeaderProps) => {
             <span className="ml-1 text-xs text-muted-foreground">+{people.length - MAX_AVATARS}</span>
           )}
         </div>
+      )}
+      {tasks > 0 && (
+        <Button
+          data-testid="tasks-count"
+          variant="ghost"
+          size="sm"
+          className="px-2"
+          aria-label={t('schedule.count', { count: tasks })}
+          title={t('schedule.count', { count: tasks })}
+          onClick={onTasks}
+        >
+          <Clock />
+          {tasks}
+        </Button>
       )}
       <Button
         variant="ghost"
