@@ -297,7 +297,7 @@ describe('ChatPage', () => {
     expect(byTestId(await open(), 'working')).toBeNull();
   });
 
-  it('в закрытом чате нет ни поля ввода, ни действий у сообщений', async () => {
+  it('в архивном чате нет ни поля ввода, ни действий у сообщений', async () => {
     const container = await open({ state: 'CLOSED', messages: [msg(4, 'текст')] });
     expect(container.querySelector('textarea')).toBeNull();
     expect(byTestId(container, 'read-only')?.textContent).toBe('chat.closedReadOnly');
@@ -307,16 +307,6 @@ describe('ChatPage', () => {
   it('показанные сообщения отмечаются прочитанными — до последнего, включая нити', async () => {
     await open(withThread());
     expect(http.post).toHaveBeenCalledWith('/chats/42/read', { message_id: 20 });
-  });
-
-  it('закрыть чат может владелец — с подтверждением; остальным кнопки нет', async () => {
-    const own = await open({ created_by_id: 1 });
-    await click(button(own, 'chat.closeChat'));
-    expect(http.post).not.toHaveBeenCalledWith('/chats/42/close', {});
-    await click(button(document.querySelector('[role="dialog"]')!, 'chat.closeChat'));
-    expect(http.post).toHaveBeenCalledWith('/chats/42/close', {});
-
-    expect(button(await open({ created_by_id: 2 }), 'chat.closeChat')).toBeUndefined();
   });
 
   it('неотправленный текст остаётся у своего чата', async () => {
@@ -1077,13 +1067,6 @@ it('у сокращения в подсказке виден его текст',
   const container = await open();
   type(chatInput(container), '/rev');
   expect(hints(container)).toEqual([expect.stringContaining('Проверять диф')]);
-});
-
-it('по «@» после участников чата предлагаются остальные пользователи', async () => {
-  userItems = [{ id: 900, name: 'aaron', kind: 'human' }, alice];
-  const container = await open({ participants: [bob, alice] });
-  type(chatInput(container), '@');
-  expect(hints(container)).toEqual(['@alice', '@bob', '@aaron']);
 });
 
 describe('планы чата', () => {

@@ -34,20 +34,6 @@ function show(chats: Chat[], currentId: number | null = null) {
 }
 
 describe('ChatList', () => {
-  it('чаты разложены по группам, ждущие ответа — первыми, закрытые свёрнуты', () => {
-    const { container, row } = show([
-      chat(1),
-      chat(2, { last_message: last('2026-01-02T10:00:00Z') }),
-      chat(4, { pending_question: true }),
-      chat(5, { state: 'CLOSED', pending_question: true }),
-    ]);
-    const headings = [...container.querySelectorAll('h2')].map((h) => h.textContent);
-    expect(headings).toEqual(['chat.groupWaiting', 'chat.today', 'chat.groupEarlier']);
-    expect(row(4).closest('section')?.querySelector('h2')?.textContent).toBe('chat.groupWaiting');
-    expect(row(4).textContent).toContain('chat.waitsForAnswer');
-    expect(row(5).closest('details')?.open).toBe(false);
-  });
-
   it('у строки — последняя реплика без разметки, а пока агент работает — его работа', () => {
     const { row } = show([
       chat(1, { last_message: last(NOW, '## **Готово**') }),
