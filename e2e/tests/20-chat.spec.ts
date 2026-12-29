@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import {
   PEOPLE_CHAT as CHAT,
   as,
+  chatGroup,
   chatRow,
   messages,
   openChat,
@@ -122,25 +123,47 @@ test('unread: a message in another chat shows in the list, opening the chat clea
   await expect(chatRow(bob, CHAT.title).getByTestId('unread')).toHaveCount(0);
 });
 
-test('new chat: named after its first message, its owner closes it — then it is read-only', async ({ browser }) => {
+test('new chat: only its author sees it until bob is invited; archived it is read-only, deleted it is gone for both', async ({ browser }) => {
   const alice = await as(browser, 'alice');
   const bob = await as(browser, 'bob');
+  await openProjectChats(bob, PROJECT);
   await openProjectChats(alice, PROJECT);
   await sidebar(alice).getByRole('button', { name: 'Новый чат', exact: true }).click();
   await expect(alice).toHaveURL(/\/chat\/\d+/);
   const title = `Проверить сборку ${run}`;
   await send(alice, title);
   await expect(alice.getByRole('heading', { level: 1, name: title })).toBeVisible();
-  await expect(chatRow(alice, title)).toBeVisible();
+  await expect(chatGroup(alice, 'Мои').getByTestId('chat-row').filter({ hasText: title })).toBeVisible();
 
-  // bob в команде проекта: пишет в чат; закрывает — владелец.
-  // Открыл по ссылке — в боковой панели проект этого чата и сам чат.
-  await bob.goto(new URL(alice.url()).pathname);
-  await expect(chatRow(bob, title)).toBeVisible();
+  // Чужого чата в списке нет, даже у админа; позвали — появился сам.
+  await bob.reload();
+  await expect(sidebar(bob).getByRole('button', { name: 'Новый чат', exact: true })).toBeEnabled();
+  await expect(chatRow(bob, title)).toHaveCount(0);
+  await alice.getByRole('button', { name: 'Поделиться' }).click();
+  await alice
+    .getByTestId('invitable')
+    .getByTestId('chat-person')
+    .filter({ has: alice.getByText('bob', { exact: true }) })
+    .getByRole('button', { name: 'Позвать' })
+    .click();
+  await expect(chatGroup(bob, 'Поделились со мной').getByTestId('chat-row').filter({ hasText: title })).toBeVisible();
+  await alice.keyboard.press('Escape');
+
+  await chatRow(bob, title).click();
   await send(bob, `вижу ${run}`);
+  await expect(messages(alice, `вижу ${run}`)).toBeVisible();
 
-  await alice.getByRole('button', { name: 'Закрыть чат' }).click();
-  await alice.getByRole('dialog').getByRole('button', { name: 'Закрыть чат' }).click();
-  await expect(alice.getByTestId('read-only')).toHaveText('Чат закрыт, его можно только читать');
-  await expect(alice.getByTestId('composer')).toHaveCount(0);
+  await alice.getByRole('button', { name: 'Убрать в архив' }).click();
+  for (const page of [alice, bob]) {
+    await expect(page.getByTestId('read-only')).toContainText('Чат в архиве');
+    await expect(page.getByTestId('composer')).toHaveCount(0);
+  }
+
+  // Удалила alice — открытая страница bob сама возвращается к списку.
+  await alice.getByRole('button', { name: 'Удалить навсегда' }).click();
+  await alice.getByRole('dialog').getByRole('button', { name: 'Удалить навсегда' }).click();
+  for (const page of [alice, bob]) {
+    await expect(page).toHaveURL(/\/chat(\?|$)/);
+    await expect(chatRow(page, title)).toHaveCount(0);
+  }
 });

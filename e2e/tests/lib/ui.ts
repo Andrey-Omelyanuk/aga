@@ -99,6 +99,13 @@ export function chatRow(page: Page, title: string | RegExp): Locator {
   return sidebar(page).getByTestId('chat-row').filter({ hasText: title });
 }
 
+/** Группа чатов в боковой панели: «Мои», «Поделились со мной»… */
+export function chatGroup(page: Page, name: string): Locator {
+  return sidebar(page)
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name, exact: true }) });
+}
+
 /** Открыть сессию проекта site (её открывает 40-agent-cycle): это
  *  последний чат проекта, название у него — из первого сообщения. */
 export async function openSessionChat(page: Page) {
@@ -112,9 +119,6 @@ export async function openSessionChat(page: Page) {
 
 /** Чат сида для переписки людей: агентов в нём никто не зовёт. */
 export const PEOPLE_CHAT = { project: 'tasks', title: 'Идеи' };
-
-/** Первый чат PROJECT в сиде: сюда ядро пишет агентам-админам о переменных. */
-export const NOTICE_CHAT = { project: PROJECT, title: 'Проверка' };
 
 /** Открыть чат проекта из боковой панели. */
 export async function openChat(page: Page, chat: { project: string; title: string }) {

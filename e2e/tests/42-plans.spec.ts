@@ -77,6 +77,6 @@ test('plans: a bot keeps the plan, alice cancels it', async ({ browser }) => {
     await setLlm(agent.llm_id);
     await api('bob', 'DELETE', `/llms/${mock.id}`);
     // 45 и 50 открывают последний открытый чат проекта — это не должен быть этот.
-    await api('alice', 'POST', `/chats/${session.id}/close`, {});
+    await api('alice', 'POST', `/chats/${session.id}/archive`, {});
   }
 });

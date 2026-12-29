@@ -3,12 +3,10 @@ import { expect, test, type Page } from '@playwright/test';
 import { api, onStation, PROJECT } from './lib/stand';
 import {
   agentReply,
-  NOTICE_CHAT,
   as,
   chatRow,
   composer,
   messages,
-  openChat,
   openProjectChats,
   openProjectFolder,
   openSpace,
@@ -510,11 +508,11 @@ test('env: bob sets a variable and a secret — the admin agent hears of it, pas
   await secret.getByRole('button', { name: 'Показать' }).click();
   await expect(secret).toContainText('tok-e2e-123');
 
-  // Агенту-админу alice — сообщения с упоминанием в первом чате проекта.
-  await openChat(bob, NOTICE_CHAT);
+  // Агенту-админу alice — сообщения с упоминанием в чате проекта, который есть у
+  // bob в списке: это сессия, он в неё писал.
+  await inSession(bob);
   await expect(messages(bob, `@alice переменные проекта «${PROJECT}» изменились`)).toBeVisible();
   await expect(messages(bob, `@alice секреты проекта «${PROJECT}» изменились`)).toBeVisible();
-  await inSession(bob);
 
   // Агент-админ передаёт значения на станцию: секрет — по имени, значение
   // модели не возвращается.
