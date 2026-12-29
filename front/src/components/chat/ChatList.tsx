@@ -147,7 +147,10 @@ const ChatRow = observer(({ chat, current, compact, onSelect, onPin }: ChatRowPr
             {label}
           </span>
           {last && (
-            <time className="shrink-0 text-xs text-muted-foreground" dateTime={last.created_at}>
+            <time
+              className={cn('shrink-0 text-xs text-muted-foreground', canPin && 'md:group-hover:invisible')}
+              dateTime={last.created_at}
+            >
               {formatShort(last.created_at)}
             </time>
           )}
@@ -185,7 +188,7 @@ const ChatRow = observer(({ chat, current, compact, onSelect, onPin }: ChatRowPr
           className={cn(
             buttonClass,
             'absolute right-1.5 top-1.5 bg-muted p-1 text-muted-foreground hover:text-foreground',
-            // Под курсором кнопка ложится поверх времени, а на телефоне видна
+            // Под курсором кнопка встаёт на место времени, а на телефоне видна
             // всегда — наводить там нечем, — и место ей оставлено.
             'md:opacity-0 md:focus-visible:opacity-100 md:group-hover:opacity-100',
           )}
