@@ -13,7 +13,7 @@ interface MdNode {
 const MENTION = /@[\p{L}\p{N}_.-]+/gu;
 
 /** Текст узла: перенос строки остаётся переносом (в чате его ставят
- *  намеренно), `@имя` существующего пользователя — выделенным упоминанием. */
+ *  намеренно), `@имя` из `names` — выделенным упоминанием. */
 function splitText(value: string, names: Set<string>): MdNode[] {
   const out: MdNode[] = [];
   value.split('\n').forEach((line, i) => {
@@ -58,7 +58,7 @@ const components: Components = {
 
 export interface MessageTextProps {
   body: string;
-  /** Имена пользователей, чьи упоминания выделяются. */
+  /** Имена, упоминания которых выделяются: участники и общие обращения. */
   names: string[];
 }
 

@@ -5,12 +5,14 @@ import { Button } from '@/components/ui/button';
 import { UserName } from '@/components/core/UserName';
 import {
   buildFeed,
+  COMMON_ADDRESSES,
   type ChatMessage,
   type ChatParticipant,
   type ChatThread,
   findThreadPath,
   pathToThread,
   threadAt,
+  writtenByPerson,
 } from '@/models/chat';
 import me from '@/services/me';
 import { daysAgo, formatClock, formatDateTime, formatDay } from '@/utils/dates';
@@ -108,6 +110,9 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
   // тех же имён незачем.
   const nameKey = participants.map((u) => u.name).join('\n');
   const names = useMemo(() => nameKey.split('\n').filter(Boolean), [nameKey]);
+  // `@team` и `@here` обращаются к людям, только когда их написал человек; у агента
+  // и в сообщении по расписанию это обычный текст.
+  const namesOfPerson = useMemo(() => [...names, ...COMMON_ADDRESSES], [names]);
 
   const userOf = (id: number): FeedUser =>
     participants.find((p) => p.id === id) ??
@@ -235,7 +240,7 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
                           parent={
                             quoted && { author: userOf(quoted.author_id).name, message: quoted }
                           }
-                          names={names}
+                          names={writtenByPerson(message) ? namesOfPerson : names}
                           threads={threads.filter((th) => th.start_message_id === message.id)}
                           sourceThread={
                             message.thread_of_id

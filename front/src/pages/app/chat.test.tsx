@@ -274,6 +274,23 @@ describe('ChatPage', () => {
     expect(md.querySelector('a')?.textContent).toBe('схема');
   });
 
+  it('@team и @here в сообщении человека выделены как упоминание', async () => {
+    const body = '@team и @Here, релиз сегодня. @teams — не обращение';
+    const container = await open({
+      participants: [alice],
+      messages: [
+        msg(7, body),
+        // У агента и в сообщении по расписанию это обычный текст.
+        msg(8, body, { origin: 'agent' }),
+        msg(9, body, { scheduled: true }),
+      ],
+    });
+    const marked = [...container.querySelectorAll('.chat-md')].map((text) =>
+      [...text.querySelectorAll('.mention')].map((m) => m.textContent),
+    );
+    expect(marked).toEqual([['@team', '@Here'], [], []]);
+  });
+
   it('шаги агента свёрнуты в блок: внутри команда и её вывод, репликами они не выглядят', async () => {
     const step = { kind: 'step', author_id: 2, origin: 'agent' };
     const container = await open({
@@ -1113,6 +1130,29 @@ it('подсказка по «@» в нити предлагает тех же, 
   const thread = byTestId(container, 'thread-panel')!;
   type(field(thread, 'chat.threadMessagePlaceholder'), '@');
   expect(hints(container)?.slice(0, 2)).toEqual(['@alice', '@bob']);
+});
+
+it('подсказка по «@» предлагает @team и @here и поясняет, к кому они', async () => {
+  const container = await open({ ...withThread(), invitable: [bob] });
+  const input = chatInput(container);
+  type(input, '@');
+  // Последними: Enter сразу после «@» не должен звать всю команду.
+  expect(hints(container)).toEqual(['@alice', '@bob', '@teamchat.toTeam', '@herechat.toHere']);
+  type(input, '@HE');
+  expect(hints(container)).toEqual(['@herechat.toHere']);
+  type(input, '@te');
+  keyDown(input, 'Enter');
+  expect(input.value).toBe('@team ');
+  // И в нити.
+  await click(button(container, 'Обсуждение'));
+  type(field(byTestId(container, 'thread-panel')!, 'chat.threadMessagePlaceholder'), '@t');
+  expect(hints(container)).toEqual(['@teamchat.toTeam']);
+});
+
+it('в чате проекта кластера подсказка говорит, что @team — к админам', async () => {
+  const container = await open({ is_private: true });
+  type(chatInput(container), '@t');
+  expect(hints(container)).toEqual(['@teamchat.toAdmins']);
 });
 
 describe('общий чат', () => {

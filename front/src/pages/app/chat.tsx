@@ -227,6 +227,7 @@ const ChatPage = observer(() => {
               participants={currentChat.participants}
               invitable={currentChat.invitable}
               shortcuts={shortcuts.items}
+              isPrivate={currentChat.is_private}
               replyTo={reply && { author: nameOf(reply.message.author_id), ...reply }}
               onCancelReply={cancelReply}
               onSent={() => void reload()}
@@ -251,6 +252,7 @@ const ChatPage = observer(() => {
           users={users.items}
           invitable={currentChat.invitable}
           shortcuts={shortcuts.items}
+          isPrivate={currentChat.is_private}
           canWrite={canWrite && (!thread || thread.state === 'OPEN')}
           jumpTo={openThread?.jumpTo}
           onClose={() => setOpenThread(null)}

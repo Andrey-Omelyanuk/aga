@@ -25,6 +25,7 @@ export interface ThreadPanelProps {
   /** Кого ещё можно позвать в чат. */
   invitable: ComposerProps['invitable'];
   shortcuts: ComposerProps['shortcuts'];
+  isPrivate?: boolean;
   canWrite: boolean;
   /** Нить открыта по ссылке на это сообщение. */
   jumpTo?: MessageTarget;
@@ -116,6 +117,7 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
                 participants={thread.participants}
                 invitable={invitable}
                 shortcuts={shortcuts}
+                isPrivate={props.isPrivate}
                 replyTo={reply && { author: nameOf(reply.message.author_id), ...reply }}
                 onCancelReply={cancelReply}
                 onSent={onChanged}

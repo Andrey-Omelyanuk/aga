@@ -129,6 +129,14 @@ export function lastMessageId(messages: ChatMessage[], threads: ChatThread[]): n
 export const filesCaption = (files: Array<{ name: string }>) =>
   `📎 ${files.map((f) => f.name).join(', ')}`;
 
+/** Обращения ко всем людям сразу: `@team` — к командам проекта, `@here` — к тем, кто
+ *  уже в чате. Пользователей с такими именами не бывает. */
+export const COMMON_ADDRESSES = ['team', 'here'];
+
+/** Набрал ли сообщение человек: не агент от его имени и не задача по расписанию. */
+export const writtenByPerson = (message: ChatMessage) =>
+  message.origin !== 'agent' && !message.scheduled;
+
 /** Реплика одной строкой без разметки — для списка чатов и цитат. */
 export function plainPreview(body: string): string {
   const line =

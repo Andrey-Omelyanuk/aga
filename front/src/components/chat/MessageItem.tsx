@@ -32,6 +32,7 @@ export interface MessageItemProps {
   header?: ReactNode;
   /** Сообщение, на которое отвечает это, — если оно в той же ленте. */
   parent?: { author: string; message: ChatMessage };
+  /** Имена, упоминания которых в этом сообщении выделяются. */
   names: string[];
   threads: ChatThread[];
   /** Заголовок нити, из которой пришла копия. */

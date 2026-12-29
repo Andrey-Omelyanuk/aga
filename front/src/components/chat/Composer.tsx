@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
 import {
+  COMMON_ADDRESSES,
   filesCaption,
   messageApi,
   plainPreview,
@@ -31,9 +32,9 @@ const drafts = new Map<number, string>();
 const isTouch = () => window.matchMedia?.('(hover: none)').matches ?? false;
 
 // Пункт подсказки: имя для дополнения и необязательная подсказка (у сокращений
-// — их текст, у участников её нет).
+// — их текст, у общих обращений — к кому они, у участников её нет).
 interface MentionItem {
-  id: number;
+  id: number | string;
   name: string;
   hint?: string;
   /** Вид пользователя у `@`-подсказки: у бота — значок. */
@@ -63,6 +64,8 @@ export interface ComposerProps {
   duty?: string | null;
   /** Подсказка о клавишах под полем (в узкой нити её нет). */
   hint?: boolean;
+  /** Чат проекта кластера: команд у него нет, `@team` зовёт админов. */
+  isPrivate?: boolean;
 }
 
 /** Поле ввода чата или нити: растёт с текстом, подсказывает `@имя` и
@@ -73,6 +76,7 @@ export interface ComposerProps {
  *  Монтировать с `key={chatId}`. */
 export const Composer = observer((props: ComposerProps) => {
   const { chatId, placeholder, participants, invitable, shortcuts, replyTo, onCancelReply, onSent } = props;
+  const { isPrivate } = props;
   const { t } = useTranslation();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachInput = useRef<HTMLInputElement>(null);
@@ -220,7 +224,8 @@ export const Composer = observer((props: ComposerProps) => {
   // Автодополнение при вводе: «/» — сокращения (перечень с Config → Shortcuts),
   // «@» — люди: сначала участники открытого чата, затем остальные пользователи
   // (упоминание `@имя` зовёт того, кого спрашивают, — в том числе агента,
-  // который обслуживает пользователя). Список фильтруется по мере набора,
+  // который обслуживает пользователя), последними — `@team` и `@here`: Enter сразу
+  // после «@» не должен звать всю команду. Список фильтруется по мере набора,
   // Tab/Enter дополняет до «/имя » / «@имя » (пробел вставляется сам). Escape
   // прячет список, не трогая текст.
   const currentWord = draft.split(/\s/).at(-1)!;
@@ -240,8 +245,16 @@ export const Composer = observer((props: ComposerProps) => {
       list
         .filter((p) => p.name.toLowerCase().startsWith(q))
         .sort((a, b) => a.name.localeCompare(b.name));
-    return [...people(participants), ...people(invitable)].map((p) => ({ id: p.id, name: p.name, kind: p.kind }));
-  }, [queryPart, trigger, shortcuts, participants, invitable]);
+    const common = COMMON_ADDRESSES.filter((name) => name.startsWith(q)).map((name) => ({
+      id: name,
+      name,
+      hint: t(name === 'team' ? (isPrivate ? 'chat.toAdmins' : 'chat.toTeam') : 'chat.toHere'),
+    }));
+    return [
+      ...[...people(participants), ...people(invitable)].map(({ id, name, kind }) => ({ id, name, kind })),
+      ...common,
+    ];
+  }, [queryPart, trigger, shortcuts, participants, invitable, isPrivate, t]);
 
   const [dismissed, setDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
