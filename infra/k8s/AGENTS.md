@@ -17,7 +17,7 @@ infra/k8s/
 ├── deploy.sh                 # конфиги, секреты и манифесты стенда → kubectl apply
 ├── workstation-image/        # станция: DinD, git, CLI `aga`, `aga-restart`
 ├── llm/ollama.yaml           # маленькая LLM: одна на кластер, namespace ollama
-├── llm/whisper.yaml          # распознавание речи: одно на кластер, namespace whisper
+├── llm/whisper.yaml          # речь (распознавание и озвучка): одна на кластер, namespace whisper
 └── core/
     ├── 10-rbac.yaml          # SA aga-core и aga-agent: только exec в поды стенда
     ├── 12-rbac-superadmin.yaml   # SA суперадмина: aga-superadmin и aga-cluster
@@ -32,7 +32,7 @@ infra/k8s/
     ├── 52-, 54- centrifugo
     ├── 56-s3.yaml            # S3 файлов ядра (RustFS) — только для ядра
     ├── 58-service-ollama.yaml    # имя `ollama` стенда → модель кластера
-    ├── 59-service-whisper.yaml   # имя `whisper` стенда → распознавание речи кластера
+    ├── 59-service-whisper.yaml   # имя `whisper` стенда → речь кластера
     ├── 70-ingress.yaml       # адреса стенда
     ├── 72-ingress-apps.yaml  # зона публикаций *.app.<домен> → ядро
     └── 80-networkpolicy-workstation.yaml
