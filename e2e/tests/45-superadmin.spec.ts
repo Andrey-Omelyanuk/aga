@@ -5,8 +5,8 @@ import { agentReply, as, chatRow, composer, openProjectChats, openSpace, openSte
 // Суперадмин кластера: bob (суперпользователь) просит его в проекте кластера, и он
 // меняет настоящий кластер — своим процессом (`aga superadmin`) и под своей
 // учёткой. Проверяем то, чего нет в тестах ядра: чужой браузер, права подов, git
-// из оболочки кластера и станцию, которая правда поднялась. Нужно подключение e2e-mock из
-// 40-agent-cycle: настоящая модель сида здесь ни к чему.
+// из оболочки кластера, станцию, которая правда поднялась, и ответ голосом в «Общении».
+// Нужны подключение e2e-mock и голос из 40-agent-cycle: настоящая модель сида здесь ни к чему.
 test.describe.configure({ mode: 'serial' });
 
 const BOT = 'superadmin';
@@ -59,6 +59,24 @@ test('cluster project: bob runs a command in the cluster, alice sees nothing of 
   await alice.goto(chatPath);
   await expect(alice.getByText('покажи поды стенда')).toHaveCount(0);
   await expect(composer(alice)).toHaveCount(0);
+});
+
+test('Talk mode: superadmin is on duty in the cluster chat by default — bob hears its answer', async ({ browser }) => {
+  test.skip(!chatPath, 'нет чата с суперадмином из прошлого шага');
+  // Голос ответов — mock, его выбрал bob в 40-agent-cycle.
+  const bob = await as(browser, 'bob');
+  await bob.goto(chatPath);
+  await expect(bob.getByTestId('duty')).toContainText(BOT);
+  const talk = composer(bob).getByRole('button', { name: 'Общение' });
+  await talk.click();
+  await expect(talk).toHaveAttribute('aria-pressed', 'true');
+  await send(bob, 'e2e: расскажи вслух');
+  const voiced = reply(bob, /Готово \(e2e mock\).*расскажи вслух/s);
+  await expect(voiced.getByRole('button', { name: 'Остановить' })).toBeVisible({ timeout: 2 * 60_000 });
+  // Доиграла до конца сама.
+  await expect(voiced.getByRole('button', { name: 'Слушать' })).toBeVisible();
+  await expect(voiced.getByRole('alert')).toHaveCount(0);
+  await talk.click();
 });
 
 test('cluster repo: superadmin commits and pushes from the cluster shell', async ({ browser }) => {

@@ -143,11 +143,13 @@ export async function openSpace(page: Page, ws = 'ws-1'): Promise<Locator> {
   return page.locator('[data-testid^="station-details-"]');
 }
 
-/** Сообщение в основной чат (поле ввода внизу страницы). */
+/** Сообщение в основной чат (поле ввода внизу страницы). Ждём именно своё: mock
+ *  повторяет вопрос в ответе и может ответить раньше, чем мы посмотрим. */
 export async function send(page: Page, body: string) {
   await composer(page).getByRole('textbox').fill(body);
   await composer(page).getByRole('button', { name: 'Отправить' }).click();
-  await expect(messages(page, body)).toBeVisible();
+  const own = page.locator('[data-testid="message"][data-origin="user"]');
+  await expect(own.filter({ hasText: body })).toBeVisible();
 }
 
 /** Строка пользователя в левом списке страницы «Users». */
