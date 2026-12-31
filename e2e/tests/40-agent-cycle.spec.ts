@@ -664,7 +664,7 @@ test('ask_human: the agent asks in the chat, bob answers, the agent finishes', a
   await expect(bob.getByTestId('working')).toHaveCount(0);
 });
 
-test('duty: bob puts backend-lite on duty — alice sees its name and gets an answer without calling anyone', async ({ browser }) => {
+test('duty: bob puts backend-lite on duty — alice sees its name, gets an answer without calling anyone and hears it in the Talk mode', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   const alice = await as(browser, 'alice');
   await inSession(alice);
@@ -687,7 +687,29 @@ test('duty: bob puts backend-lite on duty — alice sees its name and gets an an
     timeout: 2 * 60_000,
   });
 
+  // «Общение»: ответ звучит у alice, bob видит только текст.
+  await bob.goto('/config/llms');
+  await bob.getByLabel('Озвучка ответов:').selectOption({ label });
+  await bob.getByPlaceholder('Голос').fill('alloy');
+  await bob.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(bob.getByText('Озвучка ответов обновлена')).toBeVisible();
+  await inSession(bob);
+  const talk = composer(alice).getByRole('button', { name: 'Общение' });
+  await talk.click();
+  await expect(talk).toHaveAttribute('aria-pressed', 'true');
+  await send(alice, 'e2e: расскажи вслух');
+  const voiced = agentReply(alice, /Готово \(e2e mock\).*расскажи вслух/s, 'backend-lite');
+  await expect(voiced.getByRole('button', { name: 'Остановить' })).toBeVisible({ timeout: 2 * 60_000 });
+  // Доиграла до конца сама: браузер принял настоящую запись из ядра.
+  await expect(voiced.getByRole('button', { name: 'Слушать' })).toBeVisible();
+  await expect(voiced.getByRole('alert')).toHaveCount(0);
+  const seen = agentReply(bob, /Готово \(e2e mock\).*расскажи вслух/s, 'backend-lite');
+  await expect(seen).toBeVisible();
+  await expect(seen.getByTestId('message-voice')).toHaveCount(0);
+  await talk.click();
+
   // Дальше в этом чате снова отвечают только те, кого позвали.
+  await openUser(bob, 'backend-lite');
   await bot.getByRole('button', { name: 'Снять с дежурства' }).click();
   await expect(bot.getByRole('button', { name: 'Сделать дежурным' })).toBeVisible();
 });

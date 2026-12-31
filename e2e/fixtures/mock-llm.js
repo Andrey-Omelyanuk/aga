@@ -31,6 +31,7 @@
 //
 // Запись голоса (`/v1/audio/transcriptions`) → «Алиса, почини вход (e2e голос)», если
 // пришёл настоящий звук браузера (Opus), иначе — отказ.
+// Озвучка ответа (`/v1/audio/speech`) → три секунды тона, если назван голос.
 //
 // В эхо «@» убирается: ответ агента не должен упоминать людей и будить их
 // агентов по кругу. Запускается контейнером node:22 (см. e2e/run.sh).
@@ -38,6 +39,26 @@ const http = require('http');
 
 // Ролик, который «сгенерировал» агент: рядом со скриптом, на станции его нет.
 const CLIP = require('fs').readFileSync(`${__dirname}/clip.webm`).toString('base64');
+
+// Звук, который проиграет браузер: WAV, 8 бит, 8 кГц.
+const tone = (seconds) => {
+  const rate = 8000;
+  const samples = Buffer.from(Array.from({ length: rate * seconds }, (_, i) => 128 + 60 * Math.sin((i * 2 * Math.PI * 440) / rate)));
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0);
+  head.writeUInt32LE(36 + samples.length, 4);
+  head.write('WAVEfmt ', 8);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate, 28);
+  head.writeUInt16LE(1, 32);
+  head.writeUInt16LE(8, 34);
+  head.write('data', 36);
+  head.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([head, samples]);
+};
 
 const QUESTION = 'Разрешить деплой на прод?';
 // git-репозиторий проекта site в ядре (сид): AGA_URL и доступ к git
@@ -123,6 +144,11 @@ http.createServer((req, res) => {
     }
     let body = {};
     try { body = JSON.parse(raw); } catch {}
+    if (req.url === '/v1/audio/speech') {
+      const ready = body.voice && body.input;
+      res.writeHead(ready ? 200 : 400, { 'content-type': 'audio/wav' });
+      return res.end(ready ? tone(3) : '');
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message: answer(body) }] }));
   });
