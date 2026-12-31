@@ -1153,11 +1153,8 @@ describe('голос', () => {
     });
 
     it('ответ сам звучит у того, кто спросил, пока чат открыт', async () => {
-      const container = await talking({ messages: [msg(5, 'прежний', { heard_by: [1] })], threads: [] });
-      await answer(31);
-      expect(sounding(), 'режим выключен').toBeNull();
+      const container = await talking();
       await click(toggle(container));
-      expect(sounding(), 'прежние сами не звучат').toBeNull();
       await answer(32, 'для bob', [2]);
       expect(sounding()).toBeNull();
       await answer(33);
@@ -1165,6 +1162,18 @@ describe('голос', () => {
       expect(http.get).toHaveBeenCalledWith('/messages/33/voice', { responseType: 'blob' });
       await act(async () => unmountAll());
       expect(sounding(), 'чат закрыли').toBeNull();
+    });
+
+    it('прежние ответы, когда чат открывают или режим включают, сами не звучат', async () => {
+      const old = { messages: [msg(5, 'прежний', { heard_by: [1] })], threads: [] };
+      const container = await talking(old);
+      await answer(31);
+      expect(sounding(), 'режим выключен').toBeNull();
+      await click(toggle(container));
+      expect(sounding(), 'режим включили').toBeNull();
+      unmountAll();
+      expect(isOn(await talking(old))).toBe(true);
+      expect(sounding(), 'чат открыли с включённым режимом').toBeNull();
     });
 
     it('несколько ответов подряд звучат по очереди', async () => {
