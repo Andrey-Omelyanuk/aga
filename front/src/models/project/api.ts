@@ -20,6 +20,21 @@ export interface LlmPayload {
   temperature?: number | null;
 }
 
+/** Голос для озвучки ответов. */
+export interface NarratorVoice {
+  id: string;
+  name: string;
+  /** Чей он: голоса одного движка звучат похоже. */
+  group: string | null;
+  noncommercial: boolean;
+}
+
+export interface NarratorVoices {
+  voices: NarratorVoice[];
+  /** Голос, который озвучивает ответы сейчас, если он этого сервиса. */
+  chosen: string | null;
+}
+
 export const llmApi = {
   create: (payload: LlmPayload) => http.post('/llms', payload),
   update: (id: number, payload: LlmPayload) => http.patch(`/llms/${id}`, payload),
@@ -28,9 +43,21 @@ export const llmApi = {
   setDefault: (llmId: number | null) => http.post('/settings/llm-default', { llm_id: llmId }),
   /** Подключение, которое расшифровывает голос: id или null — снять выбор. */
   setSpeech: (llmId: number | null) => http.post('/settings/llm-speech', { llm_id: llmId }),
-  /** Подключение и голос, которыми озвучиваются ответы; null — снять выбор. */
+  /** Голос, которым озвучиваются ответы: подключения или, без него, локальный. */
   setNarrator: (llmId: number | null, voice: string) =>
     http.post('/settings/llm-narrator', { llm_id: llmId, voice }),
+  /** Какие голоса есть у подключения; null — локальные. */
+  narratorVoices: async (llmId: number | null) =>
+    (await http.get<NarratorVoices>('/settings/narrator-voices', { params: { llm_id: llmId ?? undefined } })).data,
+  /** Текст пробы, прочитанный этим голосом. */
+  previewVoice: async (llmId: number | null, voice: string, text: string) =>
+    (
+      await http.post<Blob>(
+        '/settings/narrator-preview',
+        { llm_id: llmId, voice, text },
+        { responseType: 'blob' },
+      )
+    ).data,
 };
 
 export interface McpPayload {

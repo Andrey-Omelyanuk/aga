@@ -1,6 +1,23 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { LlmList } from './LlmList';
-import type { Llm } from '@/models/project';
+import { llmApi, type Llm } from '@/models/project';
+
+// Ядра у Storybook нет: голоса — отсюда, а проба честно говорит, что не вышла.
+llmApi.narratorVoices = async (id) => ({
+  voices:
+    id === null
+      ? [
+          { id: 'xenia', name: 'Ксения', group: 'Silero', noncommercial: true },
+          { id: 'aidar', name: 'Айдар', group: 'Silero', noncommercial: true },
+          { id: 'F1', name: 'Женский 1', group: 'Supertonic', noncommercial: false },
+          { id: 'M1', name: 'Мужской 1', group: 'Supertonic', noncommercial: false },
+        ]
+      : ['alloy', 'coral', 'nova'].map((name) => ({ id: name, name, group: null, noncommercial: false })),
+  chosen: id === null ? null : 'alloy',
+});
+llmApi.previewVoice = async () => {
+  throw new Error('no core');
+};
 
 const connections: Llm[] = [
   {

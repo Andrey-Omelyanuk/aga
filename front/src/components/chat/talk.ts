@@ -97,7 +97,7 @@ class VoicePlayer {
     const stopped = new Promise<'cut'>((resolve) => {
       this.cut = () => resolve('cut');
     });
-    const sounded = this.sound(id, stopped).catch(describe);
+    const sounded = this.sound(id, stopped).catch(voiceFailure);
     const result = await Promise.race([sounded, stopped]);
     // Остановили — дальше решает тот, кто остановил.
     if (result === 'cut') return;
@@ -135,8 +135,8 @@ class VoicePlayer {
   }
 }
 
-/** Причина, по которой ответ не прозвучал. */
-async function describe(e: unknown): Promise<VoiceFailure> {
+/** Причина, по которой запись не прозвучала. */
+export async function voiceFailure(e: unknown): Promise<VoiceFailure> {
   if ((e as Error)?.name === 'NotAllowedError') return { blocked: true };
   // Запись просили байтами — отказ ядра приходит ими же.
   const data = (e as { response?: { data?: unknown } })?.response?.data;

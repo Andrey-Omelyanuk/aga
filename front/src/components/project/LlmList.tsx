@@ -2,13 +2,13 @@ import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Select } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/tabs';
 import { llmApi, type Llm } from '@/models/project';
 import { useAction } from '@/utils/useAction';
 import { ConnectionCard, ConnectionForm, emptyKey, KeyField, keyPatch } from './connection';
+import { LlmChoice } from './LlmChoice';
+import { NarratorChoice } from './NarratorChoice';
 
 export interface LlmListProps {
   connections: Llm[];
@@ -103,96 +103,9 @@ const LlmForm = ({ llm, onSaved, onCancel }: LlmFormProps) => {
   );
 };
 
-interface LlmChoiceProps {
-  label: string;
-  tooltip: string;
-  /** Что работает, когда подключение не выбрано. */
-  none: string;
-  connections: Llm[];
-  chosen?: Llm;
-  disabled: boolean;
-  onChoose: (id: number | null) => void;
-}
-
-/** Выбор одного из подключений или никакого. */
-const LlmChoice = ({ label, tooltip, none, connections, chosen, disabled, onChoose }: LlmChoiceProps) => (
-  <label className="flex items-center gap-2 text-sm text-muted-foreground" title={tooltip}>
-    {label}
-    <Select
-      className="max-w-56"
-      disabled={disabled}
-      value={String(chosen?.id ?? '')}
-      onChange={(e) => onChoose(e.target.value ? Number(e.target.value) : null)}
-    >
-      <option value="">{none}</option>
-      {connections.map((c) => (
-        <option key={c.id} value={String(c.id)}>
-          {c.name}
-        </option>
-      ))}
-    </Select>
-  </label>
-);
-
-interface NarratorFormProps {
-  connections: Llm[];
-  chosen?: Llm;
-  disabled: boolean;
-  onSaved: () => void;
-}
-
-/** Чем озвучивать ответы: подключение и голос — вместе, без голоса сервис не
- *  читает, а какие у него есть, не говорит. */
-const NarratorForm = ({ connections, chosen, disabled, onSaved }: NarratorFormProps) => {
-  const { t } = useTranslation();
-  const [id, setId] = useState<number | null>(chosen?.id ?? null);
-  const [voice, setVoice] = useState(chosen?.narrator_voice ?? '');
-  const { act, busy } = useAction(onSaved);
-  const name = id === null ? '' : voice.trim();
-  const changed = id !== (chosen?.id ?? null) || name !== (chosen?.narrator_voice ?? '');
-  const save = () =>
-    act(() => llmApi.setNarrator(id, name), 'config.narratorLlmUpdated', 'config.narratorLlmUpdateFailed');
-
-  return (
-    <form
-      className="flex flex-wrap items-center gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void save();
-      }}
-    >
-      <LlmChoice
-        label={t('config.narratorLlm')}
-        tooltip={t('config.narratorLlmTooltip')}
-        none={t('config.narratorLocal')}
-        connections={connections}
-        chosen={connections.find((c) => c.id === id)}
-        disabled={disabled}
-        onChoose={setId}
-      />
-      {id !== null && (
-        <Input
-          aria-label={t('config.narratorVoice')}
-          placeholder={t('config.narratorVoice')}
-          title={t('config.narratorVoiceTooltip')}
-          className="max-w-40"
-          disabled={disabled}
-          value={voice}
-          onChange={(e) => setVoice(e.target.value)}
-        />
-      )}
-      {!disabled && changed && (
-        <Button type="submit" size="sm" variant="outline" disabled={busy || (id !== null && !name)}>
-          {t('config.save')}
-        </Button>
-      )}
-    </form>
-  );
-};
-
 /** Подключения к LLM: создание, правка (имя/url/ключ/модель/режим), удаление и
  *  выбор — дефолтной LLM (к ней ходят агенты без своего подключения), той, что
- *  расшифровывает голос, и той, что озвучивает ответы.
+ *  расшифровывает голос, и голоса, который озвучивает ответы.
  *  Менять настройки может только админ (`canEdit`), остальные видят список. */
 export const LlmList = observer(({ connections, onChanged, canEdit = false }: LlmListProps) => {
   const { t } = useTranslation();
@@ -202,7 +115,6 @@ export const LlmList = observer(({ connections, onChanged, canEdit = false }: Ll
     act(() => llmApi.setDefault(id), 'config.defaultLlmUpdated', 'config.defaultLlmUpdateFailed');
   const setSpeech = (id: number | null) =>
     act(() => llmApi.setSpeech(id), 'config.speechLlmUpdated', 'config.speechLlmUpdateFailed');
-  const narrator = connections.find((c) => c.narrator_voice);
 
   return (
     <div>
@@ -233,14 +145,19 @@ export const LlmList = observer(({ connections, onChanged, canEdit = false }: Ll
           disabled={!canEdit}
           onChoose={(id) => void setSpeech(id)}
         />
-        <NarratorForm
-          // Выбор сменился — форма начинает с него.
-          key={`${narrator?.id}-${narrator?.narrator_voice}`}
-          connections={connections}
-          chosen={narrator}
-          disabled={!canEdit}
-          onSaved={onChanged}
-        />
+        {canEdit ? (
+          <NarratorChoice connections={connections} onChanged={onChanged} />
+        ) : (
+          <LlmChoice
+            label={t('config.narratorLlm')}
+            tooltip={t('config.narratorLlmTooltip')}
+            none={t('config.narratorLocal')}
+            connections={connections}
+            chosen={connections.find((c) => c.narrator_voice)}
+            disabled
+            onChoose={() => {}}
+          />
+        )}
       </div>
 
       {connections.length === 0 && <EmptyState>{t('config.noConnections')}</EmptyState>}

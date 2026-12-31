@@ -1,7 +1,18 @@
 import { observer } from 'mobx-react-lite';
 import { useTranslation } from 'react-i18next';
 import { Square, Volume2 } from 'lucide-react';
-import { voicePlayer } from './talk';
+import { voicePlayer, type VoiceFailure } from './talk';
+
+export const VoiceFailureText = ({ failure }: { failure: VoiceFailure }) => {
+  const { t } = useTranslation();
+  return (
+    <span role="alert" className="text-destructive">
+      {failure.blocked
+        ? t('chat.soundBlocked')
+        : [t('chat.voiceFailed'), failure.reason].filter(Boolean).join(': ')}
+    </span>
+  );
+};
 
 /** Запись ответа из режима «Общение»: включить, остановить, почему не звучит. Её
  *  видит только тот, кто спросил. */
@@ -21,13 +32,7 @@ export const MessageVoice = observer(({ messageId }: { messageId: number }) => {
         {t(isCurrent ? 'chat.stopVoice' : 'chat.playVoice')}
       </button>
       {isCurrent && !voicePlayer.playing && <span>{t('chat.voicing')}</span>}
-      {failure && (
-        <span role="alert" className="text-destructive">
-          {failure.blocked
-            ? t('chat.soundBlocked')
-            : [t('chat.voiceFailed'), failure.reason].filter(Boolean).join(': ')}
-        </span>
-      )}
+      {failure && <VoiceFailureText failure={failure} />}
     </div>
   );
 });
