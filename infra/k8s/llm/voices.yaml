@@ -1,0 +1,54 @@
+# Голоса для озвучки ответов — одни на кластер, для всех стендов (make speech-up).
+# Служба и модели — в образе (voices/), поэтому сеть и том поду не нужны. Какой голос
+# читает, пока админ не выбрал другой, — env ядра AGA_NARRATOR_VOICE
+# (core/30-deployment-core.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: voices
+  namespace: whisper
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: voices
+  template:
+    metadata:
+      labels:
+        app: voices
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: voices
+          image: __IMAGE_VOICES__
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              # Все три движка в памяти — 1,7 ГБ; обычно работает один.
+              memory: 2560Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: voices
+  namespace: whisper
+spec:
+  selector:
+    app: voices
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

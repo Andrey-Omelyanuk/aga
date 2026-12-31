@@ -1,13 +1,11 @@
-# Локальная речь — распознавание и озвучка, одна на кластер, для всех стендов
-# (make speech-up). Ядро идёт сюда, пока админ не выбрал для них подключения на
-# странице «LLM». Имена моделей — и в env ядра (core/30-deployment-core.yaml).
+# Распознавание речи — одно на кластер, для всех стендов (make speech-up; там же
+# озвучка — voices.yaml). Ядро идёт сюда, пока админ не выбрал для него подключение
+# на странице «LLM». Имя модели — и в env ядра (AGA_SPEECH_*,
+# core/30-deployment-core.yaml).
 #
-# Распознавание (AGA_SPEECH_*) считает на CPU: короткая запись — около 15 секунд,
-# полминуты речи — столько же. Модель — large-v3-turbo: `small` втрое быстрее, но в
-# русской речи путает слова и дописывает титры («Редактор субтитров…»).
-#
-# Озвучка (AGA_NARRATOR_*) — голос Piper `irina`, 61 МБ: фраза — меньше секунды,
-# первая — секунды четыре. Из русских голосов Piper он разборчивее `dmitri`.
+# Считает на CPU: короткая запись — около 15 секунд, полминуты речи — столько же.
+# Модель — large-v3-turbo: `small` втрое быстрее, но в русской речи путает слова и
+# дописывает титры («Редактор субтитров…»).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -42,17 +40,11 @@ spec:
         app: whisper
     spec:
       initContainers:
-        # Модели (~1,6 ГБ и 61 МБ) скачиваются один раз и остаются на томе; без сети
-        # берутся с него.
+        # Модель (~1,6 ГБ) скачивается один раз и остаётся на томе; без сети берётся
+        # с него.
         - name: model
           image: ghcr.io/speaches-ai/speaches:0.8.3-cpu
           command: ["huggingface-cli", "download", "deepdml/faster-whisper-large-v3-turbo-ct2"]
-          volumeMounts:
-            - name: models
-              mountPath: /home/ubuntu/.cache/huggingface/hub
-        - name: voice
-          image: ghcr.io/speaches-ai/speaches:0.8.3-cpu
-          command: ["huggingface-cli", "download", "speaches-ai/piper-ru_RU-irina-medium"]
           volumeMounts:
             - name: models
               mountPath: /home/ubuntu/.cache/huggingface/hub

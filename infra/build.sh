@@ -3,7 +3,8 @@
 # кластера: загружать их туда отдельно не нужно. Тег — хеш содержимого (lib.sh),
 # поэтому неизменившийся образ пропускается. Образы собираются параллельно.
 #
-# Usage: bash infra/build.sh [core|front|workstation ...]   (без аргументов — все)
+# Usage: bash infra/build.sh [core|front|workstation|voices ...]   (без аргументов —
+# все, кроме voices: он не стенда, а кластера — make speech-up)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need_cluster

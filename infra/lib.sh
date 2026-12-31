@@ -159,6 +159,8 @@ image_dir() {
     core) echo main ;;
     front) echo front ;;
     workstation) echo infra/k8s/workstation-image ;;
+    # Не образ стенда: собирается только в `make speech-up`.
+    voices) echo infra/k8s/llm/voices ;;
   esac
 }
 image_ref() { echo "aga-$1:$(image_tag "$(image_dir "$1")")"; }

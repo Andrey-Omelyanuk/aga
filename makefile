@@ -12,7 +12,7 @@ WITH_LIB = set -e; source infra/lib.sh
 SHELL := /bin/bash
 
 .DEFAULT_GOAL := help
-.PHONY: help init build release test test-station test-montage lint fmt fmt-fix run run-agent run-front \
+.PHONY: help init build release test test-station test-montage test-voices lint fmt fmt-fix run run-agent run-front \
         front-test front-lint front-typecheck storybook storybook-build \
         cluster-up cluster-stop cluster-delete \
         up down delete reset seed stands ps logs front-dev llm-up llm-down \
@@ -76,6 +76,10 @@ test-montage: ## Тесты монтажа роликов из тестовог�
 	docker run --rm -v "$(CURDIR)/main/seed/blog":/work/project:ro -w /work/project \
 	  -e PYTHONDONTWRITEBYTECODE=1 "$$(sed -n 's/^FROM //p' infra/k8s/workstation-image/Dockerfile)" \
 	  sh -c 'apk add -q --no-cache ffmpeg python3 font-dejavu && python3 -m unittest'
+test-voices: ## Тесты локальных голосов (infra/k8s/llm/voices, нужен Docker)
+	docker run --rm -v "$(CURDIR)/infra/k8s/llm/voices":/app:ro -w /app -e PYTHONDONTWRITEBYTECODE=1 \
+	  "$$(sed -n 's/^FROM //p' infra/k8s/llm/voices/Dockerfile)" \
+	  sh -c 'pip install -q --root-user-action=ignore numpy==2.6.0 num2words==0.5.14 soundfile==0.14.0 && python -m unittest'
 lint: ## Clippy
 	$(CARGO_IN_MAIN) clippy --all-targets -- -D warnings
 fmt: ## Проверить форматирование

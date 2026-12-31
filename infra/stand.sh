@@ -13,7 +13,7 @@
 #   front-dev   vite с хоста вместо собранного фронта на адресе стенда (Ctrl+C —
 #               вернуть обратно)
 #   llm-up      маленькая LLM (ollama), одна на все стенды; llm-down — остановить
-#   speech-up   речь: распознавание (Whisper) и озвучка (Piper), одна на все
+#   speech-up   речь: распознавание (Whisper) и голоса для озвучки, одна на все
 #               стенды; speech-down — остановить
 #   prune       удалить из узла образы aga, которыми не пользуется ни один под
 set -euo pipefail
@@ -150,11 +150,14 @@ llm_down() { need_cluster; kubectl -n ollama scale --replicas=0 deploy/ollama; }
 
 speech_up() {
   need_cluster
+  bash "$ROOT/infra/build.sh" voices
   kubectl apply -f "$ROOT/infra/k8s/llm/whisper.yaml"
-  echo "==> образ и модели скачиваются при первом старте (~2,4 ГБ)"
+  sed "s|__IMAGE_VOICES__|$(image_ref voices)|" "$ROOT/infra/k8s/llm/voices.yaml" | kubectl apply -f -
+  echo "==> образ и модель распознавания скачиваются при первом старте (~2,3 ГБ)"
   kubectl -n whisper rollout status deploy/whisper --timeout=1800s
+  kubectl -n whisper rollout status deploy/voices --timeout=300s
 }
-speech_down() { need_cluster; kubectl -n whisper scale --replicas=0 deploy/whisper; }
+speech_down() { need_cluster; kubectl -n whisper scale --replicas=0 deploy/whisper deploy/voices; }
 
 prune() {
   need_cluster
