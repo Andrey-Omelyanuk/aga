@@ -8,6 +8,7 @@ import { Composer } from '@/components/chat/Composer';
 import { MessageFeed, type MessageTarget } from '@/components/chat/MessageFeed';
 import { ThreadPanel, type ThreadOrigin } from '@/components/chat/ThreadPanel';
 import { useReply } from '@/components/chat/useReply';
+import { useTalk } from '@/components/chat/talk';
 import { PlansPanel } from '@/components/plan/PlansPanel';
 import { usePlans } from '@/components/plan/usePlans';
 import { PanelSection } from '@/components/core/PanelSection';
@@ -79,6 +80,7 @@ const ChatPage = observer(() => {
   }, [chatId]);
   const currentChat = data === 'gone' ? null : data;
   const plans = usePlans(chatId === null ? null : { chat: chatId });
+  useTalk(currentChat);
   const currentChatRef = useRef<Chat | null>(null);
   currentChatRef.current = currentChat;
 

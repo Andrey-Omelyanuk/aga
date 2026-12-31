@@ -93,6 +93,35 @@ describe('LlmList', () => {
     setSpeech.mockRestore();
   });
 
+  it('admin chooses the connection and the voice that read answers aloud, and clears them', async () => {
+    const setNarrator = vi.spyOn(llmApi, 'setNarrator').mockResolvedValue({} as never);
+    const connections = [
+      { id: 1, name: 'ollama-local', narrator_voice: null },
+      { id: 2, name: 'openai', narrator_voice: 'alloy' },
+    ] as Llm[];
+    const { container } = renderList(connections);
+    const choice = container.querySelectorAll('select')[2];
+    const form = choice.closest('form')!;
+    const voice = () => form.querySelector('input')!;
+    expect([choice.value, voice().value]).toEqual(['2', 'alloy']);
+    // Без подключения читает локальный голос, а не никто.
+    expect(choice.options[0].textContent).toBe('config.narratorLocal');
+    expect(container.textContent).toContain('openaiconfig.narrator alloy');
+    expect(form.querySelector('button'), 'менять нечего').toBeNull();
+
+    const save = () => act(async () => form.querySelector('button')!.click());
+    type(choice, '1');
+    type(voice(), ' ');
+    expect(form.querySelector('button')!.disabled, 'без голоса не сохранить').toBe(true);
+    type(voice(), ' nova ');
+    await save();
+    type(choice, '');
+    expect(form.querySelector('input')).toBeNull();
+    await save();
+    expect(setNarrator.mock.calls).toEqual([[1, 'nova'], [null, '']]);
+    setNarrator.mockRestore();
+  });
+
   it('participant sees connections read-only: no form, edit or delete', () => {
     const connections = [
       {

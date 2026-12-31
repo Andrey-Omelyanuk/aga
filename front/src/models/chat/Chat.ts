@@ -32,6 +32,8 @@ export interface ChatMessage {
   scheduled?: boolean;
   /** Отчёт о прогоне по расписанию: нить его задачи. */
   report_thread_id?: number;
+  /** Кому слышна запись ответа: спросившим из режима «Общение». */
+  heard_by?: number[];
 }
 
 export interface ChatParticipant {
@@ -183,15 +185,26 @@ export const messageApi = {
   /** Сообщение в чат (или нить); `parentId` — ответ на сообщение (так человек
    *  отвечает на вопрос агента `ask_human`), `files` — id загруженных файлов,
    *  `voices` — какие из них записи голоса, чей текст уже в `body`: агент их не
-   *  увидит. */
-  send: (chatId: number, body: string, parentId?: number, files: number[] = [], voices: number[] = []) =>
+   *  увидит, `talk` — из режима «Общение»: дежурный ответит голосом. */
+  send: (
+    chatId: number,
+    body: string,
+    parentId?: number,
+    files: number[] = [],
+    voices: number[] = [],
+    talk = false,
+  ) =>
     http.post(`/chats/${chatId}/messages`, {
       body,
       ...utcOffset(),
       ...(parentId != null && { parent_id: parentId }),
       ...(files.length > 0 && { files }),
       ...(voices.length > 0 && { voices }),
+      ...(talk && { talk }),
     }),
+  /** Запись ответа; озвучивает его ядро при первом запросе. */
+  voice: async (messageId: number): Promise<Blob> =>
+    (await http.get(`/messages/${messageId}/voice`, { responseType: 'blob' })).data,
   /** Новая нить от сообщения: заголовок и первое сообщение. */
   startThread: (messageId: number, title: string, body: string) =>
     http.post(`/messages/${messageId}/thread`, { title, body, ...utcOffset() }),

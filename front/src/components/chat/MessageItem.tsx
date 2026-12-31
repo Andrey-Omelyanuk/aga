@@ -14,7 +14,9 @@ import {
 import { formatClock, formatDateTime } from '@/utils/dates';
 import { MessageFiles } from './MessageFiles';
 import { MessageText } from './MessageText';
+import { MessageVoice } from './MessageVoice';
 import { WorkingDot } from './WorkingDot';
+import { isHeard } from './talk';
 
 /** Действия над сообщениями ленты; в чате только для чтения их нет. */
 export interface MessageActions {
@@ -126,6 +128,8 @@ export function MessageItem({
       ) : (
         text
       )}
+
+      {isHeard(message) && <MessageVoice messageId={message.id} />}
 
       {message.hidden ? (
         <div className="mt-0.5">

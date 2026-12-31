@@ -997,6 +997,247 @@ describe('голос', () => {
     expect(track.stop).toHaveBeenCalled();
     expect(http.put).not.toHaveBeenCalled();
   });
+
+  describe('общение', () => {
+    // Проигрыватель один на страницу и свой `Audio` держит между тестами.
+    let blocked = false;
+    const speaker = {
+      src: '',
+      silent: true,
+      onended: () => {},
+      onerror: () => {},
+      async play() {
+        if (blocked) throw new DOMException('play() failed', 'NotAllowedError');
+        speaker.silent = false;
+      },
+      pause: () => (speaker.silent = true),
+    };
+    /** Какой ответ сейчас звучит. */
+    const sounding = () => (speaker.silent ? null : Number(/\d+/.exec(speaker.src)?.[0]));
+    /** Запись доиграла до конца. */
+    const finish = () =>
+      act(async () => {
+        speaker.silent = true;
+        speaker.onended();
+      });
+
+    /** Чат alice с дежурным. */
+    const talking = (fields: object = {}, id = 42) => open({ ...withThread(), duty: 'duty', ...fields }, id);
+    const toggle = (container: Element) => button(container, 'chat.talk');
+    const isOn = (container: Element) => toggle(container)?.getAttribute('aria-pressed') === 'true';
+    /** Дежурный ответил; слышит его alice, если не сказано иначе. */
+    const answer = (id: number, body = 'Вход починен', heard_by: number[] = [1]) =>
+      emit({
+        type: 'message',
+        chat_id: 42,
+        message_id: id,
+        message: msg(id, body, { author_id: 7, origin: 'agent', heard_by }),
+      });
+    const say = async (container: Element, text: string) => {
+      type(chatInput(container), text);
+      await click(button(container, 'chat.send'));
+    };
+
+    beforeEach(() => {
+      localStorage.clear();
+      blocked = false;
+      speaker.silent = true;
+      // `new` отдаёт объект, который вернула функция.
+      vi.stubGlobal('Audio', function () {
+        return speaker;
+      });
+      URL.createObjectURL = (voice) => `blob:${(voice as Blob & { of: string }).of}`;
+      URL.revokeObjectURL = () => {};
+      vi.mocked(http.get).mockImplementation(async (url) => ({
+        data: String(url).endsWith('/voice') ? Object.assign(new Blob(['mp3']), { of: url }) : [],
+      }));
+      return () => {
+        me.user!.id = 1;
+        localStorage.clear();
+      };
+    });
+
+    it('человек включает и выключает режим «Общение» у поля ввода', async () => {
+      const container = await talking();
+      expect(isOn(container)).toBe(false);
+      await click(toggle(container));
+      expect(isOn(container)).toBe(true);
+      await click(toggle(container));
+      expect(isOn(container)).toBe(false);
+    });
+
+    it('там, где дежурный человеку не ответит, режима нет', async () => {
+      const container = await talking();
+      await click(toggle(container));
+      unmountAll();
+      // Дежурного сняли, а режим был включён: сообщения снова обычные.
+      const alone = await talking({ duty: null });
+      expect(toggle(alone)).toBeUndefined();
+      await say(alone, 'Привет');
+      expect(sentMessages()).toEqual([['/chats/42/messages', { body: 'Привет' }]]);
+    });
+
+    it('в нитях режима нет', async () => {
+      const container = await talking();
+      await click(toggle(container));
+      await click(button(container, 'Обсуждение'));
+      const thread = byTestId(container, 'thread-panel')!;
+      expect(toggle(thread)).toBeUndefined();
+      type(field(thread, 'chat.threadMessagePlaceholder'), 'в нити');
+      await click(button(thread, 'chat.send'));
+      expect(sentMessages()).toEqual([['/chats/9/messages', { body: 'в нити' }]]);
+    });
+
+    it('режим, включённый одним участником, у других не включается', async () => {
+      const container = await talking();
+      await click(toggle(container));
+      unmountAll();
+      // Тот же браузер, но вошёл bob.
+      me.user!.id = 2;
+      expect(isOn(await talking())).toBe(false);
+    });
+
+    it('включённый режим остаётся, когда человек возвращается в чат', async () => {
+      const container = await talking();
+      await click(toggle(container));
+      unmountAll();
+      expect(isOn(await talking({}, 43))).toBe(false);
+      unmountAll();
+      expect(isOn(await talking())).toBe(true);
+    });
+
+    it('сообщение из режима, надиктованное или набранное, просит ответить голосом, вне режима — нет', async () => {
+      hear('Почини вход');
+      const container = await talking();
+      await say(container, 'вне режима');
+      await click(toggle(container));
+      await say(container, 'руками');
+      await record(container);
+      await click(toggle(container));
+      await say(container, 'снова вне');
+      expect(sentMessages().map(([, body]) => body)).toEqual([
+        { body: 'вне режима' },
+        { body: 'руками', talk: true },
+        { body: 'Почини вход', files: [71], voices: [71], talk: true },
+        { body: 'снова вне' },
+      ]);
+    });
+
+    it('запись ответа видит только тот, кто спросил из режима, остальные видят текст', async () => {
+      const container = await talking();
+      await answer(31, 'для alice', [1]);
+      await answer(32, 'для bob', [2]);
+      expect(container.textContent).toContain('для bob');
+      const voices = [...container.querySelectorAll('[data-testid="message-voice"]')];
+      expect(voices.map((v) => v.closest('[data-message-id]')?.getAttribute('data-message-id'))).toEqual(['31']);
+    });
+
+    it('запись остаётся рядом с текстом и после выключения режима', async () => {
+      const container = await talking();
+      await click(toggle(container));
+      await answer(31);
+      await click(toggle(container));
+      await click(button(container, 'chat.playVoice'));
+      expect(sounding()).toBe(31);
+      await click(button(container, 'chat.stopVoice'));
+      expect(sounding()).toBeNull();
+    });
+
+    it('текст ответа виден сразу, не дожидаясь озвучки', async () => {
+      const container = await talking();
+      await click(toggle(container));
+      vi.mocked(http.get).mockImplementation(() => new Promise(() => {}));
+      await answer(31);
+      expect(container.textContent).toContain('Вход починен');
+      expect(byTestId(container, 'message-voice')?.textContent).toContain('chat.voicing');
+    });
+
+    it('ответ сам звучит у того, кто спросил, пока чат открыт', async () => {
+      const container = await talking({ messages: [msg(5, 'прежний', { heard_by: [1] })], threads: [] });
+      await answer(31);
+      expect(sounding(), 'режим выключен').toBeNull();
+      await click(toggle(container));
+      expect(sounding(), 'прежние сами не звучат').toBeNull();
+      await answer(32, 'для bob', [2]);
+      expect(sounding()).toBeNull();
+      await answer(33);
+      expect(sounding()).toBe(33);
+      expect(http.get).toHaveBeenCalledWith('/messages/33/voice', { responseType: 'blob' });
+      await act(async () => unmountAll());
+      expect(sounding(), 'чат закрыли').toBeNull();
+    });
+
+    it('несколько ответов подряд звучат по очереди', async () => {
+      await click(toggle(await talking()));
+      await answer(31);
+      await answer(32);
+      expect(sounding()).toBe(31);
+      await finish();
+      expect(sounding()).toBe(32);
+      await finish();
+      expect(sounding()).toBeNull();
+    });
+
+    it('когда человек начинает запись, бот замолкает', async () => {
+      hear('Почини вход');
+      const container = await talking();
+      await click(toggle(container));
+      await answer(31);
+      await answer(32);
+      await press(container);
+      expect(sounding()).toBeNull();
+      await release();
+      expect(sounding(), 'прерванное не возвращается').toBeNull();
+    });
+
+    it('ответ, пришедший во время записи, звучит после неё', async () => {
+      hear('Почини вход');
+      const container = await talking();
+      await click(toggle(container));
+      await press(container);
+      await answer(31);
+      expect(sounding()).toBeNull();
+      await release();
+      expect(sounding()).toBe(31);
+    });
+
+    it('когда человек выключает режим, бот замолкает', async () => {
+      const container = await talking();
+      await click(toggle(container));
+      await answer(31);
+      await answer(32);
+      await click(toggle(container));
+      expect(sounding()).toBeNull();
+      expect(button(container, 'chat.stopVoice')).toBeUndefined();
+    });
+
+    it('если браузер не дал включить звук, чат говорит об этом', async () => {
+      blocked = true;
+      const container = await talking();
+      await click(toggle(container));
+      await answer(31);
+      expect(byTestId(container, 'message-voice')?.textContent).toContain('chat.soundBlocked');
+      // Нажатие браузеру подходит.
+      blocked = false;
+      await click(button(container, 'chat.playVoice'));
+      expect(sounding()).toBe(31);
+      expect(container.textContent).not.toContain('chat.soundBlocked');
+    });
+
+    it('если озвучить не удалось, текст остаётся, а причина видна', async () => {
+      const container = await talking();
+      await click(toggle(container));
+      // Запись просили байтами — и причина приходит ими же.
+      const refusal = { text: async () => 'локальный голос не запущен' };
+      const data = Object.assign(new Blob([]), refusal);
+      vi.mocked(http.get).mockRejectedValue({ response: { data } });
+      await answer(31);
+      expect(byTestId(container, 'message-voice')?.textContent).toContain(
+        'chat.voiceFailed: локальный голос не запущен',
+      );
+      expect(container.textContent).toContain('Вход починен');
+    });
+  });
 });
 
 /** Пункты открытого списка подсказок; список закрыт — null. */

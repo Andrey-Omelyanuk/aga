@@ -21,6 +21,16 @@ const connections: Llm[] = [
     is_default: false,
     native_tools: false,
   },
+  {
+    id: 3,
+    name: 'openai-voice',
+    api_url: 'https://api.openai.com/v1',
+    has_api_key: true,
+    model_name: 'gpt-4o-mini-tts',
+    is_default: false,
+    narrator_voice: 'alloy',
+    native_tools: true,
+  },
 ] as Llm[];
 
 const meta = {

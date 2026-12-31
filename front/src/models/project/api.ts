@@ -28,6 +28,9 @@ export const llmApi = {
   setDefault: (llmId: number | null) => http.post('/settings/llm-default', { llm_id: llmId }),
   /** Подключение, которое расшифровывает голос: id или null — снять выбор. */
   setSpeech: (llmId: number | null) => http.post('/settings/llm-speech', { llm_id: llmId }),
+  /** Подключение и голос, которыми озвучиваются ответы; null — снять выбор. */
+  setNarrator: (llmId: number | null, voice: string) =>
+    http.post('/settings/llm-narrator', { llm_id: llmId, voice }),
 };
 
 export interface McpPayload {

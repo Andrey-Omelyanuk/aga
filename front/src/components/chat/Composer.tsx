@@ -1,7 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Mic } from 'lucide-react';
+import { AudioLines, Mic } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { UserName } from '@/components/core/UserName';
 import { cn } from '@/lib/utils';
@@ -17,6 +17,7 @@ import { coreFilesApi } from '@/models/files';
 import { formatPlayTime } from '@/utils/dates';
 import { toaster } from '@/utils/toaster';
 import { useAction } from '@/utils/useAction';
+import { talk, voicePlayer } from './talk';
 import type { ReplyNote } from './useReply';
 import { useHold } from './useHold';
 import { useVoice } from './useVoice';
@@ -60,7 +61,8 @@ export interface ComposerProps {
   onCancelReply?: () => void;
   /** Отправлено: перечитать чат. */
   onSent: () => void;
-  /** Имя дежурного: он ответит, если никого не позвать. */
+  /** Имя дежурного: он ответит, если никого не позвать. С ним есть и режим
+   *  «Общение»: ответ дежурного звучит. */
   duty?: string | null;
   /** Подсказка о клавишах под полем (в узкой нити её нет). */
   hint?: boolean;
@@ -72,11 +74,13 @@ export interface ComposerProps {
  *  `/сокращение`, прикрепляет файлы (кнопкой, вставкой, перетаскиванием),
  *  записывает голос, пока держат кнопку или Ctrl+Пробел (запись — файлом,
  *  расшифровка — в текст, и сообщение сразу уходит), и отвечает на выбранное
- *  сообщение (`parent_id`) — так же отвечают на вопрос агента.
+ *  сообщение (`parent_id`) — так же отвечают на вопрос агента. Здесь же включают
+ *  «Общение» (`talk.ts`).
  *  Монтировать с `key={chatId}`. */
 export const Composer = observer((props: ComposerProps) => {
   const { chatId, placeholder, participants, invitable, shortcuts, replyTo, onCancelReply, onSent } = props;
   const { isPrivate } = props;
+  const talking = !!props.duty && talk.isOn(chatId);
   const { t } = useTranslation();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachInput = useRef<HTMLInputElement>(null);
@@ -173,7 +177,9 @@ export const Composer = observer((props: ComposerProps) => {
       const voices = text ? idsOf(attached.filter((f) => f.voice === 'heard')) : [];
       // Отправка могла удаться и при потерянном ответе — тогда эти id уже заняты.
       uploaded.current.clear();
-      const send = () => messageApi.send(chatId, body, parentId.current, ids, voices);
+      // Режим — какой сейчас: пока голос расшифровывался, его могли переключить.
+      const fromTalk = !!props.duty && talk.isOn(chatId);
+      const send = () => messageApi.send(chatId, body, parentId.current, ids, voices, fromTalk);
       await act(send, null, 'chat.sendFailed');
     }
     setSending(false);
@@ -207,6 +213,13 @@ export const Composer = observer((props: ComposerProps) => {
     },
     () => toaster.show({ message: t('chat.holdToRecord') }),
   );
+  // Бот молчит, пока говорит человек, — с нажатия, а не с первого звука.
+  const speaking = askingMic || voice.recording;
+  useEffect(() => {
+    if (!speaking) return;
+    voicePlayer.pause();
+    return () => voicePlayer.resume();
+  }, [speaking]);
   // Сообщение без записи или её текста ушло бы агенту неполным.
   const busy = sending || transcribing || voice.recording;
   const micHold = useHold(
@@ -474,6 +487,20 @@ export const Composer = observer((props: ComposerProps) => {
             <Mic className={cn(voice.recording && 'animate-pulse')} />
             {voice.recording && formatPlayTime(voice.seconds)}
           </Button>
+          {props.duty && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className={cn('gap-1.5 px-1.5', talking ? 'bg-primary-soft text-primary' : 'text-muted-foreground')}
+              aria-label={t('chat.talk')}
+              aria-pressed={talking}
+              title={t(talking ? 'chat.talkOff' : 'chat.talkOn')}
+              onClick={() => talk.set(chatId, !talking)}
+            >
+              <AudioLines />
+              <span className="hidden sm:inline">{t('chat.talk')}</span>
+            </Button>
+          )}
           <span className="flex-1 truncate text-xs text-muted-foreground">
             {props.hint && <span className="hidden sm:inline">{t('chat.inputHint')}</span>}
           </span>
