@@ -66,7 +66,7 @@ verify: ## Стенд жив, станции изолированы (e2e/verify.
 e2e: ## Сценарии в браузере на отдельном стенде <STAND>-e2e (e2e/run.sh)
 	bash e2e/run.sh
 test: ## Тесты ядра
-	$(CARGO_IN_MAIN) test
+	CARGO="$(CARGO)" bash main/test.sh
 test-station: ## Живые проверки ядра на поде станции и S3 (нужен стенд)
 	$(WITH_LIB); need_stand; \
 	k port-forward service/s3 19000:9000 >/dev/null & pf=$$!; trap "kill $$pf" EXIT; \

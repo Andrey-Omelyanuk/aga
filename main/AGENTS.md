@@ -35,6 +35,7 @@
 ```
 main/
 ├── Cargo.toml, Dockerfile   # пакет aga; образ: kubectl + git + бинарь
+├── test.sh                  # `make test`: тесты в нескольких процессах
 ├── prompts/                 # инструкция агентам и протокол инструментов (в бинаре)
 ├── config/                  # roles.yaml (runtime, gitignored); пример — config.example.yml
 ├── data/                    # runtime: trace.db, git/, files/ (gitignored)
@@ -277,7 +278,9 @@ main/
   OpenCode Go; id после сида одинаковые.
 
 ## Verification
-- `make test` — `cargo test` в `main/`. Тесты живут рядом с кодом: `#[cfg(test)]`
+- `make test` — все тесты в нескольких процессах (`test.sh`): так быстрее,
+  чем `cargo test`. Один тест или модуль — `cargo test <имя>` в `main/`.
+- Тесты живут рядом с кодом: `#[cfg(test)]`
   в модулях, `*/tests.rs`, тесты роутера — в `server/tests/`.
   Имена тестов — утверждения о поведении (`participant_cannot_change_platform_settings`,
   `callback_rejects_missing_or_foreign_state`, …); полный список —

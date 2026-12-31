@@ -378,7 +378,7 @@ aga/
 
 ## Verification
 - Сборка и линт ядра: `make build`, `make lint` — без ошибок.
-- Тесты ядра: `make test` (cargo test в `main/`); монтаж роликов проекта `blog` —
+- Тесты ядра: `make test` (`main/test.sh`); монтаж роликов проекта `blog` —
   `make test-montage` (в Docker).
 - Фронт: `make run-front` — страница грузится без ошибок консоли; Storybook
   и unit-тесты строятся без ошибок.

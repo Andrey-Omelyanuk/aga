@@ -46,6 +46,18 @@ tower = { version = "0.5", features = ["util"] }
 http = "1"
 tempfile = "3"
 
+# Хеш пароля и SQLite без оптимизации занимают в тестах больше времени, чем сами
+# проверки. Код ядра — без неё: он пересобирается при каждой правке.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+# Выше первого уровня SQLite собирается минуту и дольше, а тесты быстрее не идут.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = true

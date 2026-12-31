@@ -2,7 +2,7 @@
 //! временном каталоге теста, а мок-серверы живут в его рантайме Tokio.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Value};
 
@@ -47,9 +47,30 @@ pub fn temp_path(name: &str) -> PathBuf {
     temp_dir().join(format!("{name}-{}", uuid::Uuid::new_v4()))
 }
 
-/// Путь к новой пустой БД.
+/// Путь к новой пустой БД. Таблицы в ней уже есть — копия одной на процесс:
+/// создавать их заново в каждом тесте дольше, чем идёт сам тест.
 pub fn temp_db() -> String {
-    temp_path("db").to_string_lossy().into_owned()
+    static EMPTY: OnceLock<Vec<u8>> = OnceLock::new();
+    let path = temp_path("db");
+    std::fs::write(&path, EMPTY.get_or_init(empty_db)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// Файл БД со схемой и без данных. Свой поток — потому что тест уже может идти в
+/// рантайме Tokio, а ждать внутри него нельзя.
+fn empty_db() -> Vec<u8> {
+    let path = temp_path("empty-db");
+    let file = path.clone();
+    let create = move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let pool = crate::db::open(file.to_str().unwrap()).await.unwrap();
+            // Закрытие переносит WAL в сам файл.
+            pool.close().await;
+        });
+    };
+    std::thread::spawn(create).join().unwrap();
+    std::fs::read(path).unwrap()
 }
 
 /// Сервер на случайном порту этой машины; возвращает `http://адрес`.
