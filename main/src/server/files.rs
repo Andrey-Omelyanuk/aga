@@ -123,7 +123,7 @@ fn listing(path: &str, address: Option<String>, children: Vec<FileEntry>) -> ser
 }
 
 /// Положить байты файла в хранилище.
-async fn put_blob(state: &AppState, key: &str, bytes: Bytes) -> Result<(), AppError> {
+pub(super) async fn put_blob(state: &AppState, key: &str, bytes: Bytes) -> Result<(), AppError> {
     let put = state.files.put(key, bytes).await;
     put.map_err(|e| AppError::internal(format!("хранилище файлов: {e}")))
 }

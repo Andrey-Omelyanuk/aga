@@ -170,6 +170,10 @@ pub struct Message {
     /// от одной просьбы бывает несколько задач.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_thread_id: Option<i64>,
+    /// Кому слышна запись этого ответа (`chat/talk.rs`).
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heard_by: Vec<i64>,
     /// Прикреплённые файлы, в порядке прикрепления (`chat/files.rs`).
     #[sqlx(skip)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -196,6 +200,10 @@ pub struct NewMessage<'a> {
     pub uploads: &'a [i64],
     /// Какие из `uploads` — записи голоса, чей текст уже в `body`: агент их не видит.
     pub voices: &'a [i64],
+    /// Отправлено из режима «Общение»: ответ дежурного автор услышит.
+    pub talk: bool,
+    /// Кому слышен этот ответ агента.
+    pub heard_by: &'a [i64],
     /// Сообщения, чьи файлы несёт и это, — у копии из нити в родителе.
     pub files_of: &'a [i64],
     /// Запуск задачи по расписанию: отмечается вместе с сообщением.

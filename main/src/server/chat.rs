@@ -596,6 +596,9 @@ pub struct SendMessageRequest {
     /// Какие из `files` — записи голоса, чей текст уже в `body`: агент их не видит.
     #[serde(default)]
     pub voices: Vec<i64>,
+    /// Отправлено из режима «Общение»: ответ дежурного автор услышит.
+    #[serde(default)]
+    pub talk: bool,
     /// Часовой пояс автора сейчас, минут от UTC: «в 9» в просьбе — по его часам.
     #[serde(default)]
     pub utc_offset: Option<i64>,
@@ -621,6 +624,7 @@ pub(super) async fn send_message(
         parent_id: payload.parent_id,
         uploads: &payload.files,
         voices: &payload.voices,
+        talk: payload.talk,
         ..payload.body.as_str().into()
     };
     let sent = state.chat_store.send_message(chat_id, user_id, new).await?;

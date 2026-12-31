@@ -26,7 +26,7 @@ impl Shared {
     }
 }
 
-async fn archive(who: &Client, chat: i64) -> StatusCode {
+pub(super) async fn archive(who: &Client, chat: i64) -> StatusCode {
     who.post(format!("/chats/{chat}/archive"), json!({}))
         .await
         .0

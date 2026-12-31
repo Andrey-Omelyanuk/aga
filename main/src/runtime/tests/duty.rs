@@ -19,7 +19,7 @@ impl Stand {
         bot
     }
 
-    async fn put_on_duty(&self, bot: i64) {
+    pub(super) async fn put_on_duty(&self, bot: i64) {
         let agent = self.platform.agent_for_user(bot).await.unwrap().unwrap();
         let set = self.platform.set_agent_duty(agent.id, true).await;
         set.unwrap();
@@ -45,7 +45,7 @@ impl Stand {
     }
 
     /// Дальше отвечает LLM, запросы к которой видны.
-    async fn spy_llm(&self) -> Bodies {
+    pub(super) async fn spy_llm(&self) -> Bodies {
         let (url, bodies) = mock_llm(vec!["Готово"]).await;
         use_llm(&self.platform, "spy", url).await;
         bodies
@@ -53,7 +53,7 @@ impl Stand {
 }
 
 /// Тексты сообщений запроса к LLM с ролью `role`.
-fn texts(body: &Value, role: &str) -> Vec<String> {
+pub(super) fn texts(body: &Value, role: &str) -> Vec<String> {
     let messages = body["messages"].as_array().unwrap().iter();
     messages
         .filter(|m| m["role"] == role)

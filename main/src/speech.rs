@@ -6,13 +6,15 @@
 //! `AGA_SPEECH_MODEL`. Выбранное подключение важнее; локальный работает, пока
 //! оно не выбрано. Отказ подключения на локальный не переключает: админ
 //! выбрал сервис сам и должен увидеть, что тот не работает.
+//!
+//! Обратное — текст в голос — делает такой же сервис (`narration.rs`).
 
 use crate::platform::LlmConnection;
-use reqwest::{multipart, Client};
+use reqwest::{multipart, Client, RequestBuilder};
 use serde::Deserialize;
 use std::time::Duration;
 
-/// Сколько ждать расшифровку: длинная запись на CPU считается минутами. Столько
+/// Сколько ждать сервис: длинная запись на CPU считается минутами. Столько
 /// же ждёт ingress стенда (`70-ingress.yaml`).
 const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -34,6 +36,8 @@ pub enum SpeechError {
     Refused(reqwest::StatusCode, String),
     #[error("в ответе нет времени слов и фраз")]
     Untimed,
+    #[error("в ответе нет звука")]
+    Silent,
 }
 
 #[derive(Deserialize)]
@@ -105,14 +109,22 @@ impl From<LlmConnection> for SpeechService {
     }
 }
 
+/// Непустая переменная окружения.
+pub(crate) fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
 impl SpeechService {
     /// Локальный сервис. Не заданы адрес или модель — его нет (`make run`).
     pub fn local_from_env() -> Option<Self> {
-        let env = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        Self::from_env("AGA_SPEECH_URL", "AGA_SPEECH_MODEL")
+    }
+
+    pub(crate) fn from_env(url: &str, model: &str) -> Option<Self> {
         Some(Self {
-            url: env("AGA_SPEECH_URL")?.trim_end_matches('/').to_string(),
+            url: env(url)?.trim_end_matches('/').to_string(),
             key: None,
-            model: env("AGA_SPEECH_MODEL")?,
+            model: env(model)?,
         })
     }
 
@@ -160,13 +172,21 @@ impl SpeechService {
         let form = form
             .text("model", self.model.clone())
             .part("file", multipart::Part::bytes(audio).file_name(name));
+        self.call("audio/transcriptions", |req| req.multipart(form))
+            .await
+    }
+
+    /// Вызвать `path` сервиса; отказ — ошибка с телом ответа.
+    pub(crate) async fn call(
+        &self,
+        path: &str,
+        fill: impl FnOnce(RequestBuilder) -> RequestBuilder,
+    ) -> Result<reqwest::Response, SpeechError> {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(TIMEOUT)
             .build()?;
-        let mut req = client
-            .post(format!("{}/audio/transcriptions", self.url))
-            .multipart(form);
+        let mut req = fill(client.post(format!("{}/{path}", self.url)));
         if let Some(key) = &self.key {
             req = req.bearer_auth(key);
         }

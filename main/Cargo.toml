@@ -40,6 +40,8 @@ jsonwebtoken = "9"
 bytes = "1"
 futures-util = "0.3"
 url = { version = "2", features = ["serde"] }
+# Разметка ответа — перед тем, как читать его вслух.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

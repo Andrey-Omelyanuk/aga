@@ -2,7 +2,7 @@
 //! - `projects` — проекты и их команда;
 //! - `teams` — команды: члены, история состава;
 //! - `agents` — агенты пользователей: привязка, настройки, выключатель;
-//! - `llm` — подключения к LLM: дефолтное и для расшифровки голоса;
+//! - `llm` — подключения к LLM: дефолтное, для расшифровки голоса и для озвучки;
 //! - `mcp` — каталог MCP-серверов и проверка их инструментов;
 //! - `capabilities` — каталог способностей: скиллы, сокращения, история;
 //! - `sso` — вход веб-клиента через Keycloak (`/auth/*`);
@@ -11,6 +11,7 @@
 //! - `git` — git проектов по smart HTTP для станций (доступ команды агента);
 //! - `files` — файлы проекта, чата и личные: по правам, по адресу с секретом,
 //!   со станции;
+//! - `narration` — запись ответа дежурного в режиме «Общение»;
 //! - `apps` — опубликованные приложения: прокси по хосту запроса, список;
 //! - `plans` — планы проектов: список, история, отмена;
 //! - `schedule` — задачи чата по расписанию: список в детали чата, отмена;
@@ -32,7 +33,8 @@
 //! Настройки платформы — только админ (`Admin`: суперпользователь из БД
 //! / realm-роль `admin` при SSO / аноним-супер, если вход выключен, иначе 403):
 //! создание/правка/удаление `/llms` и `/mcp-servers`, `POST
-//! /settings/llm-default` и `/settings/llm-speech`, заморозка проекта. Участник читает эти списки, но
+//! /settings/llm-default`, `/settings/llm-speech` и `/settings/llm-narrator`,
+//! заморозка проекта. Участник читает эти списки, но
 //! ключи `api_key` LLM и MCP наружу не отдаются — только признак `has_api_key`
 //! (`LlmConnectionView`/`McpServerView`); в PATCH поле `api_key` без значения
 //! (`null`/нет поля) оставляет ключ, `""` — удаляет.
@@ -69,6 +71,7 @@ mod files;
 mod git;
 mod llm;
 mod mcp;
+mod narration;
 mod plans;
 mod projects;
 mod schedule;
@@ -106,6 +109,8 @@ pub struct AppState {
     pub files: crate::blobs::Blobs,
     /// Локальное распознавание речи (Whisper кластера). None — его нет.
     pub local_speech: Option<crate::speech::SpeechService>,
+    /// Локальный голос для озвучки ответов — пока админ не выбрал подключение.
+    pub local_narrator: Option<crate::narration::Narrator>,
     /// Зона публикаций: хосты, по которым открываются приложения станций.
     pub apps_zone: crate::apps::Zone,
     /// Сетевой адрес станции (`Cluster::pod_host`); тесты подставляют свой.
@@ -303,6 +308,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/settings/llm-default", post(llm::set_llm_default))
         .route("/settings/llm-speech", post(llm::set_speech_llm))
+        .route("/settings/llm-narrator", post(llm::set_narrator_llm))
         // === Каталог MCP-серверов ===
         // http (Streamable HTTP по url) или stdio (команда в воркстейшне
         // агента). Агент набора получает инструменты серверов по имени.
@@ -344,6 +350,7 @@ pub fn create_router(state: AppState) -> Router {
             get(chat::list_chat_messages).post(chat::send_message),
         )
         .route("/messages/:id/thread", post(chat::start_message_thread))
+        .route("/messages/:id/voice", get(narration::message_voice))
         .route(
             "/messages/:id/to-parent",
             post(chat::post_message_to_parent),

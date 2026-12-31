@@ -25,6 +25,7 @@ mod git;
 mod llm;
 mod local_auth;
 mod mcp;
+mod narration;
 mod plans;
 mod private_chat;
 mod projects;
@@ -77,6 +78,7 @@ async fn test_state(sso: bool) -> AppState {
         git: crate::git_host::GitHost::new(crate::testing::temp_path("git")),
         files: crate::blobs::Blobs::Fs(crate::testing::temp_path("files")),
         local_speech: None,
+        local_narrator: None,
         apps_zone: crate::apps::Zone::parse("http://app.localhost").unwrap(),
         // Приложения «станции» в тестах слушают на этой машине.
         station_host: |_, _| "127.0.0.1".to_string(),

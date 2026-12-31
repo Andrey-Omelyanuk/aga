@@ -20,6 +20,7 @@ mod plans;
 mod schedule;
 mod stations;
 mod superadmin;
+mod talk;
 mod to_people;
 
 /// Актор правок команды в тестах (имя для истории не важно).

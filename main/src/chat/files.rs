@@ -292,7 +292,7 @@ pub(super) async fn copy_files(
 
 impl ChatStore {
     /// Секрет области (заводится при первом обращении).
-    async fn area_secret(&self, area: FileArea) -> Result<String, sqlx::Error> {
+    pub(super) async fn area_secret(&self, area: FileArea) -> Result<String, sqlx::Error> {
         sqlx::query("INSERT OR IGNORE INTO file_areas (kind, owner_id, secret) VALUES (?, ?, ?)")
             .bind(area.kind())
             .bind(area.owner())

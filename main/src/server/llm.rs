@@ -1,5 +1,5 @@
-//! Подключения к LLM (страница «LLM»), выбор дефолтной LLM и той, что
-//! расшифровывает голос.
+//! Подключения к LLM (страница «LLM»), выбор дефолтной LLM, той, что
+//! расшифровывает голос, и той, что озвучивает ответы.
 
 use axum::{
     extract::{Path, State},
@@ -22,6 +22,7 @@ pub struct LlmConnectionView {
     pub model_name: String,
     pub is_default: bool,
     pub is_speech: bool,
+    pub narrator_voice: Option<String>,
     pub native_tools: bool,
     pub max_tokens: Option<i64>,
     pub temperature: Option<f64>,
@@ -37,6 +38,7 @@ impl From<crate::platform::LlmConnection> for LlmConnectionView {
             model_name: c.model_name,
             is_default: c.is_default,
             is_speech: c.is_speech,
+            narrator_voice: c.narrator_voice,
             native_tools: c.native_tools,
             max_tokens: c.max_tokens,
             temperature: c.temperature,
@@ -149,5 +151,29 @@ pub(super) async fn set_speech_llm(
         .set_speech_llm(payload.llm_id)
         .await
         .found()?;
+    Ok(StatusCode::OK)
+}
+
+/// Чем озвучивать ответы: подключение и имя голоса; без подключения — снять выбор.
+#[derive(Deserialize)]
+pub struct ChooseNarratorRequest {
+    pub llm_id: Option<i64>,
+    #[serde(default)]
+    pub voice: String,
+}
+
+/// Выбрать подключение и голос для озвучки ответов; `null` — снять выбор.
+pub(super) async fn set_narrator_llm(
+    _: Admin,
+    State(state): State<AppState>,
+    Json(payload): Json<ChooseNarratorRequest>,
+) -> Result<StatusCode, AppError> {
+    let voice = payload.voice.trim();
+    if payload.llm_id.is_some() && voice.is_empty() {
+        let reason = "назовите голос: без него сервис не озвучивает";
+        return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
+    }
+    let choice = payload.llm_id.map(|id| (id, voice));
+    state.platform.set_narrator_llm(choice).await.found()?;
     Ok(StatusCode::OK)
 }

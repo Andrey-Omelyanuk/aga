@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::stations::RuntimeStations;
 use super::{resolve_agent, AgentRuntime, Consent, Job};
-use crate::access::agent_answers;
+use crate::access::{agent_answers, duty_agent};
 use crate::agent::{Agent, AgentOutcome, Instructions, Step, StepSender, ThreadStarter};
 use crate::chat::{Message, NewMessage, USER_BOT};
 use crate::workstation::Stations;
@@ -34,6 +34,7 @@ impl AgentRuntime {
             asked = vec![step];
         }
 
+        let listeners = self.listeners(job).await;
         let native = role_config.llm.native_tools;
         let context = match crate::context::build_context(
             &self.chat_store,
@@ -64,7 +65,7 @@ impl AgentRuntime {
             stations = Arc::new(all);
         } else {
             let own = self.stations_for(job.caller(), job.agent.is_admin);
-            note = Some(self.note(job, &own, native).await);
+            note = Some(self.note(job, &own, native, &listeners).await);
             instructions = Instructions::AGENTS;
             stations = Arc::new(own);
         }
@@ -113,7 +114,7 @@ impl AgentRuntime {
                     }
                 }
                 // В чат — сам текст вопроса; ответ — «ответ на это сообщение».
-                let message = self.say(job, &question).await;
+                let message = self.say(job, &question, &listeners).await;
                 let message = message.ok_or("чат не принял вопрос")?;
                 let _ = self
                     .trace_store
@@ -141,7 +142,7 @@ impl AgentRuntime {
         // Шаги уже в чате — финальный ответ идёт после них.
         let _ = poster.await;
 
-        let reply = self.say(job, &text).await;
+        let reply = self.say(job, &text, &listeners).await;
         let reply = reply.ok_or("чат не принял ответ")?;
         self.centrifuge
             .publish_message(&self.chat_store, &reply)
@@ -187,10 +188,11 @@ impl AgentRuntime {
 
     /// Сообщение агента в чат от имени его пользователя; None — чат его не
     /// принял. Событие публикует вызывающий — после того, как
-    /// запишет связанное с сообщением.
-    async fn say(&self, job: &Job, text: &str) -> Option<Message> {
+    /// запишет связанное с сообщением. Слышат его `listeners`.
+    async fn say(&self, job: &Job, text: &str, listeners: &[i64]) -> Option<Message> {
         let message = NewMessage {
             by_agent: true,
+            heard_by: listeners,
             ..text.into()
         };
         let sent = self
@@ -200,6 +202,32 @@ impl AgentRuntime {
         let sent = sent.ok().flatten()?;
         self.remember_trigger(sent.id, job.cause()).await;
         Some(sent)
+    }
+
+    /// Кто услышит ответ: спросившие из режима «Общение», которым в этом чате
+    /// отвечает по умолчанию именно этот агент. Остальные боты, как и все в нитях,
+    /// отвечают текстом: режим — разговор с дежурным.
+    async fn listeners(&self, job: &Job) -> Vec<i64> {
+        let (chats, platform) = (&self.chat_store, &self.platform);
+        let askers = chats.talk_askers(&job.asked).await;
+        let askers = askers.unwrap_or_else(|e| {
+            tracing::warn!("runtime: кто спросил из «Общения», не узнать: {e}");
+            Vec::new()
+        });
+        let mut listeners = Vec::new();
+        if askers.is_empty() {
+            return listeners;
+        }
+        let Ok(Some(chat)) = chats.get_chat(job.chat_id).await else {
+            return listeners;
+        };
+        for asker in askers {
+            let duty = duty_agent(chats, platform, &chat, asker).await;
+            if duty.is_some_and(|agent| agent.id == job.agent.id) {
+                listeners.push(asker);
+            }
+        }
+        listeners
     }
 
     /// Запомнить, на что агент отвечал: по этому видно, кто попросил
@@ -245,9 +273,16 @@ impl AgentRuntime {
     /// Заметка агенту на прогон: проект чата, его открытые планы и станции с
     /// описаниями — чтобы он с первого шага знал, где что есть, и не искал сам. Агенту-админу — ещё и
     /// внешний репозиторий проекта, если есть чем с ним работать (`native`).
-    /// Дежурному — ещё и боты его команды. Время — последним: до него заметка у
-    /// соседних прогонов одинакова, и провайдер LLM берёт её из кеша.
-    async fn note(&self, job: &Job, stations: &RuntimeStations, native: bool) -> String {
+    /// Дежурному — ещё и боты его команды. Время и то, что ответ услышат
+    /// `listeners`, — последними: до них заметка у соседних прогонов одинакова, и
+    /// провайдер LLM берёт её из кеша.
+    async fn note(
+        &self,
+        job: &Job,
+        stations: &RuntimeStations,
+        native: bool,
+        listeners: &[i64],
+    ) -> String {
         let duty = match job.agent.is_duty {
             true => Some(self.duty_note(job).await),
             false => None,
@@ -274,8 +309,23 @@ impl AgentRuntime {
             .chain(plans)
             .chain(list)
             .chain([self.clock_note(job).await])
+            .chain(self.voice_note(listeners).await)
             .collect();
         notes.join("\n")
+    }
+
+    /// Предупреждение: этот ответ будут слушать. Не слушает никто — None.
+    async fn voice_note(&self, listeners: &[i64]) -> Option<String> {
+        let mut names = Vec::new();
+        for user_id in listeners {
+            names.push(format!("@{}", self.user_name(*user_id).await));
+        }
+        (!names.is_empty()).then(|| {
+            format!(
+                "Этот ответ aga прочитает вслух — его слушают: {}. Пиши его для голоса.",
+                names.join(", ")
+            )
+        })
     }
 
     /// Заметка дежурному: каким ботам в этом чате можно передать работу и чем

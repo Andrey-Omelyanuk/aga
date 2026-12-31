@@ -15,6 +15,7 @@ mod git_host;
 mod llm;
 mod mcp;
 mod names;
+mod narration;
 mod platform;
 mod project_files;
 mod runtime;
@@ -282,6 +283,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         git,
         files,
         local_speech: speech::SpeechService::local_from_env(),
+        local_narrator: narration::Narrator::local_from_env(),
         apps_zone,
         station_host: cluster::Cluster::pod_host,
     };

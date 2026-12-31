@@ -236,6 +236,18 @@ CREATE TABLE IF NOT EXISTS voice_files (
     secret TEXT PRIMARY KEY
 );
 
+-- Режим «Общение» (chat/talk.rs): сообщение отправлено из него. Таблицами, а не
+-- колонками сообщения: их старая БД получит без сброса стенда.
+CREATE TABLE IF NOT EXISTS talk_messages (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id)
+);
+-- Кому слышна запись ответа дежурного.
+CREATE TABLE IF NOT EXISTS narrated_replies (
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    PRIMARY KEY (message_id, user_id)
+);
+
 -- Файл к сообщению, которое ещё не отправлено: байты уже в хранилище, а среди
 -- файлов чата он появится вместе с сообщением.
 CREATE TABLE IF NOT EXISTS chat_uploads (
@@ -420,6 +432,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_llm_connections_default
 CREATE TABLE IF NOT EXISTS speech_llm (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     llm_id INTEGER NOT NULL REFERENCES llm_connections(id) ON DELETE CASCADE
+);
+
+-- Подключение и голос, которыми озвучиваются ответы; строка — не больше одной.
+CREATE TABLE IF NOT EXISTS narrator_llm (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    llm_id INTEGER NOT NULL REFERENCES llm_connections(id) ON DELETE CASCADE,
+    voice TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS mcp_servers (

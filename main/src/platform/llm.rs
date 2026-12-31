@@ -21,15 +21,21 @@
 //! распознавание речи, сервис — с OpenAI-совместимым `/audio/transcriptions`.
 //! Не выбрано или удалено — голос расшифровывает локальный сервис (`speech.rs`).
 //!
+//! Так же выбирают, чем озвучивать ответы в режиме «Общение» (`narrator_llm`;
+//! `POST /settings/llm-narrator`), — сервис с `/audio/speech` и его голос: какие
+//! голоса у него есть, сервис не говорит, имя вводит админ. Без выбора читает
+//! локальный голос (`narration.rs`).
+//!
 //! Ключ наружу не отдаётся (`has_api_key`, write-only). LLM из env не читается
 //! вовсе (LLM_API_URL/LLM_API_KEY/LLM_MODEL и bootstrap нет): подключение на
 //! стенде создаёт сид или админ вручную на странице «LLM».
 
 use super::*;
 
-/// Подключения с признаком `is_speech`.
+/// Подключения с тем, что им поручено из голоса: `is_speech`, `narrator_voice`.
 const CONNECTIONS: &str = "SELECT c.*, EXISTS (SELECT 1 FROM speech_llm s WHERE s.llm_id = c.id) \
-     AS is_speech FROM llm_connections c";
+     AS is_speech, (SELECT n.voice FROM narrator_llm n WHERE n.llm_id = c.id) \
+     AS narrator_voice FROM llm_connections c";
 
 impl PlatformStore {
     // === Методы для управления подключениями к LLM ===
@@ -161,5 +167,42 @@ impl PlatformStore {
         ))
         .fetch_optional(&self.pool)
         .await
+    }
+
+    /// Выбрать подключение и голос для озвучки (None — снять выбор). Возвращает
+    /// false, если подключения нет: прежний выбор остаётся.
+    pub async fn set_narrator_llm(&self, choice: Option<(i64, &str)>) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM narrator_llm")
+            .execute(&mut *tx)
+            .await?;
+        if let Some((id, voice)) = choice {
+            let chosen = sqlx::query(
+                "INSERT INTO narrator_llm (id, llm_id, voice) \
+                 SELECT 1, id, ? FROM llm_connections WHERE id = ?",
+            )
+            .bind(voice)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            if chosen.rows_affected() == 0 {
+                return Ok(false);
+            }
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Подключение и голос для озвучки. None — не выбраны.
+    pub async fn narrator_llm(&self) -> Result<Option<NarratorLlm>, sqlx::Error> {
+        let llm: Option<LlmConnection> = sqlx::query_as(&format!(
+            "{CONNECTIONS} JOIN narrator_llm chosen ON chosen.llm_id = c.id"
+        ))
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(llm.and_then(|llm| {
+            let voice = llm.narrator_voice.clone()?;
+            Some(NarratorLlm { llm, voice })
+        }))
     }
 }

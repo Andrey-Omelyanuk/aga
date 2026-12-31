@@ -24,6 +24,9 @@ erDiagram
     chats ||--o{ chat_reads : "прочитано"
     chat_users ||--o{ chat_reads : "кем"
     messages ||..o| message_triggers : "повод сообщения агента"
+    messages ||--o| talk_messages : "из режима «Общение»"
+    messages ||--o{ narrated_replies : "озвученный ответ"
+    chat_users ||--o{ narrated_replies : "кто слышит"
     chats ||--o| scheduled_tasks : "нить задачи по расписанию"
     chat_users ||--o{ scheduled_tasks : "попросил; чей агент делает"
     scheduled_tasks ||--o{ scheduled_runs : "прогоны"
@@ -261,6 +264,7 @@ erDiagram
     agents ||--o| duty_agents : "дежурный"
     llm_connections |o--o{ agents : "модель"
     llm_connections ||--o| speech_llm : "для голоса"
+    llm_connections ||--o| narrator_llm : "для озвучки"
     agents ||--o{ agent_capabilities : "скиллы"
     capabilities ||--o{ agent_capabilities : "кому даны"
     capabilities ||--o{ capability_history : "история правок"
@@ -301,6 +305,12 @@ erDiagram
     speech_llm {
         integer id PK "всегда 1: строка одна"
         integer llm_id FK "расшифровывает голос"
+    }
+
+    narrator_llm {
+        integer id PK "всегда 1: строка одна"
+        integer llm_id FK "озвучивает ответы"
+        text voice "каким голосом"
     }
 
     capabilities {

@@ -24,9 +24,10 @@ use std::collections::HashMap;
 use super::files::{attach_uploads, copy_files};
 use super::members::join_by_message;
 use super::schedule::start_run;
+use super::talk::remember_talk;
 use super::*;
 
-/// Сообщения `m` со всем, кроме файлов.
+/// Сообщения `m` со всем, кроме файлов и слушателей.
 const SELECT_MESSAGE: &str = "SELECT m.*, \
      EXISTS (SELECT 1 FROM scheduled_runs r WHERE r.message_id = m.id) AS scheduled, \
      (SELECT t.chat_id FROM scheduled_runs r JOIN scheduled_tasks t ON t.id = r.task_id \
@@ -60,6 +61,7 @@ impl ChatStore {
             return Ok(None);
         }
         copy_files(&mut tx, chat.root_id, message.files_of, id).await?;
+        remember_talk(&mut tx, id, &message).await?;
         match message.run {
             Some(run) if !start_run(&mut tx, id, run).await? => return Ok(None),
             // Текст задачи тот же при каждом запуске: `@имя` в нём возвращало бы
@@ -100,6 +102,7 @@ impl ChatStore {
             return Ok(None);
         };
         message.files = self.message_files(id).await?;
+        message.heard_by = self.message_listeners(id).await?;
         Ok(Some(message))
     }
 
@@ -233,8 +236,10 @@ impl ChatStore {
                 files.entry(message).or_default().push(file);
             }
         }
+        let mut listeners = self.listeners_in_chat(chat_id).await?;
         for message in &mut messages {
             message.files = files.remove(&message.id).unwrap_or_default();
+            message.heard_by = listeners.remove(&message.id).unwrap_or_default();
         }
         Ok(messages)
     }

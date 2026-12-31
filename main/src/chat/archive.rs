@@ -47,16 +47,22 @@ impl ChatStore {
         }
         let mut tx = self.pool.begin().await?;
         let blobs = sqlx::query_scalar(
+            // Записи ответов — по ключам `ChatStore::voice_key`; не озвученных в
+            // хранилище нет, и удалять там нечего.
             "SELECT a.secret || '/' || f.secret FROM file_areas a, ( \
                  SELECT secret FROM file_nodes \
                  WHERE area_kind = 'chat' AND area_id = ?1 AND NOT is_dir \
-                 UNION SELECT secret FROM chat_uploads WHERE chat_id = ?1) f \
+                 UNION SELECT secret FROM chat_uploads WHERE chat_id = ?1 \
+                 UNION SELECT 'voice-' || n.message_id FROM narrated_replies n \
+                       JOIN messages m ON m.id = n.message_id \
+                       JOIN chats c ON c.id = m.chat_id WHERE c.root_id = ?1) f \
              WHERE a.kind = 'chat' AND a.owner_id = ?1",
         )
         .bind(chat.id)
         .fetch_all(&mut *tx)
         .await?;
         let tasks = format!("SELECT task_id FROM task_chats WHERE chat_id IN ({TREE})");
+        let messages = format!("SELECT id FROM messages WHERE chat_id IN ({TREE})");
         // Сначала то, что ссылается: участники уходят каскадом вместе с чатом.
         for rows in [
             "voice_files WHERE secret IN ( \
@@ -70,10 +76,9 @@ impl ChatStore {
             &format!("task_chats WHERE chat_id IN ({TREE})"),
             &format!("agent_runs WHERE chat_id IN ({TREE})"),
             &format!("station_tokens WHERE chat_id IN ({TREE})"),
-            &format!(
-                "message_triggers WHERE message_id IN ( \
-                     SELECT id FROM messages WHERE chat_id IN ({TREE}))"
-            ),
+            &format!("message_triggers WHERE message_id IN ({messages})"),
+            &format!("talk_messages WHERE message_id IN ({messages})"),
+            &format!("narrated_replies WHERE message_id IN ({messages})"),
             &format!(
                 "scheduled_runs WHERE task_id IN ( \
                      SELECT id FROM scheduled_tasks WHERE chat_id IN ({TREE}))"

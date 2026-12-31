@@ -204,6 +204,8 @@ pub struct LlmConnection {
     pub is_default: bool,
     /// Расшифровывает голос (`speech_llm`).
     pub is_speech: bool,
+    /// Озвучивает ответы этим голосом (`narrator_llm`); None — не выбрано.
+    pub narrator_voice: Option<String>,
     /// Нативный function calling (`tools` в API). false — запасной текстовый
     /// режим: команды в блоках ```bash, вопрос — маркер `[ASK_HUMAN]`.
     pub native_tools: bool,
@@ -211,6 +213,13 @@ pub struct LlmConnection {
     pub max_tokens: Option<i64>,
     /// Температура; None — дефолт клиента.
     pub temperature: Option<f64>,
+}
+
+/// Чем озвучивать ответы в режиме «Общение».
+#[derive(Debug, Clone)]
+pub struct NarratorLlm {
+    pub llm: LlmConnection,
+    pub voice: String,
 }
 
 /// Спек подключения при создании/обновлении: название, url API, ключ, модель.
