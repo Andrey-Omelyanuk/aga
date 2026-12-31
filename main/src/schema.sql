@@ -441,6 +441,13 @@ CREATE TABLE IF NOT EXISTS narrator_llm (
     voice TEXT NOT NULL
 );
 
+-- Какой из локальных голосов читает ответы, пока подключение не выбрано; нет
+-- строки — голос стенда (AGA_NARRATOR_VOICE).
+CREATE TABLE IF NOT EXISTS local_narrator (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    voice TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,

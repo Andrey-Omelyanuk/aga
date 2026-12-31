@@ -330,3 +330,169 @@ async fn voices_of_answers_are_deleted_with_chat() {
     assert_eq!(t.blobs(), 0);
     assert_eq!(voice(&t.alice, &answer).await.0, StatusCode::NOT_FOUND);
 }
+
+/// Тот же сервис, но голоса он называет сам — `named`.
+async fn service_with_voices(named: Value) -> (String, Asked) {
+    let asked = Asked::default();
+    let seen = asked.clone();
+    let speak = move |axum::Json(body): axum::Json<Value>| {
+        seen.lock().unwrap().push((String::new(), body));
+        async { "preview-bytes" }
+    };
+    let app = Router::new()
+        .route("/v1/audio/speech", post(speak))
+        .route("/v1/audio/voices", get(|| async { axum::Json(named) }));
+    (format!("{}/v1", crate::testing::serve(app).await), asked)
+}
+
+const VOICES: &str = "/settings/narrator-voices";
+const PREVIEW: &str = "/settings/narrator-preview";
+
+/// Имена предложенных голосов и отмеченный выбранным.
+async fn offered(admin: &Client, uri: &str) -> (Vec<String>, Value) {
+    let (status, body) = admin.get(uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = parse(&body);
+    let voices = body["voices"].as_array().unwrap().iter();
+    let ids = voices.map(|v| v["id"].as_str().unwrap().to_string());
+    (ids.collect(), body["chosen"].clone())
+}
+
+#[tokio::test]
+async fn all_local_voices_are_offered_and_chosen_one_reads_answers() {
+    let named = json!({ "voices": [
+        { "id": "irina", "name": "Ирина", "group": "Silero", "noncommercial": true },
+        { "id": "F1" },
+    ]});
+    let (url, asked) = service_with_voices(named).await;
+    let mut state = test_state(true).await;
+    state.local_narrator = local(url);
+    let t = talk(state).await;
+    let admin = admin(&t.state);
+
+    let (_, body) = admin.get(VOICES).await;
+    let expected = json!({
+        "voices": [
+            { "id": "irina", "name": "Ирина", "group": "Silero", "noncommercial": true },
+            { "id": "F1", "name": "F1", "group": null, "noncommercial": false },
+        ],
+        "chosen": "irina",
+    });
+    assert_eq!(parse(&body), expected, "пока не выбран — голос стенда");
+
+    let choose = |choice: Value| admin.post("/settings/llm-narrator", choice);
+    choose(json!({ "llm_id": null, "voice": " F1 " })).await;
+    assert_eq!(offered(&admin, VOICES).await.1, "F1");
+    let answer = t.answer("Готово").await;
+    voice(&t.alice, &answer).await;
+    assert_eq!(asked.lock().unwrap()[0].1["voice"], "F1");
+
+    // Выбрали подключение — локальный больше не отмечен, вернулись — снова он.
+    let (other, _) = narrator_service(StatusCode::OK, "mp3-bytes").await;
+    choose_narrator(&t.state, &other).await;
+    assert_eq!(offered(&admin, VOICES).await.1, Value::Null);
+    choose(json!({ "llm_id": null, "voice": "irina" })).await;
+    assert_eq!(offered(&admin, VOICES).await.1, "irina");
+    assert!(t.state.platform.narrator_llm().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn connection_offers_voices_it_names_or_usual_openai_ones() {
+    let state = test_state(true).await;
+    let admin = admin(&state);
+    // Имена строками, как у многих совместимых сервисов.
+    let (names_them, _) = service_with_voices(json!({ "voices": ["masha", "alloy"] })).await;
+    let id = choose_narrator(&state, &names_them).await;
+    let (voices, chosen) = offered(&admin, &format!("{VOICES}?llm_id={id}")).await;
+    assert_eq!(voices, ["masha", "alloy"]);
+    assert_eq!(chosen, "alloy");
+
+    // Не знает такого запроса, отвечает другим, не отвечает вовсе.
+    let (silent, _) = narrator_service(StatusCode::OK, "mp3-bytes").await;
+    let (strange, _) = service_with_voices(json!({ "voices": [{ "voice_id": 7 }] })).await;
+    for url in [silent, strange, "http://127.0.0.1:1/v1".into()] {
+        let id = choose_narrator(&state, &url).await;
+        let (voices, _) = offered(&admin, &format!("{VOICES}?llm_id={id}")).await;
+        assert_eq!(voices.len(), 13);
+        assert!(voices.contains(&"nova".to_string()), "{voices:?}");
+    }
+    let missing = admin.get(format!("{VOICES}?llm_id=9999")).await;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admin_hears_preview_text_in_any_voice_without_choosing_it() {
+    let (url, local_asked) = service_with_voices(json!({ "voices": [] })).await;
+    let mut state = test_state(true).await;
+    state.local_narrator = local(url);
+    let (url, asked) = narrator_service(StatusCode::OK, "paid-bytes").await;
+    let id = choose_narrator(&state, &url).await;
+    let admin = admin(&state);
+
+    let preview = |llm_id: Value, voice: &str| {
+        let text = "**Вход** починен";
+        admin.post(
+            PREVIEW,
+            json!({ "llm_id": llm_id, "voice": voice, "text": text }),
+        )
+    };
+    let (status, sound) = preview(json!(null), "F1").await;
+    assert_eq!((status, sound.as_str()), (StatusCode::OK, "preview-bytes"));
+    assert_eq!(preview(json!(id), "nova").await.1, "paid-bytes");
+    // Проба читается так же, как ответ: без разметки.
+    let expected = |model: &str, voice: &str| json!({"model": model, "voice": voice, "input": "Вход починен.", "response_format": "mp3"});
+    assert_eq!(
+        local_asked.lock().unwrap()[0].1,
+        expected("piper-local", "F1")
+    );
+    assert_eq!(asked.lock().unwrap()[0].1, expected("tts-1", "nova"));
+    let chosen = state.platform.narrator_llm().await.unwrap().unwrap();
+    assert_eq!(chosen.voice, "alloy", "проба ничего не выбирает");
+}
+
+#[tokio::test]
+async fn when_preview_fails_reason_is_told() {
+    let mut state = test_state(true).await;
+    state.local_narrator = local("http://127.0.0.1:1/v1".into());
+    let (url, _) = narrator_service(StatusCode::UNAUTHORIZED, "bad key voice-key").await;
+    let id = choose_narrator(&state, &url).await;
+    let admin = admin(&state);
+    let long = "а".repeat(501);
+    for (llm_id, text, code, told) in [
+        (json!(null), "Готово", StatusCode::CONFLICT, "speech-up"),
+        (
+            json!(id),
+            "Готово",
+            StatusCode::BAD_GATEWAY,
+            "сервис озвучки",
+        ),
+        (
+            json!(id),
+            "`ls -la`",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "нечего",
+        ),
+        (json!(id), &long, StatusCode::BAD_REQUEST, "до 500"),
+    ] {
+        let asked = json!({ "llm_id": llm_id, "voice": "nova", "text": text });
+        let (status, reason) = admin.post(PREVIEW, asked).await;
+        assert_eq!(status, code, "{reason}");
+        assert!(reason.contains(told), "{reason}");
+        assert!(!reason.contains("voice-key"), "{reason}");
+    }
+    let (status, reason) = admin.get(VOICES).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(reason.contains("make speech-up"), "{reason}");
+}
+
+#[tokio::test]
+async fn only_admin_hears_previews() {
+    let (url, asked) = service_with_voices(json!({ "voices": ["irina"] })).await;
+    let mut state = test_state(true).await;
+    state.local_narrator = local(url);
+    let alice = alice(&state);
+    let preview = json!({ "llm_id": null, "voice": "irina", "text": "Готово" });
+    assert_eq!(alice.post(PREVIEW, preview).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(alice.get(VOICES).await.0, StatusCode::FORBIDDEN);
+    assert!(asked.lock().unwrap().is_empty());
+}

@@ -34,7 +34,7 @@
 //! / realm-роль `admin` при SSO / аноним-супер, если вход выключен, иначе 403):
 //! создание/правка/удаление `/llms` и `/mcp-servers`, `POST
 //! /settings/llm-default`, `/settings/llm-speech` и `/settings/llm-narrator`,
-//! заморозка проекта. Участник читает эти списки, но
+//! голоса и их пробы (`/settings/narrator-*`), заморозка проекта. Участник читает эти списки, но
 //! ключи `api_key` LLM и MCP наружу не отдаются — только признак `has_api_key`
 //! (`LlmConnectionView`/`McpServerView`); в PATCH поле `api_key` без значения
 //! (`null`/нет поля) оставляет ключ, `""` — удаляет.
@@ -309,6 +309,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/settings/llm-default", post(llm::set_llm_default))
         .route("/settings/llm-speech", post(llm::set_speech_llm))
         .route("/settings/llm-narrator", post(llm::set_narrator_llm))
+        .route("/settings/narrator-voices", get(narration::narrator_voices))
+        .route(
+            "/settings/narrator-preview",
+            post(narration::narrator_preview),
+        )
         // === Каталог MCP-серверов ===
         // http (Streamable HTTP по url) или stdio (команда в воркстейшне
         // агента). Агент набора получает инструменты серверов по имени.

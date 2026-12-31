@@ -5,20 +5,31 @@
 //! вместе с ним: текст в чате записи не ждёт, и не прозвучавшее никому не стоит
 //! денег. Готовая запись лежит в хранилище, дальше отдаётся она, даже если голос
 //! сменили. Не слушателю — 404, как будто записи нет.
+//!
+//! Голос выбирают на слух (страница «LLM», только админ): `GET
+//! /settings/narrator-voices?llm_id=` — голоса подключения или, без `llm_id`,
+//! локальные; `POST /settings/narrator-preview` — прочитать текст пробы любым из них.
+//! Проба нигде не хранится. Выбор — `POST /settings/llm-narrator` (`llm.rs`).
 
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
+    Json,
 };
 use bytes::Bytes;
+use serde::{Deserialize, Serialize};
 
 use super::chat::visible_chat;
 use super::files::put_blob;
-use super::{AppError, AppState, Found, User};
-use crate::narration::{readable, Narrator};
+use super::llm::ChooseLlmRequest;
+use super::{Admin, AppError, AppState, Found, User};
+use crate::narration::{openai_voices, readable, voices, Narrator, Voice};
 use crate::speech::SpeechError;
+
+/// Длина текста пробы, букв: это пара фраз, а у платного сервиса каждая стоит денег.
+const PREVIEW_CHARS: usize = 500;
 
 pub(super) async fn message_voice(
     User(user_id): User,
@@ -41,34 +52,116 @@ pub(super) async fn message_voice(
             Body::from(sound)
         }
     };
-    Ok(([(header::CONTENT_TYPE, "audio/mpeg")], sound).into_response())
+    Ok(mp3(sound))
 }
 
+fn mp3(sound: impl IntoResponse) -> Response {
+    ([(header::CONTENT_TYPE, "audio/mpeg")], sound).into_response()
+}
+
+/// Озвучить ответ тем, что выбрал админ, а пока не выбрал — локальным голосом.
 async fn narrate(state: &AppState, answer: &str) -> Result<Bytes, AppError> {
-    let text = readable(answer);
+    match state.platform.narrator_llm().await? {
+        Some(chosen) => read_aloud(&chosen.into(), false, answer).await,
+        None => read_aloud(&local(state).await?, true, answer).await,
+    }
+}
+
+/// Локальный голос: выбранный админом или голос стенда.
+async fn local(state: &AppState) -> Result<Narrator, AppError> {
+    let mut narrator = state.local_narrator.clone().ok_or_else(|| {
+        let reason = "озвучка не настроена: админ выбирает её на странице «LLM»";
+        AppError::Text(StatusCode::CONFLICT, reason.into())
+    })?;
+    if let Some(voice) = state.platform.local_narrator().await? {
+        narrator.voice = voice;
+    }
+    Ok(narrator)
+}
+
+async fn read_aloud(narrator: &Narrator, is_local: bool, text: &str) -> Result<Bytes, AppError> {
+    let text = readable(text);
     if text.is_empty() {
-        let reason = "вслух читать нечего: в ответе только код или ссылка";
+        let reason = "вслух читать нечего: в тексте только код или ссылка";
         return Err(AppError::Text(
             StatusCode::UNPROCESSABLE_ENTITY,
             reason.into(),
         ));
     }
-    let chosen = state.platform.narrator_llm().await?.map(Narrator::from);
-    let is_local = chosen.is_none();
-    let narrator = chosen.or_else(|| state.local_narrator.clone());
-    let narrator = narrator.ok_or_else(|| {
-        let reason = "озвучка не настроена: админ выбирает её на странице «LLM»";
-        AppError::Text(StatusCode::CONFLICT, reason.into())
-    })?;
     let sound = narrator.narrate(&text).await;
-    sound.map_err(|e| failure(&narrator, is_local, e))
+    sound.map_err(|e| failure(narrator, is_local, e))
+}
+
+#[derive(Serialize)]
+pub struct NarratorVoices {
+    voices: Vec<Voice>,
+    /// Голос, который озвучивает ответы сейчас, если он этого сервиса.
+    chosen: Option<String>,
+}
+
+pub(super) async fn narrator_voices(
+    _: Admin,
+    Query(of): Query<ChooseLlmRequest>,
+    State(state): State<AppState>,
+) -> Result<Json<NarratorVoices>, AppError> {
+    let answer = match of.llm_id {
+        Some(id) => {
+            let llm = state.platform.get_llm_connection(id).await.found()?;
+            let chosen = llm.narrator_voice.clone();
+            let named = voices(&llm.into()).await.unwrap_or_else(|e| {
+                tracing::info!("подключение {id} не назвало голоса: {e}");
+                openai_voices()
+            });
+            NarratorVoices {
+                voices: named,
+                chosen,
+            }
+        }
+        None => {
+            let narrator = local(&state).await?;
+            let named = voices(&narrator.service).await;
+            let is_used = state.platform.narrator_llm().await?.is_none();
+            NarratorVoices {
+                voices: named.map_err(|e| failure(&narrator, true, e))?,
+                chosen: is_used.then_some(narrator.voice),
+            }
+        }
+    };
+    Ok(Json(answer))
+}
+
+/// Проба голоса: без подключения — локального.
+#[derive(Deserialize)]
+pub struct PreviewRequest {
+    pub llm_id: Option<i64>,
+    pub voice: String,
+    pub text: String,
+}
+
+pub(super) async fn narrator_preview(
+    _: Admin,
+    State(state): State<AppState>,
+    Json(asked): Json<PreviewRequest>,
+) -> Result<Response, AppError> {
+    if asked.text.chars().count() > PREVIEW_CHARS {
+        let reason = format!("текст пробы — до {PREVIEW_CHARS} букв");
+        return Err(AppError::Text(StatusCode::BAD_REQUEST, reason));
+    }
+    let service = match asked.llm_id {
+        Some(id) => state.platform.get_llm_connection(id).await.found()?.into(),
+        None => local(&state).await?.service,
+    };
+    let voice = asked.voice.trim().to_string();
+    let narrator = Narrator { service, voice };
+    let sound = read_aloud(&narrator, asked.llm_id.is_none(), &asked.text).await?;
+    Ok(mp3(sound))
 }
 
 /// Причина отказа. Ответ сервиса — только в лог: в нём бывает часть ключа.
 fn failure(narrator: &Narrator, is_local: bool, e: SpeechError) -> AppError {
     tracing::error!("озвучка ({}): {e}", narrator.service.url);
     let (code, reason) = match e {
-        // 404 — сервис есть, а голоса на его томе нет: он появился позже распознавания.
+        // 404 — служба есть, а такого голоса в ней нет: она старше ядра.
         SpeechError::Unreachable(_) | SpeechError::Refused(reqwest::StatusCode::NOT_FOUND, _)
             if is_local =>
         {

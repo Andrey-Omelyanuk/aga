@@ -313,6 +313,11 @@ erDiagram
         text voice "каким голосом"
     }
 
+    local_narrator {
+        integer id PK "всегда 1: строка одна"
+        text voice "локальный голос, пока нет подключения"
+    }
+
     capabilities {
         integer id PK
         text kind "skill, shortcut; имя уникально в виде"

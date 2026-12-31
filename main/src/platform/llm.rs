@@ -22,9 +22,9 @@
 //! Не выбрано или удалено — голос расшифровывает локальный сервис (`speech.rs`).
 //!
 //! Так же выбирают, чем озвучивать ответы в режиме «Общение» (`narrator_llm`;
-//! `POST /settings/llm-narrator`), — сервис с `/audio/speech` и его голос: какие
-//! голоса у него есть, сервис не говорит, имя вводит админ. Без выбора читает
-//! локальный голос (`narration.rs`).
+//! `POST /settings/llm-narrator`), — сервис с `/audio/speech` и его голос. Без
+//! подключения читает локальный голос: выбранный (`local_narrator`) или голос
+//! стенда (`narration.rs`).
 //!
 //! Ключ наружу не отдаётся (`has_api_key`, write-only). LLM из env не читается
 //! вовсе (LLM_API_URL/LLM_API_KEY/LLM_MODEL и bootstrap нет): подключение на
@@ -204,5 +204,25 @@ impl PlatformStore {
             let voice = llm.narrator_voice.clone()?;
             Some(NarratorLlm { llm, voice })
         }))
+    }
+
+    /// Выбрать локальный голос; подключение для озвучки при этом снимается.
+    pub async fn set_local_narrator(&self, voice: &str) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM narrator_llm")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT OR REPLACE INTO local_narrator (id, voice) VALUES (1, ?)")
+            .bind(voice)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
+    }
+
+    /// Выбранный локальный голос. None — не выбран.
+    pub async fn local_narrator(&self) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT voice FROM local_narrator")
+            .fetch_optional(&self.pool)
+            .await
     }
 }

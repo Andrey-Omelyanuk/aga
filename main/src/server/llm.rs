@@ -154,7 +154,8 @@ pub(super) async fn set_speech_llm(
     Ok(StatusCode::OK)
 }
 
-/// Чем озвучивать ответы: подключение и имя голоса; без подключения — снять выбор.
+/// Чем озвучивать ответы: подключение и имя голоса; без подключения — локальный
+/// голос, а без обоих — локальный, выбранный раньше.
 #[derive(Deserialize)]
 pub struct ChooseNarratorRequest {
     pub llm_id: Option<i64>,
@@ -162,7 +163,7 @@ pub struct ChooseNarratorRequest {
     pub voice: String,
 }
 
-/// Выбрать подключение и голос для озвучки ответов; `null` — снять выбор.
+/// Выбрать голос для озвучки ответов — подключения или локальный.
 pub(super) async fn set_narrator_llm(
     _: Admin,
     State(state): State<AppState>,
@@ -172,6 +173,10 @@ pub(super) async fn set_narrator_llm(
     if payload.llm_id.is_some() && voice.is_empty() {
         let reason = "назовите голос: без него сервис не озвучивает";
         return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
+    }
+    if payload.llm_id.is_none() && !voice.is_empty() {
+        state.platform.set_local_narrator(voice).await?;
+        return Ok(StatusCode::OK);
     }
     let choice = payload.llm_id.map(|id| (id, voice));
     state.platform.set_narrator_llm(choice).await.found()?;

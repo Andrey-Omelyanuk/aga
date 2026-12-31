@@ -10,7 +10,7 @@
 //! Обратное — текст в голос — делает такой же сервис (`narration.rs`).
 
 use crate::platform::LlmConnection;
-use reqwest::{multipart, Client, RequestBuilder};
+use reqwest::{multipart, Client, Method, RequestBuilder};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -172,13 +172,16 @@ impl SpeechService {
         let form = form
             .text("model", self.model.clone())
             .part("file", multipart::Part::bytes(audio).file_name(name));
-        self.call("audio/transcriptions", |req| req.multipart(form))
-            .await
+        self.call(Method::POST, "audio/transcriptions", |req| {
+            req.multipart(form)
+        })
+        .await
     }
 
     /// Вызвать `path` сервиса; отказ — ошибка с телом ответа.
     pub(crate) async fn call(
         &self,
+        method: Method,
         path: &str,
         fill: impl FnOnce(RequestBuilder) -> RequestBuilder,
     ) -> Result<reqwest::Response, SpeechError> {
@@ -186,7 +189,7 @@ impl SpeechService {
             .connect_timeout(Duration::from_secs(10))
             .timeout(TIMEOUT)
             .build()?;
-        let mut req = fill(client.post(format!("{}/{path}", self.url)));
+        let mut req = fill(client.request(method, format!("{}/{path}", self.url)));
         if let Some(key) = &self.key {
             req = req.bearer_auth(key);
         }

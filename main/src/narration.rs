@@ -4,15 +4,21 @@
 //!
 //! Сервисов два, как у распознавания (`speech.rs`): подключение и голос, которые
 //! админ выбрал на странице «LLM» (`platform/llm.rs`, `narrator_llm`), и локальный —
-//! тот же под `make speech-up` с русским голосом Piper: env `AGA_NARRATOR_URL`,
-//! `AGA_NARRATOR_MODEL` и `AGA_NARRATOR_VOICE`. Отказ выбранного на локальный не
-//! переключает.
+//! голоса `make speech-up` (`infra/k8s/llm/voices`): env `AGA_NARRATOR_URL`,
+//! `AGA_NARRATOR_MODEL` и `AGA_NARRATOR_VOICE`, пока админ не выбрал другой из них.
+//! Отказ выбранного на локальный не переключает.
+//!
+//! Какие у сервиса голоса, он говорит на `GET /audio/voices`. В API OpenAI такого
+//! нет: кто не ответил, у того предлагаем голоса самого OpenAI.
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use bytes::Bytes;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::platform::NarratorLlm;
@@ -20,6 +26,89 @@ use crate::speech::{env, SpeechError, SpeechService};
 
 /// Сколько букв читаем одним запросом: у OpenAI предел — 4096.
 const PART_CHARS: usize = 4000;
+
+/// Сколько ждать список голосов: его показывают сразу, как открыли настройки.
+const VOICES_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Голоса OpenAI: их же именами называют свои многие совместимые сервисы.
+const OPENAI_VOICES: [&str; 13] = [
+    "alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx", "sage",
+    "shimmer", "verse",
+];
+
+/// Голос, который можно послушать и выбрать.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Voice {
+    pub id: String,
+    /// Как его назвать человеку.
+    pub name: String,
+    /// Чей он: голоса одного движка звучат похоже.
+    pub group: Option<String>,
+    /// Лицензия разрешает только некоммерческое использование.
+    pub noncommercial: bool,
+}
+
+impl From<&str> for Voice {
+    fn from(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: id.into(),
+            group: None,
+            noncommercial: false,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ServiceVoices {
+    voices: Vec<ServiceVoice>,
+}
+
+/// Одни сервисы называют голос строкой, другие — с описанием.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ServiceVoice {
+    Id(String),
+    Described {
+        id: String,
+        name: Option<String>,
+        group: Option<String>,
+        #[serde(default)]
+        noncommercial: bool,
+    },
+}
+
+impl From<ServiceVoice> for Voice {
+    fn from(voice: ServiceVoice) -> Self {
+        match voice {
+            ServiceVoice::Id(id) => id.as_str().into(),
+            ServiceVoice::Described {
+                id,
+                name,
+                group,
+                noncommercial,
+            } => Self {
+                name: name.unwrap_or_else(|| id.clone()),
+                id,
+                group,
+                noncommercial,
+            },
+        }
+    }
+}
+
+/// Голоса, которые назвал сервис.
+pub async fn voices(service: &SpeechService) -> Result<Vec<Voice>, SpeechError> {
+    let answer = service.call(Method::GET, "audio/voices", |req| {
+        req.timeout(VOICES_TIMEOUT)
+    });
+    let named: ServiceVoices = answer.await?.json().await?;
+    Ok(named.voices.into_iter().map(Voice::from).collect())
+}
+
+pub fn openai_voices() -> Vec<Voice> {
+    OPENAI_VOICES.map(Voice::from).into()
+}
 
 /// Кто читает вслух: сервис и его голос.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +146,9 @@ impl Narrator {
                 "input": part,
                 "response_format": "mp3",
             });
-            let answer = self.service.call("audio/speech", |req| req.json(&ask));
+            let answer = self
+                .service
+                .call(Method::POST, "audio/speech", |req| req.json(&ask));
             sound.extend_from_slice(&answer.await?.bytes().await?);
         }
         if sound.is_empty() {
