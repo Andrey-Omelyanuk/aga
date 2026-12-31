@@ -31,7 +31,8 @@
 //
 // Запись голоса (`/v1/audio/transcriptions`) → «Алиса, почини вход (e2e голос)», если
 // пришёл настоящий звук браузера (Opus), иначе — отказ.
-// Озвучка ответа (`/v1/audio/speech`) → три секунды тона, если назван голос.
+// Озвучка ответа (`/v1/audio/speech`) → три секунды тона, если назван голос; какие есть
+// (`/v1/audio/voices`) — «Мок первый» и «Мок второй».
 //
 // В эхо «@» убирается: ответ агента не должен упоминать людей и будить их
 // агентов по кругу. Запускается контейнером node:22 (см. e2e/run.sh).
@@ -141,6 +142,11 @@ http.createServer((req, res) => {
       const heard = raw.includes('OpusHead');
       res.writeHead(heard ? 200 : 400, { 'content-type': 'application/json' });
       return res.end(JSON.stringify(heard ? { text: 'Алиса, почини вход (e2e голос)' } : { error: 'not an audio' }));
+    }
+    if (req.url === '/v1/audio/voices') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const voices = [{ id: 'mock-1', name: 'Мок первый' }, { id: 'mock-2', name: 'Мок второй' }];
+      return res.end(JSON.stringify({ voices }));
     }
     let body = {};
     try { body = JSON.parse(raw); } catch {}

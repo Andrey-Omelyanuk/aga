@@ -690,9 +690,14 @@ test('duty: bob puts backend-lite on duty — alice sees its name, gets an answe
   // «Общение»: ответ звучит у alice, bob видит только текст.
   await bob.goto('/config/llms');
   await bob.getByLabel('Озвучка ответов:').selectOption({ label });
-  await bob.getByPlaceholder('Голос').fill('alloy');
-  await bob.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  // Голос bob выбирает на слух: проба доигрывает до конца, выбранный отмечен.
+  await bob.getByLabel('Текст для пробы').fill('Проверка голоса');
+  await bob.getByRole('button', { name: 'Слушать: Мок второй' }).click();
+  await expect(bob.getByRole('button', { name: 'Остановить: Мок второй' })).toBeVisible();
+  await expect(bob.getByRole('button', { name: 'Слушать: Мок второй' })).toBeVisible();
+  await bob.getByRole('button', { name: 'Выбрать: Мок второй' }).click();
   await expect(bob.getByText('Озвучка ответов обновлена')).toBeVisible();
+  await expect(bob.getByRole('button', { name: 'Выбрать: Мок второй' })).toHaveAttribute('aria-pressed', 'true');
   await inSession(bob);
   const talk = composer(alice).getByRole('button', { name: 'Общение' });
   await talk.click();
