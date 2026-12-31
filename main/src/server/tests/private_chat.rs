@@ -228,3 +228,40 @@ async fn events_of_private_chat_do_not_reach_participant() {
     let of_admin = channels(&admin(&state)).await;
     assert_eq!(of_admin, json!(["common", "common-private"]));
 }
+
+/// Кого чат называет дежурным для админа — от этого зависят строка у поля ввода и
+/// режим «Общение».
+#[tokio::test]
+async fn cluster_chat_names_superadmin_who_answers_without_being_called() {
+    let state = test_state(true).await;
+    let admin = admin(&state);
+    let duty = |chat: i64| {
+        let admin = &admin;
+        async move { parse(&admin.get(format!("/chats/{chat}")).await.1)["duty"].clone() }
+    };
+    let (chat, _) = private_chat(&state).await;
+    assert_eq!(duty(chat).await, "root-bot");
+
+    // В чатах проектов он не дежурит, а бот с дежурства — в чатах кластера.
+    let (project, session) = project_with_session(&state).await;
+    let bot = create_bot(&state, "helper").await;
+    let team = state.platform.get_project(project).await.unwrap().unwrap();
+    let uri = format!("/teams/{}/members", team.team_ids[0]);
+    admin.post(uri, json!({ "user_id": bot })).await;
+    assert_eq!(duty(session).await, Value::Null);
+    let helper = bind_agent(&admin, bot).await;
+    let uri = format!("/agents/{helper}/duty");
+    admin.post(uri, json!({ "duty": true })).await;
+    assert_eq!(duty(chat).await, "root-bot");
+
+    // Выключили или сняли — отвечать некому.
+    let agent = state.platform.superadmin().await.unwrap().unwrap().id;
+    let enable = |on: bool| state.platform.set_agent_enabled(agent, on);
+    enable(false).await.unwrap();
+    assert_eq!(duty(chat).await, Value::Null);
+    enable(true).await.unwrap();
+    assert_eq!(duty(chat).await, "root-bot");
+    let uri = format!("/agents/{agent}/superadmin");
+    admin.post(uri, json!({ "superadmin": false })).await;
+    assert_eq!(duty(chat).await, Value::Null);
+}

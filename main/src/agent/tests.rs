@@ -728,12 +728,14 @@ fn common_prompt_tells_not_to_reopen_plan_cancelled_by_human_without_request() {
 
 #[test]
 fn common_prompt_tells_to_write_voiced_answer_short_without_lists_tables_and_code() {
+    let superadmin = include_str!("../../prompts/superadmin.md");
     for told in [
         "Сказано выше, что ответ прочитают вслух, — пиши его так, как сказал бы голосом",
         "два-три коротких предложения",
         "Без списков, таблиц и кода",
     ] {
         assert!(COMMON_PROMPT.contains(told), "{told}: {COMMON_PROMPT}");
+        assert!(superadmin.contains(told), "{told}: {superadmin}");
     }
 }
 

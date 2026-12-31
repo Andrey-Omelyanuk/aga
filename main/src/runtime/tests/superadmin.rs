@@ -32,7 +32,7 @@ pub(super) fn calls(name: &str, args: Value) -> &'static str {
 pub(super) struct Private {
     pub(super) stand: Stand,
     pub(super) agents: AgentRuntime,
-    boss: i64,
+    pub(super) boss: i64,
     pub(super) bot: i64,
     /// Проект кластера.
     pub(super) project: i64,

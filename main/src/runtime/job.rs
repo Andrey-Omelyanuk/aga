@@ -60,6 +60,7 @@ impl AgentRuntime {
             let mut notes = vec![all.note().await];
             notes.extend(plans);
             notes.push(self.clock_note(job).await);
+            notes.extend(self.voice_note(&listeners).await);
             note = Some(notes.join("\n"));
             instructions = Instructions::SUPERADMIN;
             stations = Arc::new(all);

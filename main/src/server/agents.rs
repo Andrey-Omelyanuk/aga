@@ -174,7 +174,8 @@ pub(super) async fn set_agent_duty(
         return Err(AppError::Text(StatusCode::BAD_REQUEST, reason.into()));
     }
     if payload.duty && agent.is_superadmin {
-        let reason = "суперадмин не бывает дежурным: в чатах проектов он не отвечает";
+        let reason = "суперадмин дежурит в чатах кластера и без назначения, \
+                      а в чатах проектов он не отвечает";
         return Err(AppError::Text(StatusCode::CONFLICT, reason.into()));
     }
     state.platform.set_agent_duty(id, payload.duty).await?;

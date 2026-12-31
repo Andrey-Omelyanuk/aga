@@ -35,7 +35,7 @@
 //! ни для ботов других команд, ни для ответа на вопрос бота. Агента человека
 //! это не касается: он отвечает всем, кто пишет в чат. Правило действует и на
 //! дежурного (`duty_agent`) — бота, который берёт сообщения без обращения; его
-//! одного в чат не зовут.
+//! одного в чат не зовут. В закрытом чате дежурит суперадмин.
 
 use serde::Serialize;
 
@@ -255,7 +255,8 @@ pub async fn run_blocked(
 }
 
 /// Дежурный, который ответит `asker` в чате на сообщение без обращения. Подходят
-/// несколько — отвечает заведённый раньше; в нити и закрытом чате дежурных нет.
+/// несколько — отвечает заведённый раньше. В закрытом чате это суперадмин: он и так
+/// отвечает там на всё, назначать его не нужно. В нити дежурных нет.
 pub async fn duty_agent(
     chat: &ChatStore,
     platform: &PlatformStore,
@@ -265,7 +266,11 @@ pub async fn duty_agent(
     if target.start_message_id.is_some() {
         return None;
     }
-    for agent in platform.list_duty_agents().await.ok()? {
+    let on_duty = match target.is_private {
+        true => Vec::from_iter(platform.superadmin().await.ok()?),
+        false => platform.list_duty_agents().await.ok()?,
+    };
+    for agent in on_duty {
         if agent_answers(chat, platform, target.id, &agent, asker).await {
             return Some(agent);
         }
