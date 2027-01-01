@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Поднимает стенд STAND в namespace `aga-<STAND>`: права, конфиги и секреты,
-# ядро, агент-рантайм, суперадмин, веб-клиент, Centrifugo, S3, станции, ingress,
-# NetworkPolicy. Идемпотентен — повтор приводит стенд к манифестам. Образы уже
-# должны быть собраны (infra/build.sh). Keycloak — только при SSO=1, доступ
-# суперадмина ко всему кластеру — только при AGA_SUPERADMIN_CLUSTER=1.
+# ядро, агент-рантайм, веб-клиент, Centrifugo, S3, станции, ingress, NetworkPolicy.
+# Идемпотентен — повтор приводит стенд к манифестам. Образы уже должны быть собраны
+# (infra/build.sh). Keycloak — только при SSO=1.
 #
 # Конфиги не лежат в git: roles.yaml собирается из main/config/roles.yaml
 # (infra/stand-roles.sh: centrifuge- и sso-блоки — стендовые), секреты — из .env
@@ -17,7 +16,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 need_cluster
 
 SSO="${SSO:-0}"
-SUPERADMIN_CLUSTER="$(superadmin_cluster)"
 ROLES_SRC="${AGA_ROLES_CONFIG:-$ROOT/main/config/roles.yaml}"
 CORE_DIR="$ROOT/infra/k8s/core"
 umask 077
@@ -61,7 +59,6 @@ YAML
     --from-literal=AGA_FRONT_URL="$DEV_URL" \
     --from-literal=AGA_APPS_URL="$APPS_URL" \
     --from-literal=AGA_SSO="$SSO" \
-    --from-literal=AGA_SUPERADMIN_CLUSTER="$SUPERADMIN_CLUSTER" \
     --from-literal=RUST_LOG="${RUST_LOG:-info}" \
     --from-literal=PORT=8080 \
     --from-literal=AGA_MAX_THREAD_DEPTH="${AGA_MAX_THREAD_DEPTH:-10}" \
@@ -91,7 +88,6 @@ fi
 for f in "$CORE_DIR"/*.yaml; do
   case "$(basename "$f")" in
     *keycloak*) [ "$SSO" = 1 ] || continue ;;
-    *-superadmin-cluster.yaml) [ "$SUPERADMIN_CLUSTER" = 1 ] || continue ;;
   esac
   cat "$f"
   echo
@@ -108,14 +104,15 @@ done | sed \
   -e "s|__CENTRIFUGO_CONFIG_HASH__|$CENTRIFUGO_HASH|g" > "$WORK/manifests.yaml"
 
 echo "==> стенд '$STAND' (namespace $NS, $([ "$SSO" = 1 ] && echo 'SSO + локальный вход' || echo 'локальный вход'))"
-[ "$SUPERADMIN_CLUSTER" = 0 ] || echo "==> суперадмину этого стенда открыт весь кластер (AGA_SUPERADMIN_CLUSTER=1)"
+# До новых подов: прежний рантайм отвечал бы в чате настроек рядом с новым.
+drop_superadmin
 cat "$WORK/config.yaml" "$WORK/manifests.yaml" | k apply -f - | grep -v ' unchanged$' || true
 [ "${PIPESTATUS[1]}" = 0 ] || die "манифесты не применились"
 [ "$SSO" = 1 ] || k delete deploy/keycloak service/keycloak --ignore-not-found
-[ "$SUPERADMIN_CLUSTER" = 1 ] || drop_cluster_access
 
-# Станции, созданные суперадмином, манифесты не описывают: это его наборы. Здесь
-# они только получают новый образ и поднимаются после `make down`.
+# Станции, поднятые отдельно (`make station-add`), манифесты не описывают. Здесь они
+# только получают новый образ и поднимаются после `make down`: файлы, предел памяти и
+# остальные настройки — те, с которыми их подняли.
 for set in $(k get statefulset -l aga/station -o name); do
   k set image "$set" "workstation=$(image_ref workstation)" >/dev/null
   k scale "$set" --replicas=1 >/dev/null

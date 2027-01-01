@@ -69,7 +69,7 @@ impl Cluster {
 }
 
 #[cfg(test)]
-mod deploy_tests;
+mod stand_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

@@ -23,8 +23,6 @@ load_env() {
   while IFS= read -r line || [ -n "$line" ]; do
     [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
     key="${line%%=*}"
-    # Её значение из .env относится не ко всякому стенду — superadmin_cluster.
-    [ "$key" != AGA_SUPERADMIN_CLUSTER ] || continue
     [ -n "${!key+x}" ] || export "$key=${line#*=}"
   done < "$file"
 }
@@ -71,21 +69,11 @@ else
   APPS_HOST="app.$DOMAIN"
 fi
 
-# Открыт ли суперадмину весь кластер, а не только свой стенд. Настройка явная, и
-# .env отвечает только за стенд по умолчанию: остальным её задают в команде
-# (`AGA_SUPERADMIN_CLUSTER=1 make up STAND=x`). Иначе суперадмин любого тестового
-# стенда мог бы удалить рабочий.
-superadmin_cluster() {
-  local value="${AGA_SUPERADMIN_CLUSTER:-}"
-  if [ -z "$value" ] && [ "$STAND" = "$DEFAULT_STAND" ] && [ -f "$ROOT/.env" ]; then
-    value="$(sed -n 's/^AGA_SUPERADMIN_CLUSTER=//p' "$ROOT/.env" | tail -1)"
-  fi
-  if [ "$value" = 1 ]; then echo 1; else echo 0; fi
-}
-# Забрать доступ ко всему кластеру: роли кластера вместе с namespace не удаляются.
-drop_cluster_access() {
-  kubectl delete clusterrole,clusterrolebinding "$NS-superadmin" "$NS-cluster" \
-    --ignore-not-found >/dev/null
+# Убрать то, что осталось в кластере от суперадмина прежней версии: его рантайм,
+# оболочку и учётки с их правами. Роли кластера вместе с namespace не удаляются.
+drop_superadmin() {
+  k delete deploy,serviceaccount,role,rolebinding aga-superadmin aga-cluster --ignore-not-found
+  kubectl delete clusterrole,clusterrolebinding "$NS-superadmin" "$NS-cluster" --ignore-not-found
 }
 
 export KUBECONFIG="${XDG_CACHE_HOME:-$HOME/.cache}/aga/kubeconfig-$CLUSTER"

@@ -9,7 +9,9 @@
 #   seed        сбросить БД стенда и залить тестовый набор
 #   list        стенды кластера
 #   ps          поды стенда
-#   logs        логи ядра, агент-рантайма и суперадмина
+#   logs        логи ядра и агент-рантайма
+#   station-add     поднять ещё одну станцию (MEMORY=4Gi — предел памяти)
+#   station-delete  удалить её со всеми файлами: WS=ws-<номер> (нужен YES=1)
 #   front-dev   vite с хоста вместо собранного фронта на адресе стенда (Ctrl+C —
 #               вернуть обратно)
 #   llm-up      маленькая LLM (ollama), одна на все стенды; llm-down — остановить
@@ -57,8 +59,8 @@ down() {
 delete() {
   need_stand
   confirm "Удалит стенд '$STAND' ($NS) с БД, файлами, git проектов и станциями."
+  drop_superadmin
   kubectl delete namespace "$NS"
-  drop_cluster_access
 }
 
 reset() {
@@ -68,18 +70,63 @@ reset() {
   up
 }
 
-# Сид стирает всю БД стенда, --yes — подтверждение для ядра. Рантаймы отвечают на
-# сообщения новее своей отметки старта — без перезапуска приняли бы за них
-# переписку сида.
+# Сид стирает всю БД стенда, --yes — подтверждение для ядра. Рантайм отвечает на
+# сообщения новее своей отметки старта — без перезапуска принял бы за них переписку
+# сида. Станции, поднятые отдельно, вернутся в список aga сами, ничьими.
 seed() {
   need_stand
   k exec deploy/aga-core -c aga -- /app/aga seed --yes
-  k rollout restart deploy/aga-agent deploy/aga-superadmin >/dev/null
+  k rollout restart deploy/aga-agent >/dev/null
   k rollout status deploy/aga-agent --timeout=300s >/dev/null
-  k rollout status deploy/aga-superadmin --timeout=300s >/dev/null
-  local created
-  created="$(k get statefulset -l aga/station -o jsonpath='{.items[*].metadata.name}')"
-  [ -z "$created" ] || echo "==> в кластере остались станции, созданные суперадмином, а записей о них больше нет: $created. create_station вернёт их под теми же номерами"
+}
+
+# Сама aga станций не создаёт и не удаляет — прав на это у её подов нет: она находит
+# готовые поды и заводит для них записи (main/src/station_list.rs).
+aga_forgets() { k exec deploy/aga-core -c aga -- /app/aga forget-station "$1"; }
+
+# Номер новой станции — следующий за всеми, что есть и что оставили после себя том:
+# под старым номером она получила бы чужие файлы.
+next_station() {
+  k get statefulset,pvc -o json | jq -r '
+    [.items[].metadata.name | capture("^(data-)?ws-(?<n>[0-9]+)(-0)?$").n | tonumber] | max + 1'
+}
+
+# Набор новой станции — по образцу набора стенда: тот же образ, том и сеть, один под
+# `<станция>-0`. Своя метка в селекторе — иначе наборы считали бы поды друг друга своими.
+station_add() {
+  need_stand
+  local memory="${MEMORY:-}" ws
+  [[ "$memory" =~ ^([1-9][0-9]*(Mi|Gi))?$ ]] || die "MEMORY='$memory': нужен предел памяти вроде 512Mi или 4Gi"
+  ws="ws-$(next_station)"
+  # Запись о станции с этим номером могла остаться, если ту удалили мимо
+  # station-delete: новой достались бы её команда и папки.
+  aga_forgets "$ws" >/dev/null || die "ядро стенда '$STAND' не отвечает — make up"
+  k get statefulset ws -o json | jq --arg ws "$ws" --arg memory "$memory" '
+    {"aga/station": $ws} as $label
+    | {apiVersion, kind, metadata: {name: $ws, labels: $label}, spec}
+    | del(.spec.ordinals)
+    | .spec.replicas = 1
+    | .spec.selector.matchLabels += $label
+    | .spec.template.metadata.labels += $label
+    | if $memory == "" then . else .spec.template.spec.containers[0].resources.limits.memory = $memory end' \
+    | k apply -f - >/dev/null
+  k rollout status "statefulset/$ws" --timeout="${WAIT_TIMEOUT:-300}s" >/dev/null \
+    || die "станция $ws не поднялась: make ps; удалить — make station-delete WS=$ws YES=1"
+  echo "==> станция $ws готова. В aga она появится сама через несколько секунд, ничьей: команде её выделит бот-админ в чате настроек"
+}
+
+station_delete() {
+  need_stand
+  local ws="${WS:-}" own
+  [[ "$ws" =~ ^ws-[0-9]+$ ]] || die "какую станцию удалить: WS=ws-<номер>"
+  own="$(k get pvc "data-$ws" --ignore-not-found -o name)"
+  [ -z "$own" ] \
+    || die "$ws — станция самого стенда (infra/k8s/core/45-stations.yaml): по одной они не удаляются"
+  confirm "Удалит станцию $ws стенда '$STAND' со всеми файлами на ней."
+  k delete statefulset "$ws" --ignore-not-found
+  k wait --for=delete "pod/$ws-0" --timeout=120s >/dev/null
+  k delete pvc "data-$ws-0" --ignore-not-found
+  aga_forgets "$ws" || die "станции $ws в кластере больше нет, но aga о ней помнит: повторите, когда стенд работает (make up)"
 }
 
 list() {
@@ -96,7 +143,7 @@ list() {
 }
 
 ps() { need_stand; k get pods -o wide; }
-logs() { need_stand; k logs -f --prefix --tail=100 -l 'app in (aga-core, aga-agent, aga-superadmin)' --all-containers; }
+logs() { need_stand; k logs -f --prefix --tail=100 -l 'app in (aga-core, aga-agent)' --all-containers; }
 
 front_backend() {
   k patch ingress aga --type=json \
@@ -173,6 +220,6 @@ prune() {
 cmd="${1:-}"
 case "$cmd" in
   up | down | delete | reset | seed | list | ps | logs | prune) "$cmd" ;;
-  front-dev | llm-up | llm-down | speech-up | speech-down) "${cmd//-/_}" ;;
+  front-dev | station-add | station-delete | llm-up | llm-down | speech-up | speech-down) "${cmd//-/_}" ;;
   *) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

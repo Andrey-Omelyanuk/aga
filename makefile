@@ -15,7 +15,8 @@ SHELL := /bin/bash
 .PHONY: help init build release test test-station test-montage test-voices lint fmt fmt-fix run run-agent run-front \
         front-test front-lint front-typecheck storybook storybook-build \
         cluster-up cluster-stop cluster-delete \
-        up down delete reset seed stands ps logs front-dev llm-up llm-down \
+        up down delete reset seed stands ps logs station-add station-delete \
+        front-dev llm-up llm-down \
         speech-up speech-down prune \
         verify e2e
 
@@ -45,8 +46,12 @@ stands: ## Стенды кластера и их адреса
 	$(STAND_SH) list
 ps: ## Поды стенда
 	$(STAND_SH) ps
-logs: ## Логи ядра, агент-рантайма и суперадмина
+logs: ## Логи ядра и агент-рантайма
 	$(STAND_SH) logs
+station-add: ## Поднять ещё одну станцию (MEMORY=4Gi — предел памяти)
+	$(STAND_SH) station-add
+station-delete: ## Удалить её со всеми файлами (WS=ws-4 YES=1)
+	$(STAND_SH) station-delete
 front-dev: ## vite с горячей перезагрузкой на адресе стенда (Ctrl+C — вернуть)
 	$(STAND_SH) front-dev
 llm-up: ## Маленькая LLM (ollama), одна на все стенды

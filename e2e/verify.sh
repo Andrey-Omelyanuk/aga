@@ -89,39 +89,20 @@ for i in "${!pids[@]}"; do
 done
 
 echo "== права в кластере"
+for old in deploy/aga-superadmin deploy/aga-cluster role/aga-superadmin role/aga-cluster; do
+  refuse "$old прежней версии убран" k get "$old"
+done
 for deploy in aga-core aga-agent; do
   check "$deploy выполняет команды на станции" \
     k exec "deploy/$deploy" -- kubectl exec ws-1 -- true
   for verb in create delete; do
-    refuse "$deploy не может $verb pods" k exec "deploy/$deploy" -- kubectl auth can-i "$verb" pods
+    for what in pods statefulsets persistentvolumeclaims; do
+      refuse "$deploy не может $verb $what" k exec "deploy/$deploy" -- kubectl auth can-i "$verb" "$what"
+    done
   done
   refuse "$deploy не читает секреты" k exec "deploy/$deploy" -- kubectl auth can-i get secrets
   refuse "$deploy не видит соседние стенды" k exec "deploy/$deploy" -- kubectl auth can-i create pods/exec -n default
 done
-
-echo "== суперадмин"
-# Оболочка — где идут команды модели, рантайм — под его собственной учёткой.
-shell() { k exec deploy/aga-cluster -- "$@"; }
-runtime() { k exec deploy/aga-superadmin -- "$@"; }
-check "оболочка выполняет команды в кластере" shell kubectl get pods
-check "оболочка поднимает и меняет ресурсы" shell kubectl auth can-i create statefulsets
-for data in persistentvolumeclaims statefulsets secrets; do
-  refuse "оболочка не удаляет $data" shell kubectl auth can-i delete "$data"
-  check "рантайм удаляет $data (по согласию человека)" runtime kubectl auth can-i delete "$data"
-done
-check "рантайм выполняет команды на станции" runtime kubectl exec ws-1 -- true
-refuse "в оболочке нет БД aga" shell test -e /var/lib/aga/trace.db
-whole="$(k get configmap aga-env -o jsonpath='{.data.AGA_SUPERADMIN_CLUSTER}')"
-if [ "$whole" = 1 ]; then
-  check "открыт весь кластер (AGA_SUPERADMIN_CLUSTER=1)" shell kubectl auth can-i create pods -n default
-  refuse "и в нём оболочка данных не удаляет" shell kubectl auth can-i delete namespaces
-else
-  for who in shell runtime; do
-    refuse "$who: соседние стенды закрыты" "$who" kubectl auth can-i get pods -n default
-    # Запросом, а не can-i: тот проверил бы узлы внутри namespace и ошибся.
-    refuse "$who: ресурсы кластера закрыты" "$who" kubectl get nodes
-  done
-fi
 
 [ "$FAILED" = 0 ] || die "проверка стенда '$STAND' не прошла"
 echo "==> стенд '$STAND' в порядке"
