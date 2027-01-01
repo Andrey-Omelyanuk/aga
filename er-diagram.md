@@ -137,13 +137,13 @@ erDiagram
     teams ||--o{ team_members : "состав"
     chat_users ||..o{ team_members : "член"
     teams ||--o{ team_history : "история состава"
-    team_history ||--o| team_history_askers : "кто попросил суперадмина"
+    team_history ||--o| team_history_askers : "кто попросил бота-админа"
     teams ||--o{ project_teams : "ведёт"
-    projects ||--o{ project_teams : "команды; у проекта кластера нет"
-    projects ||--o| cluster_project : "проект кластера"
+    projects ||--o{ project_teams : "команды; у проекта настроек нет"
+    projects ||--o| cluster_project : "проект настроек"
     projects ||..o{ project_env : "переменные и секреты"
     projects ||..o{ project_history : "история правок"
-    project_history ||--o| project_history_askers : "кто попросил суперадмина"
+    project_history ||--o| project_history_askers : "кто попросил бота-админа"
     projects ||..o{ publications : "приложения"
     workstations ||..o{ publications : "где запущено"
     projects ||..o{ plans : "планы"
@@ -272,7 +272,7 @@ erDiagram
 ```mermaid
 erDiagram
     chat_users ||..o| agents : "отвечает за него"
-    agents ||--o| superadmin : "суперадмин кластера"
+    agents ||--o| superadmin : "бот-админ"
     agents ||--o| duty_agents : "дежурный"
     llm_connections |o--o{ agents : "модель"
     llm_connections ||--o| speech_llm : "для голоса"
@@ -290,7 +290,6 @@ erDiagram
         integer max_iterations "предел шагов"
         integer llm_id FK "нет — дефолтная LLM"
         integer enabled
-        integer is_admin "root на станциях своих команд"
     }
 
     superadmin {
@@ -375,7 +374,7 @@ erDiagram
 erDiagram
     workstations ||--o| station_teams : "выделена команде"
     teams ||--o{ station_teams : ""
-    workstations ||--o| station_pods : "создана суперадмином"
+    workstations ||--o| station_pods : "поднята отдельно"
     workstations ||--o{ workstation_folders : "выданные папки"
     chat_users ||--o{ workstation_folders : "чьему агенту"
     workstations ||--o{ workstation_env : "окружение"
@@ -541,5 +540,6 @@ erDiagram
 ```
 
 Ещё две таблицы стоят отдельно: `auth_settings` (`key`, `value`) — секрет подписи
-локальных токенов (сид её не очищает, иначе всех разлогинит) и `superadmin_passes` —
-пропуска суперадмина в API ядра: кто попросил, кто делает и до какого времени.
+локальных токенов (сид её не очищает, иначе всех разлогинит) и `admin_passes` —
+пропуска бота-админа в API ядра: кто попросил, кто делает, из чата какого проекта и до
+какого времени.
