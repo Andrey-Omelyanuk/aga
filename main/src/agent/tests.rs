@@ -1012,6 +1012,48 @@ fn instruction_names_where_aga_data_lives_database_git_and_files() {
 }
 
 #[test]
+fn instruction_tells_not_to_ask_for_keys_and_passwords_as_text() {
+    assert!(SUPERADMIN_PROMPT.contains("Ключи и пароли текстом не проси"));
+}
+
+#[test]
+fn instruction_tells_to_prepare_whole_project_team_with_person_team_admin_and_station() {
+    assert!(SUPERADMIN_PROMPT.contains(
+        "подготовь его целиком: команда, в ней человек, который будет работать, и бот — админ \
+         команды; проект с этой командой, с git, если в нём будет код; станция, выделенная команде"
+    ));
+}
+
+#[test]
+fn instruction_tells_to_finish_with_project_link_and_name_of_team_admin_to_call() {
+    assert!(SUPERADMIN_PROMPT
+        .contains("Закончи ссылкой на проект и именем админа команды, которого там позвать"));
+}
+
+#[test]
+fn instruction_leaves_everything_done_on_team_station_to_team_admin() {
+    assert!(SUPERADMIN_PROMPT.contains(
+        "Всё, что делается на станции команды, — его дело: пакеты, код, доступ к папкам, \
+         переменные и секреты на станции, публикации"
+    ));
+}
+
+#[test]
+fn instruction_tells_to_appoint_team_admin_when_team_has_none_and_not_to_set_up_station() {
+    assert!(SUPERADMIN_PROMPT
+        .contains("У команды нет админа — назначь его (`set_agent`) или заведи бота, а не"));
+}
+
+#[test]
+fn common_instruction_says_teams_projects_bots_and_stations_come_from_aga_administrator() {
+    let common = Instructions::AGENTS.common;
+    assert!(common.contains(
+        "Не хватает самой станции, проекта, команды или бота — тоже скажи людям: их заводит \
+         администратор aga"
+    ));
+}
+
+#[test]
 fn instruction_tells_to_run_long_work_and_stop_of_aga_as_cluster_job() {
     assert!(SUPERADMIN_PROMPT.contains(
         "Долгую работу и всё, ради чего aga надо остановить, запускай задачей кластера (Job"
