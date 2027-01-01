@@ -137,11 +137,13 @@ erDiagram
     teams ||--o{ team_members : "состав"
     chat_users ||..o{ team_members : "член"
     teams ||--o{ team_history : "история состава"
+    team_history ||--o| team_history_askers : "кто попросил суперадмина"
     teams ||--o{ project_teams : "ведёт"
     projects ||--o{ project_teams : "команды; у проекта кластера нет"
     projects ||--o| cluster_project : "проект кластера"
     projects ||..o{ project_env : "переменные и секреты"
     projects ||..o{ project_history : "история правок"
+    project_history ||--o| project_history_askers : "кто попросил суперадмина"
     projects ||..o{ publications : "приложения"
     workstations ||..o{ publications : "где запущено"
     projects ||..o{ plans : "планы"
@@ -170,6 +172,11 @@ erDiagram
         integer actor_id
         text actor_name "снимок имени"
         datetime created_at
+    }
+
+    team_history_askers {
+        integer entry_id PK, FK
+        text asked_by_name "снимок имени"
     }
 
     projects {
@@ -210,6 +217,11 @@ erDiagram
         integer actor_id
         text actor_name "снимок имени"
         datetime created_at
+    }
+
+    project_history_askers {
+        integer entry_id PK, FK
+        text asked_by_name "снимок имени"
     }
 
     publications {
@@ -466,7 +478,8 @@ erDiagram
     tasks ||--o{ human_requests : "вопросы людям"
     chats |o..o{ human_requests : "где спросил"
     messages |o..o| human_requests : "сообщение-вопрос"
-    human_requests ||--o| confirmations : "что ждёт согласия"
+    human_requests ||--o| confirmations : "что ждёт согласия или ключа"
+    human_requests ||--o| secret_requests : "ключ или пароль из защищённого поля"
     tasks ||--o| task_chats : "чат задачи"
     chats ||..o{ agent_runs : "идущие прогоны"
     chat_users ||..o{ agent_runs : "чей агент"
@@ -509,6 +522,11 @@ erDiagram
         text tool_call "вызов, который выполнит рантайм"
     }
 
+    secret_requests {
+        text request_id PK, FK
+        text value "живёт, пока рантайм не забрал"
+    }
+
     task_chats {
         text task_id PK
         integer chat_id "трассу закрытого чата видит только суперпользователь"
@@ -522,5 +540,6 @@ erDiagram
     }
 ```
 
-Ещё одна таблица ни с чем не связана: `auth_settings` (`key`, `value`) —
-секрет подписи локальных токенов. Сид её не очищает, иначе всех разлогинит.
+Ещё две таблицы стоят отдельно: `auth_settings` (`key`, `value`) — секрет подписи
+локальных токенов (сид её не очищает, иначе всех разлогинит) и `superadmin_passes` —
+пропуска суперадмина в API ядра: кто попросил, кто делает и до какого времени.
