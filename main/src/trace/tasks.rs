@@ -72,16 +72,12 @@ impl TraceStore {
     }
 
     /// Задачи, оставшиеся `running` после падения/рестарта рантайма, —
-    /// `interrupted`. Рантаймов два: задачи закрытых чатов (`private`) исполняет
-    /// суперадмин, остальные — `aga agent`; каждый прерывает только свои.
-    /// Возвращает число таких задач. Ждущие ответа человека не трогаются.
-    pub async fn interrupt_running_tasks(&self, private: bool) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(&format!(
+    /// `interrupted`. Возвращает их число. Ждущие ответа человека не трогаются.
+    pub async fn interrupt_running_tasks(&self) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
             "UPDATE tasks SET status = 'interrupted', completed_at = CURRENT_TIMESTAMP \
-             WHERE status = 'running' AND (id IN ( \
-                 SELECT task_id FROM task_chats WHERE chat_id IN ({PRIVATE_CHATS}))) = ?"
-        ))
-        .bind(private)
+             WHERE status = 'running'",
+        )
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())

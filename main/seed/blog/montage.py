@@ -49,7 +49,7 @@ def run(*args, cwd=None):
     except FileNotFoundError:
         if args[0] == "aga":
             raise PlanError("речь расшифровывает команда aga, она есть только на станции")
-        raise PlanError(f"на станции нет {args[0]} — его ставит агент-админ: apk add ffmpeg")
+        raise PlanError(f"на станции нет {args[0]} — его ставит бот-админ: apk add ffmpeg")
     if done.returncode:
         raise PlanError(f"{args[0]}: {done.stderr.strip()[-1500:].removeprefix(args[0] + ': ')}")
     return done

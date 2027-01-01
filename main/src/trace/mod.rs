@@ -6,8 +6,6 @@
 
 use sqlx::SqlitePool;
 
-use crate::db::PRIVATE_CHATS;
-
 mod human;
 mod runs;
 mod tasks;

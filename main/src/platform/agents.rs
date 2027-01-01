@@ -1,26 +1,19 @@
-//! # Агенты-админы (`agents.is_admin`, `POST /agents/:id/admin`)
+//! # Бот-админ (`superadmin`, `POST /agents/:id/admin`)
 //!
-//! Флаг даёт root на станции и право выдавать/отзывать папки станций другим
-//! агентам; агент-админ может быть привязан к пользователю, который не админ.
-//! Назначает и снимает флаг только глобальный админ (`server::user::Admin`).
-//! Человек-админ станциями сам не управляет: настраивает секреты, ведёт команды
-//! и просит агента-админа о работах (в чате).
-//!
-//! # Суперадмин кластера (`superadmin`, `POST /agents/:id/superadmin`)
-//!
-//! Агент с полным доступом к кластеру — один на стенд: назначение другого
-//! снимает прежнего. Назначает его суперпользователь и только на боте: агент
-//! человека настраивает сам человек, а суперадмина — суперпользователь.
-//! Админом команды он быть не может: в чатах проектов он не отвечает
-//! (`access::agent_answers`), и просьбы команды остались бы без ответа.
+//! Один на стенд: назначение другого снимает прежнего. Назначает его глобальный
+//! админ (`server::user::Admin`) и только на боте: агента человека настраивает сам
+//! человек, и права админа оказались бы у участника. Команды ему не нужны: что ему
+//! можно, решает чат, где его попросили (`access.rs`, `runtime/stations.rs`,
+//! `runtime/settings_chat.rs`). Прежней отметки «админ команды» (колонка
+//! `agents.is_admin`) больше нет: в старой БД колонка осталась, её никто не читает.
 //!
 //! # Дежурный (`duty_agents`, `POST /agents/:id/duty`)
 //!
 //! Бот, который отвечает на сообщения без обращения (`access::duty_agent`).
 //! Назначает его глобальный админ и только на боте: агент человека писал бы от
-//! его имени на каждое сообщение. Дежурных сколько угодно, админ команды может
-//! быть и дежурным, а суперадмин — нет: в чатах проектов он молчит, а в чатах
-//! кластера дежурит без назначения.
+//! его имени на каждое сообщение. Дежурных сколько угодно, а бот-админ им не
+//! бывает: в чатах проектов он отвечает, только когда его зовут, а в чатах настроек
+//! дежурит без назначения.
 //!
 //! # Агент привязан к пользователю
 //!
@@ -141,16 +134,6 @@ impl PlatformStore {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Назначить или снять с агента флаг админа. Агента нет — false.
-    pub async fn set_agent_admin(&self, id: i64, is_admin: bool) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query("UPDATE agents SET is_admin = ? WHERE id = ?")
-            .bind(is_admin)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() > 0)
-    }
-
     /// Назначить агента дежурным или снять с дежурства.
     pub async fn set_agent_duty(&self, id: i64, on: bool) -> Result<(), sqlx::Error> {
         let sql = if on {
@@ -162,9 +145,9 @@ impl PlatformStore {
         Ok(())
     }
 
-    /// Назначить агента суперадмином вместо прежнего или снять с него эту роль.
+    /// Назначить агента ботом-админом вместо прежнего или снять с него эту роль.
     /// Агента нет — false.
-    pub async fn set_superadmin(&self, id: i64, on: bool) -> Result<bool, sqlx::Error> {
+    pub async fn set_admin_bot(&self, id: i64, on: bool) -> Result<bool, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = ?)")
             .bind(id)
@@ -178,12 +161,10 @@ impl PlatformStore {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            for other_role in [
-                "UPDATE agents SET is_admin = 0 WHERE id = ?",
-                "DELETE FROM duty_agents WHERE agent_id = ?",
-            ] {
-                sqlx::query(other_role).bind(id).execute(&mut *tx).await?;
-            }
+            sqlx::query("DELETE FROM duty_agents WHERE agent_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
         } else {
             sqlx::query("DELETE FROM superadmin WHERE agent_id = ?")
                 .bind(id)
@@ -194,14 +175,9 @@ impl PlatformStore {
         Ok(true)
     }
 
-    /// Суперадмин кластера, если он назначен.
-    pub async fn superadmin(&self) -> Result<Option<AgentDef>, sqlx::Error> {
-        Ok(self.agents_where("is_superadmin = ?", 1).await?.pop())
-    }
-
-    /// Все агенты-админы.
-    pub async fn list_admin_agents(&self) -> Result<Vec<AgentDef>, sqlx::Error> {
-        self.agents_where("is_admin = ?", 1).await
+    /// Бот-админ, если он назначен.
+    pub async fn admin_bot(&self) -> Result<Option<AgentDef>, sqlx::Error> {
+        Ok(self.agents_where("is_admin = ?", 1).await?.pop())
     }
 
     /// Все дежурные, заведённые раньше — первыми.
@@ -231,9 +207,9 @@ impl PlatformStore {
     ) -> Result<Vec<AgentDef>, sqlx::Error> {
         let mut agents: Vec<AgentDef> = sqlx::query_as(&format!(
             "SELECT * FROM ( \
-                SELECT id, user_id, description, max_iterations, llm_id, enabled, is_admin, \
+                SELECT id, user_id, description, max_iterations, llm_id, enabled, \
                        EXISTS (SELECT 1 FROM superadmin s WHERE s.agent_id = agents.id) \
-                           AS is_superadmin, \
+                           AS is_admin, \
                        EXISTS (SELECT 1 FROM duty_agents d WHERE d.agent_id = agents.id) \
                            AS is_duty \
                 FROM agents \

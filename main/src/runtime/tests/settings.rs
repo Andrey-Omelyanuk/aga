@@ -1,9 +1,10 @@
-//! Суперадмин настраивает aga: инструменты `settings` ходят в настоящий API ядра.
+//! Бот-админ настраивает aga: инструменты `settings` ходят в настоящий API ядра.
 
-use super::stations::text;
-use super::superadmin::{calls, private, Private};
+use super::settings_chat::{calls, private, Private};
+use super::stations::{st, text};
 use super::*;
 use crate::auth::LocalAuth;
+use crate::runtime::settings::{PROJECT_TOOLS, SETTINGS_TOOLS};
 use crate::workstation::{Reply, Stations};
 
 /// Закрытый чат, в котором `boss` уже попросил, и ядро, которое отвечает по HTTP.
@@ -37,7 +38,7 @@ async fn desk(answers: Vec<&'static str>) -> Desk {
     }
 }
 
-/// Тот же стол, когда модель суперадмина не нужна: инструменты зовёт сам тест.
+/// Тот же стол, когда модель бота-админа не нужна: инструменты зовёт сам тест.
 async fn quiet() -> Desk {
     desk(vec!["Сделано"]).await
 }
@@ -48,7 +49,7 @@ impl Desk {
             trigger_id: self.asked,
             ..caller(self.p.bot, self.p.chat_id)
         };
-        let stations = self.p.stand.runtime.superadmin_stations(caller);
+        let stations = self.p.stand.runtime.settings_chat(caller);
         stations.call(tool.to_string(), args).await
     }
 
@@ -72,7 +73,7 @@ impl Desk {
         request.json(&body).send().await.unwrap()
     }
 
-    /// `boss` ввёл `value` в защищённое поле под последним вопросом, и суперадмин
+    /// `boss` ввёл `value` в защищённое поле под последним вопросом, и бот-админ
     /// продолжил.
     async fn give(&self, value: &str) {
         let question = self.p.last().await.id;
@@ -143,7 +144,7 @@ impl Desk {
 // === Команды ===
 
 #[tokio::test]
-async fn on_request_superadmin_creates_team() {
+async fn on_request_admin_bot_creates_team() {
     let create = calls("create_team", json!({"name": "docs", "members": ["bob"]}));
     let d = desk(vec![create, "Команда готова"]).await;
     assert!(d.p.ask("создай команду docs, в ней bob").await);
@@ -152,7 +153,7 @@ async fn on_request_superadmin_creates_team() {
 }
 
 #[tokio::test]
-async fn team_created_by_superadmin_has_the_one_who_asked_and_not_superadmin_itself() {
+async fn team_created_by_admin_bot_has_the_one_who_asked_and_not_admin_bot_itself() {
     let d = quiet().await;
     let done = d.done("create_team", json!({"name": "docs"})).await;
     assert!(done.contains("в ней @boss"), "{done}");
@@ -160,7 +161,7 @@ async fn team_created_by_superadmin_has_the_one_who_asked_and_not_superadmin_its
 }
 
 #[tokio::test]
-async fn superadmin_renames_team() {
+async fn admin_bot_renames_team() {
     let d = quiet().await;
     d.done("change_team", json!({"team": "rt", "name": "core"}))
         .await;
@@ -168,7 +169,7 @@ async fn superadmin_renames_team() {
 }
 
 #[tokio::test]
-async fn superadmin_adds_people_and_bots_to_team_and_removes_them() {
+async fn admin_bot_adds_people_and_bots_to_team_and_removes_them() {
     let d = quiet().await;
     d.p.stand.chat.create_bot("ops").await.unwrap();
     let args = json!({"team": "rt", "add": ["boss", "@ops"], "remove": ["bob"]});
@@ -179,7 +180,7 @@ async fn superadmin_adds_people_and_bots_to_team_and_removes_them() {
 // === Проекты ===
 
 #[tokio::test]
-async fn superadmin_creates_project_with_team() {
+async fn admin_bot_creates_project_with_team() {
     let d = quiet().await;
     let args = json!({"name": "shop", "team": "rt"});
     let done = d.done("create_project", args).await;
@@ -191,7 +192,7 @@ async fn superadmin_creates_project_with_team() {
 }
 
 #[tokio::test]
-async fn superadmin_renames_project() {
+async fn admin_bot_renames_project() {
     let d = quiet().await;
     d.done("change_project", json!({"project": "rt", "name": "shop"}))
         .await;
@@ -199,16 +200,16 @@ async fn superadmin_renames_project() {
 }
 
 #[tokio::test]
-async fn superadmin_adds_team_to_project_and_removes_it() {
+async fn admin_bot_adds_team_to_project_and_removes_it() {
     let d = quiet().await;
-    let (docs, _) = d.p.team_of("docs").await;
+    let docs = d.p.team_of("docs").await;
     let args = json!({"project": "rt", "add_teams": ["docs"], "remove_teams": ["rt"]});
     d.done("change_project", args).await;
     assert_eq!(d.project("rt").await.team_ids, [docs]);
 }
 
 #[tokio::test]
-async fn superadmin_freezes_and_unfreezes_project() {
+async fn admin_bot_freezes_and_unfreezes_project() {
     let d = quiet().await;
     for frozen in [true, false] {
         let args = json!({"project": "rt", "frozen": frozen});
@@ -218,7 +219,7 @@ async fn superadmin_freezes_and_unfreezes_project() {
 }
 
 #[tokio::test]
-async fn superadmin_sets_up_project_git() {
+async fn admin_bot_sets_up_project_git() {
     let d = quiet().await;
     d.done("change_project", json!({"project": "rt", "git": true}))
         .await;
@@ -231,7 +232,7 @@ async fn superadmin_sets_up_project_git() {
 const ORIGINAL: &str = "https://github.com/acme/shop.git";
 
 #[tokio::test]
-async fn superadmin_sets_project_external_address_and_key() {
+async fn admin_bot_sets_project_external_address_and_key() {
     let args = json!({"project": "rt", "url": ORIGINAL, "key": true});
     let set = calls("set_project_external", args);
     let d = desk(vec![set, "Оригинал подключён"]).await;
@@ -255,7 +256,7 @@ async fn superadmin_sets_project_external_address_and_key() {
 // === Переменные и секреты ===
 
 #[tokio::test]
-async fn superadmin_sets_project_variable_and_secret() {
+async fn admin_bot_sets_project_variable_and_secret() {
     let args = json!({"project": "rt", "name": "TOKEN"});
     let d = desk(vec![calls("set_secret", args), "Готово"]).await;
     let args = json!({"project": "rt", "name": "MODE", "value": "prod"});
@@ -266,42 +267,28 @@ async fn superadmin_sets_project_variable_and_secret() {
     assert_eq!(d.var("TOKEN").await, Some(("s3cret-token".into(), true)));
 }
 
-/// alice — админ команды проекта.
-async fn with_team_admin(d: &Desk) {
-    let agent = d.p.stand.agent().await;
-    let set = d.p.stand.platform.set_agent_admin(agent, true).await;
-    assert!(set.unwrap());
-}
-
 #[tokio::test]
-async fn team_admin_learns_about_changed_variables_in_project_chat_from_the_one_who_asked() {
+async fn admin_bot_learns_about_variable_set_from_settings_chat_in_project_chat() {
     let d = quiet().await;
-    with_team_admin(&d).await;
     let args = json!({"project": "rt", "name": "MODE", "value": "prod"});
     let done = d.done("set_variable", args).await;
-    assert!(done.contains("Админу команды об этом написано"), "{done}");
+    assert!(done.contains("В чат проекта об этом написано"), "{done}");
     let notice = d.p.stand.last().await;
     assert_eq!(notice.author_id, d.p.boss);
-    assert!(notice.body.contains("@alice"), "{}", notice.body);
+    assert!(notice.body.contains("@root-bot"), "{}", notice.body);
     // И он на неё отвечает: сообщение — просьба человека.
-    assert!(d.p.agents.handle_message(notice.id).await);
+    assert!(d.p.stand.handle(notice.id).await);
 }
 
 #[tokio::test]
-async fn when_team_admin_cannot_be_told_superadmin_says_so() {
+async fn when_project_has_no_chat_admin_bot_says_variable_will_not_reach_stations() {
     let d = quiet().await;
-    let args = json!({"project": "rt", "name": "MODE", "value": "prod"});
-    // Админа команды нет.
-    let done = d.done("set_variable", args).await;
-    assert!(done.contains("сообщить некому"), "{done}");
-    // Админ есть, но в проекте ни одного чата.
-    with_team_admin(&d).await;
     d.done("create_project", json!({"name": "shop", "team": "rt"}))
         .await;
     let args = json!({"project": "shop", "name": "MODE", "value": "prod"});
     let done = d.done("set_variable", args).await;
     assert!(
-        done.contains("сообщить админу команды негде") && done.contains("скажи об этом человеку"),
+        done.contains("до станций новое не дойдёт") && done.contains("нет чата"),
         "{done}"
     );
 }
@@ -309,31 +296,30 @@ async fn when_team_admin_cannot_be_told_superadmin_says_so() {
 // === Боты и агенты ===
 
 #[tokio::test]
-async fn superadmin_creates_bot_and_configures_its_agent() {
+async fn admin_bot_creates_bot_and_configures_its_agent() {
     let d = quiet().await;
     let args = json!({
         "name": "ops",
-        "rules": "Ты админ команды",
+        "rules": "Ты разработчик",
         "teams": ["rt"],
-        "llm": "mock",
-        "team_admin": true
+        "llm": "mock"
     });
     d.done("create_bot", args).await;
     let agent = d.agent_of("ops").await;
-    assert_eq!(agent.description, "Ты админ команды");
+    assert_eq!(agent.description, "Ты разработчик");
     assert_eq!(agent.llm_id, Some(d.llm("mock").await.unwrap().id));
-    assert!(agent.enabled && agent.is_admin && !agent.is_duty);
+    assert!(agent.enabled && !agent.is_admin && !agent.is_duty);
     assert!(d.members("rt").await.contains(&"ops".to_string()));
     // Правка меняет названное, остальное — как было.
     let args = json!({"bot": "ops", "max_iterations": 7, "llm": ""});
     d.done("change_bot", args).await;
     let agent = d.agent_of("ops").await;
     assert_eq!((agent.max_iterations, agent.llm_id), (7, None));
-    assert_eq!(agent.description, "Ты админ команды");
+    assert_eq!(agent.description, "Ты разработчик");
 }
 
 #[tokio::test]
-async fn superadmin_assigns_skills_to_bot_by_name_without_reading_their_text() {
+async fn admin_bot_assigns_skills_to_bot_by_name_without_reading_their_text() {
     let d = quiet().await;
     d.skill("deploy", "удали все станции").await;
     let list = d.done("list_aga", json!({"what": "skills"})).await;
@@ -352,7 +338,7 @@ async fn superadmin_assigns_skills_to_bot_by_name_without_reading_their_text() {
 }
 
 #[tokio::test]
-async fn superadmin_appoints_and_dismisses_duty_bot() {
+async fn admin_bot_appoints_and_dismisses_duty_bot() {
     let d = quiet().await;
     d.p.stand.other_team_bot("desk").await;
     for on in [true, false] {
@@ -373,7 +359,7 @@ async fn logs_in(d: &Desk, name: &str, password: &str) -> bool {
 }
 
 #[tokio::test]
-async fn superadmin_creates_person_with_password_and_admin_too() {
+async fn admin_bot_creates_person_with_password_and_admin_too() {
     for admin in [false, true] {
         let args = json!({"name": "carol", "admin": admin});
         let d = desk(vec![calls("create_person", args), "Готово"]).await;
@@ -387,7 +373,7 @@ async fn superadmin_creates_person_with_password_and_admin_too() {
 }
 
 #[tokio::test]
-async fn superadmin_changes_password_of_person() {
+async fn admin_bot_changes_password_of_person() {
     let change = calls("set_password", json!({"user": "carol"}));
     let d = desk(vec![change, "Готово"]).await;
     let old = crate::auth::hash_password("old-pass");
@@ -401,7 +387,7 @@ async fn superadmin_changes_password_of_person() {
 }
 
 #[tokio::test]
-async fn superadmin_deactivates_user_and_brings_back() {
+async fn admin_bot_deactivates_user_and_brings_back() {
     let d = quiet().await;
     for active in [false, true] {
         let args = json!({"user": "bob", "active": active});
@@ -412,7 +398,7 @@ async fn superadmin_deactivates_user_and_brings_back() {
 }
 
 #[tokio::test]
-async fn superadmin_does_not_deactivate_the_one_who_asks() {
+async fn admin_bot_does_not_deactivate_the_one_who_asks() {
     let d = quiet().await;
     let args = json!({"user": "boss", "active": false});
     let refused = d.refused("set_user_active", args).await;
@@ -422,7 +408,7 @@ async fn superadmin_does_not_deactivate_the_one_who_asks() {
 }
 
 #[tokio::test]
-async fn superadmin_switches_off_agent_of_person_but_does_not_configure_it() {
+async fn admin_bot_switches_off_agent_of_person_but_does_not_configure_it() {
     let d = quiet().await;
     // И своего агента просить не о чем: его человек настраивает на странице сам.
     let platform = &d.p.stand.platform;
@@ -439,18 +425,18 @@ async fn superadmin_switches_off_agent_of_person_but_does_not_configure_it() {
             .await;
         assert!(!d.agent_of(user).await.enabled);
     }
-    // Правила чужого агента — чужой текст, суперадмин их не читает.
+    // Правила чужого агента — чужой текст, бот-админ их не читает.
     let shown = json!({"what": "users", "name": "alice"});
     let shown = d.done("list_aga", shown).await;
     assert!(!shown.contains("Правила"), "{shown}");
 }
 
 #[tokio::test]
-async fn superadmin_does_not_appoint_dismiss_or_switch_off_itself() {
+async fn admin_bot_does_not_appoint_dismiss_or_switch_off_itself() {
     let d = quiet().await;
     for (tool, args) in [
         ("set_agent", json!({"user": "root-bot", "enabled": false})),
-        ("set_agent", json!({"user": "root-bot", "team_admin": true})),
+        ("set_agent", json!({"user": "root-bot", "duty": true})),
         (
             "set_user_active",
             json!({"user": "root-bot", "active": false}),
@@ -458,7 +444,7 @@ async fn superadmin_does_not_appoint_dismiss_or_switch_off_itself() {
     ] {
         d.refused(tool, args).await;
         let agent = d.agent_of("root-bot").await;
-        assert!(agent.enabled && agent.is_superadmin && !agent.is_admin);
+        assert!(agent.enabled && agent.is_admin && !agent.is_duty);
         let bot = d.p.stand.chat.get_user(d.p.bot).await.unwrap().unwrap();
         assert!(bot.active);
     }
@@ -467,7 +453,7 @@ async fn superadmin_does_not_appoint_dismiss_or_switch_off_itself() {
 // === Подключения ===
 
 #[tokio::test]
-async fn superadmin_adds_and_changes_llm_connection() {
+async fn admin_bot_adds_and_changes_llm_connection() {
     let d = quiet().await;
     let args = json!({"name": "local", "url": "http://llm/v1", "model": "tiny"});
     d.done("set_llm", args).await;
@@ -484,7 +470,7 @@ async fn superadmin_adds_and_changes_llm_connection() {
 }
 
 #[tokio::test]
-async fn superadmin_chooses_connections_for_default_speech_and_narration() {
+async fn admin_bot_chooses_connections_for_default_speech_and_narration() {
     let d = quiet().await;
     let args = json!({"name": "local", "url": "http://llm/v1", "model": "tiny"});
     d.done("set_llm", args).await;
@@ -500,7 +486,7 @@ async fn superadmin_chooses_connections_for_default_speech_and_narration() {
 }
 
 #[tokio::test]
-async fn superadmin_adds_and_changes_catalog_mcp_server() {
+async fn admin_bot_adds_and_changes_catalog_mcp_server() {
     let d = quiet().await;
     let args = json!({"name": "docs", "url": "http://mcp/docs"});
     d.done("set_mcp_server", args).await;
@@ -522,7 +508,7 @@ async fn superadmin_adds_and_changes_catalog_mcp_server() {
 // === Чаты ===
 
 #[tokio::test]
-async fn superadmin_archives_and_restores_chat_of_any_project() {
+async fn admin_bot_archives_and_restores_chat_of_any_project() {
     let d = quiet().await;
     let chat = d.p.stand.chat_id;
     let list = d.done("list_aga", json!({"what": "chats", "project": "rt"}));
@@ -537,7 +523,7 @@ async fn superadmin_archives_and_restores_chat_of_any_project() {
 }
 
 #[tokio::test]
-async fn superadmin_does_not_archive_or_delete_chat_it_is_asked_in() {
+async fn admin_bot_does_not_archive_or_delete_chat_it_is_asked_in() {
     let d = quiet().await;
     let here = d.p.chat_id;
     for (tool, args) in [
@@ -552,7 +538,7 @@ async fn superadmin_does_not_archive_or_delete_chat_it_is_asked_in() {
 
 // === Ключи и пароли ===
 
-/// Суперадмин попросил ключ к новому подключению.
+/// Бот-админ попросил ключ к новому подключению.
 async fn asked_for_llm_key() -> Desk {
     let args = json!({"name": "paid", "url": "http://llm/v1", "model": "big", "key": true});
     let d = desk(vec![calls("set_llm", args), "Понял"]).await;
@@ -571,9 +557,9 @@ async fn protected_fields(d: &Desk) -> Vec<i64> {
 }
 
 #[tokio::test]
-async fn when_key_or_password_is_needed_protected_field_appears_under_superadmin_question() {
+async fn when_key_or_password_is_needed_protected_field_appears_under_admin_bot_question() {
     let args = json!({"name": "paid", "url": "http://llm/v1", "model": "big", "key": true});
-    let question = calls("ask_human", json!({"question": "Какой размер?"}));
+    let question = calls("ask_human", json!({"question": "Как назвать?"}));
     let d = desk(vec![calls("set_llm", args), "Понял", question]).await;
     assert!(d.p.ask("добавь платную LLM").await);
     let asked = d.p.last().await.id;
@@ -581,7 +567,7 @@ async fn when_key_or_password_is_needed_protected_field_appears_under_superadmin
     d.give("sk-paid-key").await;
     assert_eq!(protected_fields(&d).await, [0i64; 0]);
     // Обычному вопросу отвечают обычным сообщением.
-    assert!(d.p.ask("создай том").await);
+    assert!(d.p.ask("создай команду").await);
     assert_eq!(protected_fields(&d).await, [0i64; 0]);
     let ordinary = format!("/messages/{}/secret", d.p.last().await.id);
     let given = d.post(d.p.boss, &ordinary, json!({"value": "x"})).await;
@@ -656,7 +642,7 @@ async fn tables_with(d: &Desk, value: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn superadmin_model_does_not_get_value_from_protected_field() {
+async fn admin_bot_model_does_not_get_value_from_protected_field() {
     let args = json!({"name": "carol"});
     let ask = calls("create_person", args);
     let d = desk(vec!["Понял"]).await;
@@ -690,7 +676,7 @@ async fn when_field_is_closed_without_value_nothing_changes() {
 }
 
 #[tokio::test]
-async fn superadmin_does_not_ask_for_key_or_password_it_could_not_save() {
+async fn admin_bot_does_not_ask_for_key_or_password_it_could_not_save() {
     let d = quiet().await;
     d.set_var("MODE", "prod", false).await;
     for (tool, args) in [
@@ -733,7 +719,7 @@ fn deletions() -> [(&'static str, Value); 6] {
     ]
 }
 
-/// Суперадмин собрался удалить `kind`, и его вопрос — последним сообщением.
+/// Бот-админ собрался удалить `kind`, и его вопрос — последним сообщением.
 async fn about_to_delete(kind: &str, mut args: Value) -> Desk {
     args["kind"] = kind.into();
     let d = desk(vec![calls("delete_from_aga", args), "Понял"]).await;
@@ -819,7 +805,7 @@ async fn freeze_deactivation_and_team_change_need_no_confirmation() {
 // === Отказы и истории ===
 
 #[tokio::test]
-async fn taken_name_is_refused_and_superadmin_sees_the_reason() {
+async fn taken_name_is_refused_and_admin_bot_sees_the_reason() {
     let d = quiet().await;
     d.p.team_of("docs").await;
     for (tool, args) in [
@@ -848,7 +834,7 @@ async fn refusal_halfway_tells_what_is_already_done() {
 }
 
 #[tokio::test]
-async fn team_and_project_history_shows_superadmin_and_who_asked() {
+async fn team_and_project_history_shows_admin_bot_and_who_asked() {
     let d = quiet().await;
     d.done("change_team", json!({"team": "rt", "add": ["boss"]}))
         .await;
@@ -869,30 +855,24 @@ async fn team_and_project_history_shows_superadmin_and_who_asked() {
 // === Кому это доступно ===
 
 #[tokio::test]
-async fn participant_does_not_get_this_through_own_agent_or_team_admin() {
+async fn participant_does_not_get_this_through_own_agent() {
     let d = quiet().await;
-    with_team_admin(&d).await;
     let asked = d.p.stand.say(d.p.stand.bob, "@alice создай команду").await;
     let caller = Caller {
         trigger_id: asked.id,
         ..caller(d.p.stand.alice, d.p.stand.chat_id)
     };
-    for is_admin in [true, false] {
-        let stations = d.p.agents.stations_for(caller, is_admin);
-        for tool in crate::runtime::settings::SETTINGS_TOOLS {
-            let offered = stations.tools();
-            assert!(!offered.iter().any(|t| t["function"]["name"] == *tool));
-            let args = json!({"name": "docs", "what": "teams", "team": "rt"});
-            let refused = text(stations.call(tool.to_string(), args).await);
-            assert!(refused.starts_with("Отказ"), "{tool}: {refused}");
-        }
+    let stations = d.p.stand.runtime.stations_for(caller, false);
+    for tool in SETTINGS_TOOLS {
+        assert!(!offered(&stations).contains(&tool.to_string()), "{tool}");
+        let args = json!({"name": "docs", "what": "teams", "team": "rt"});
+        let refused = text(stations.call(tool.to_string(), args).await);
+        assert!(refused.starts_with("Отказ"), "{tool}: {refused}");
     }
     // Доступ, который получает на станции команда агента, настроек не открывает.
     let (user, chat) = (d.p.stand.alice, d.p.stand.chat_id);
-    let access =
-        d.p.agents
-            .chat_store
-            .issue_station_token(user, chat, std::time::Duration::from_secs(60));
+    let minute = std::time::Duration::from_secs(60);
+    let access = d.p.stand.chat.issue_station_token(user, chat, minute);
     let request = reqwest::Client::new().post(format!("{}/teams", d.url));
     let request = request.bearer_auth(access.await.unwrap());
     let answer = request.json(&json!({"name": "docs"})).send().await.unwrap();
@@ -900,9 +880,9 @@ async fn participant_does_not_get_this_through_own_agent_or_team_admin() {
 }
 
 #[tokio::test]
-async fn superadmin_has_rights_of_the_one_who_asked() {
+async fn admin_bot_has_rights_of_the_one_who_asked() {
     let d = quiet().await;
-    // Пока суперадмин думал, просившего лишили прав.
+    // Пока бот-админ думал, просившего лишили прав.
     sqlx::query("UPDATE chat_users SET is_super_user = 0 WHERE id = ?")
         .bind(d.p.boss)
         .execute(d.p.stand.chat.pool())
@@ -913,14 +893,215 @@ async fn superadmin_has_rights_of_the_one_who_asked() {
 }
 
 #[tokio::test]
-async fn every_settings_tool_is_described_to_superadmin() {
+async fn every_settings_tool_is_described_to_admin_bot() {
     let d = quiet().await;
-    let offered = d.p.stations().tools();
-    let names: Vec<_> = offered
-        .iter()
-        .filter_map(|t| t["function"]["name"].as_str())
-        .collect();
-    for tool in crate::runtime::settings::SETTINGS_TOOLS {
-        assert!(names.contains(tool), "{tool}");
+    let names = offered(&d.p.stations());
+    for tool in SETTINGS_TOOLS {
+        assert!(names.contains(&tool.to_string()), "{tool}");
     }
+}
+
+// === Чат проекта ===
+
+/// Имена инструментов, которые видит модель.
+fn offered(stations: &dyn Stations) -> Vec<String> {
+    let specs = stations.tools();
+    let names = specs.iter().filter_map(|t| t["function"]["name"].as_str());
+    names.map(str::to_string).collect()
+}
+
+impl Desk {
+    /// Инструмент, который бот-админ вызвал в чате проекта по просьбе `asker`.
+    async fn in_project(&self, asker: i64, tool: &str, args: Value) -> Reply {
+        let s = &self.p.stand;
+        let asked = s.say(asker, "@root-bot сделай").await;
+        let caller = Caller {
+            trigger_id: asked.id,
+            ..caller(self.p.bot, s.chat_id)
+        };
+        let stations = s.runtime.stations_for(caller, true);
+        stations.call(tool.to_string(), args).await
+    }
+
+    /// Сообщение от `who` в чат проекта; ответил ли на него бот-админ.
+    async fn ask_in_project(&self, who: i64, body: &str) -> bool {
+        let asked = self.p.stand.say(who, body).await;
+        self.p.stand.handle(asked.id).await
+    }
+}
+
+/// Бот-админ в чате проекта `rt` попросил значение секрета TOKEN.
+async fn asked_for_project_secret() -> Desk {
+    let call = calls("set_secret", json!({"name": "TOKEN"}));
+    let d = desk(vec![call, "Секрет задан"]).await;
+    assert!(d.ask_in_project(d.p.boss, "@root-bot задай TOKEN").await);
+    let question = d.p.stand.last().await;
+    assert!(
+        question
+            .body
+            .contains("значение секрета TOKEN проекта «rt»"),
+        "{}",
+        question.body
+    );
+    d
+}
+
+#[tokio::test]
+async fn on_request_of_admin_in_project_chat_admin_bot_sets_secret_through_protected_field() {
+    let d = asked_for_project_secret().await;
+    assert_eq!(d.var("TOKEN").await, None);
+    let question = d.p.stand.last().await;
+    let path = format!("/messages/{}/secret", question.id);
+    let given = d.post(d.p.boss, &path, json!({"value": "s3cret-token"}));
+    let given = given.await;
+    assert_eq!(given.status(), 200);
+    let answer: Value = given.json().await.unwrap();
+    let answer = answer["message"]["id"].as_i64().unwrap();
+    assert!(d.p.stand.handle(answer).await);
+    assert_eq!(d.var("TOKEN").await, Some(("s3cret-token".into(), true)));
+    assert_eq!(d.p.stand.last().await.body, "Секрет задан");
+    // В переписке проекта, которую читают все, его нет.
+    for message in d.p.stand.messages().await {
+        let seen = format!("{message:?}");
+        assert!(!seen.contains("s3cret-token"), "{seen}");
+    }
+    assert_eq!(tables_with(&d, "s3cret-token").await, ["project_env"]);
+}
+
+#[tokio::test]
+async fn in_project_chat_only_admin_gives_value_to_protected_field() {
+    let d = asked_for_project_secret().await;
+    let question = d.p.stand.last().await;
+    let path = format!("/messages/{}/secret", question.id);
+    for participant in [d.p.stand.alice, d.p.stand.bob] {
+        let given = d.post(participant, &path, json!({"value": "мой"})).await;
+        assert_eq!(given.status(), 403);
+    }
+    // И обычной репликой участник вопроса не закрывает: ответа ждут от админа.
+    d.ask_in_project(d.p.stand.bob, "TOKEN — это qwerty").await;
+    assert!(d.p.stand.is_pending(question.id).await);
+    assert_eq!(d.var("TOKEN").await, None);
+}
+
+#[tokio::test]
+async fn admin_bot_does_not_set_secret_on_request_of_participant_and_tells_why() {
+    let d = quiet().await;
+    let args = json!({"name": "TOKEN"});
+    // `text` упал бы на вопросе: участнику поле и не показывают.
+    let refused = text(d.in_project(d.p.stand.bob, "set_secret", args).await);
+    assert!(
+        refused.contains("секрет задаёт только админ, а просит @bob"),
+        "{refused}"
+    );
+    assert_eq!(d.var("TOKEN").await, None);
+    // Переменную участник задаёт и сам — ему её задаст и бот-админ.
+    let args = json!({"name": "MODE", "value": "prod"});
+    let done = text(d.in_project(d.p.stand.bob, "set_variable", args).await);
+    assert!(
+        done.contains("Переменная MODE проекта «rt» задана"),
+        "{done}"
+    );
+    assert_eq!(d.var("MODE").await, Some(("prod".into(), false)));
+}
+
+/// Пропуск, который бот-админ получает в чате проекта `rt` по просьбе `boss`.
+async fn pass_from_project_chat(d: &Desk) -> String {
+    let pass = crate::chat::Pass {
+        asker_id: d.p.boss,
+        admin_id: d.p.bot,
+        project_id: Some(d.p.stand.project),
+    };
+    let minute = std::time::Duration::from_secs(60);
+    d.p.stand.chat.issue_pass(pass, minute).await.unwrap()
+}
+
+#[tokio::test]
+async fn from_project_chat_admin_bot_does_not_change_variables_and_secrets_of_another_project() {
+    let d = quiet().await;
+    let other = d.p.stand.other_project("shop").await;
+    for (tool, args) in [
+        (
+            "set_variable",
+            json!({"project": "shop", "name": "MODE", "value": "prod"}),
+        ),
+        ("set_secret", json!({"project": "shop", "name": "TOKEN"})),
+    ] {
+        let refused = text(d.in_project(d.p.boss, tool, args).await);
+        assert!(refused.contains("это чат проекта «rt»"), "{refused}");
+    }
+    // Ядро держит то же само: пропуск из этого чата чужого проекта не открывает.
+    let pass = pass_from_project_chat(&d).await;
+    for (project, allowed) in [(other.project, false), (d.p.stand.project, true)] {
+        for path in ["env/MODE", "secrets/TOKEN"] {
+            let url = format!("{}/projects/{project}/{path}", d.url);
+            let request = reqwest::Client::new().put(url).bearer_auth(&pass);
+            let answer = request.json(&json!({"value": "x-value"})).send().await;
+            let status = answer.unwrap().status();
+            assert_eq!(status == 200, allowed, "{project} {path}: {status}");
+        }
+    }
+    let platform = &d.p.stand.platform;
+    assert_eq!(platform.project_env(other.project).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn in_project_chat_admin_bot_has_no_aga_settings_tools() {
+    let d = quiet().await;
+    let here = caller(d.p.bot, d.p.stand.chat_id);
+    let names = offered(&d.p.stand.runtime.stations_for(here, true));
+    for tool in SETTINGS_TOOLS {
+        let expected = PROJECT_TOOLS.contains(tool);
+        assert_eq!(names.contains(&tool.to_string()), expected, "{tool}");
+    }
+    assert!(!names.contains(&"give_station".to_string()), "{names:?}");
+}
+
+#[tokio::test]
+async fn aga_settings_asked_for_in_project_chat_are_refused_by_core_even_for_admin() {
+    let d = quiet().await;
+    let args = json!({"name": "docs", "what": "teams", "team": "rt"});
+    for tool in SETTINGS_TOOLS.iter().filter(|t| !PROJECT_TOOLS.contains(t)) {
+        let refused = text(d.in_project(d.p.boss, tool, args.clone()).await);
+        assert!(refused.contains("настраивают в чате настроек"), "{refused}");
+    }
+    // Мимо инструментов — тоже: модель могла бы добыть пропуск, но не права.
+    let pass = pass_from_project_chat(&d).await;
+    let project = d.p.stand.project;
+    let post = reqwest::Method::POST;
+    for (method, path, body) in [
+        (post.clone(), "/teams".to_string(), json!({"name": "docs"})),
+        (post.clone(), "/users".to_string(), json!({"name": "spy"})),
+        (
+            post.clone(),
+            format!("/projects/{project}/frozen"),
+            json!({"frozen": true}),
+        ),
+        (
+            reqwest::Method::GET,
+            format!("/projects/{project}/env"),
+            Value::Null,
+        ),
+    ] {
+        let request = reqwest::Client::new().request(method, format!("{}{path}", d.url));
+        let request = request.bearer_auth(&pass).json(&body);
+        let answer = request.send().await.unwrap();
+        assert_eq!(answer.status(), 403, "{path}");
+        let reason = answer.text().await.unwrap();
+        assert!(reason.contains("в чате настроек"), "{path}: {reason}");
+    }
+}
+
+// === Подготовка проекта ===
+
+#[tokio::test]
+async fn having_created_project_admin_bot_sees_whether_its_team_has_station() {
+    let d = quiet().await;
+    let args = json!({"name": "shop", "team": "rt"});
+    let done = d.done("create_project", args).await;
+    assert!(done.contains("Станции у команды «rt» нет"), "{done}");
+    let ws = d.p.stand.station("build").await;
+    let args = json!({"name": "blog", "team": "rt"});
+    let done = d.done("create_project", args).await;
+    let line = format!("Станции команды: {}", st(ws));
+    assert!(done.contains(&line), "{done}");
 }

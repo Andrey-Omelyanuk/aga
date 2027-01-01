@@ -5,6 +5,28 @@ use serde_json::{json, Map, Value};
 use super::lists::LISTS;
 use crate::workstation::tool;
 
+/// `PROJECT_TOOLS` в чате проекта: меняют только его, поэтому имени проекта в вызове нет.
+pub(in crate::runtime) fn project_tool_specs() -> Vec<Value> {
+    let text = |about: &str| json!({"type": "string", "description": about});
+    vec![
+        tool(
+            "set_variable",
+            "Только бот-админ: задать переменную проекта этого чата. Её значение видят все; ключи \
+             и пароли — set_secret. На станции она попадёт, когда передашь её \
+             (apply_station_variable).",
+            json!({"name": text("ИМЯ_ПЕРЕМЕННОЙ"), "value": text("Значение")}),
+            &["name", "value"],
+        ),
+        tool(
+            "set_secret",
+            "Только бот-админ: задать секрет проекта этого чата, если об этом просит админ. \
+             Значение aga сама попросит у него в защищённом поле: в чат его писать не нужно.",
+            json!({"name": text("ИМЯ_СЕКРЕТА")}),
+            &["name"],
+        ),
+    ]
+}
+
 pub(in crate::runtime) fn settings_tool_specs() -> Vec<Value> {
     let text = |about: &str| json!({"type": "string", "description": about});
     let flag = |about: &str| json!({"type": "boolean", "description": about});
@@ -36,13 +58,11 @@ pub(in crate::runtime) fn settings_tool_specs() -> Vec<Value> {
             number("Сколько шагов ему можно на одну задачу"),
         ),
     ]);
-    let team_admin = flag("Админ команды: root на станциях своих команд, настраивает их");
     let duty = flag("Дежурный: отвечает в чатах на сообщения без обращения (только бот)");
     let mut new_bot = agent.clone();
     new_bot.extend([
         ("name".to_string(), text("Имя без пробелов: по нему зовут")),
         ("teams".to_string(), names("Команды, в которые он войдёт")),
-        ("team_admin".to_string(), team_admin.clone()),
         ("duty".to_string(), duty.clone()),
     ]);
     let mut bot = agent;
@@ -119,7 +139,7 @@ pub(in crate::runtime) fn settings_tool_specs() -> Vec<Value> {
         ),
         tool(
             "create_bot",
-            "Завести бота с агентом, дать ему роль и добавить в команды.",
+            "Завести бота с агентом и добавить его в команды.",
             Value::Object(new_bot),
             &["name", "rules"],
         ),
@@ -132,12 +152,11 @@ pub(in crate::runtime) fn settings_tool_specs() -> Vec<Value> {
         ),
         tool(
             "set_agent",
-            "Роли агента и выключатель. Агента человека можно выключить, но не включить и не \
+            "Дежурство агента и выключатель. Агента человека можно выключить, но не включить и не \
              настроить: это делает он сам.",
             json!({
                 "user": text("Чей агент: имя бота или человека"),
                 "enabled": flag("Включён ли агент"),
-                "team_admin": team_admin,
                 "duty": duty
             }),
             &["user"],

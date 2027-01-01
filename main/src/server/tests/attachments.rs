@@ -374,10 +374,9 @@ impl Studio {
         let bot = create_bot(&state, "coder").await;
         let (_, body) = alice(&state).get(format!("/projects/{project}")).await;
         let team = parse(&body)["team_ids"][0].as_i64().unwrap();
-        join_team(&state, team, bot).await;
         let agent = admin(&state).post("/agents", agent_json(bot)).await.1;
         let agent = parse(&agent)["id"].as_i64().unwrap();
-        state.platform.set_agent_admin(agent, true).await.unwrap();
+        state.platform.set_admin_bot(agent, true).await.unwrap();
         let ws = state.chat_store.create_workstation("build").await.unwrap();
         let ready = state.chat_store.set_workstation_state(ws.id, "ready");
         ready.await.unwrap();

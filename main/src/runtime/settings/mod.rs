@@ -1,18 +1,21 @@
-//! # Настройки aga руками суперадмина
+//! # Настройки aga руками бота-админа
 //!
-//! Всё, что админ делает на страницах настроек, он может попросить в чате проекта
-//! кластера: команды, проекты, боты и их агенты, люди, подключения к LLM, каталог
-//! MCP, архив чатов. Суперадмин ходит за этим в то же API ядра, что и страницы, с
+//! Всё, что админ делает на страницах настроек, он может попросить в чате
+//! настроек: команды, проекты, боты и их агенты, люди, подключения к LLM, каталог
+//! MCP, архив чатов. Бот-админ ходит за этим в то же API ядра, что и страницы, с
 //! пропуском на один вызов (`chat/passes.rs`) и правами того, кто попросил: проверки,
 //! истории, оповещения и удаление файлов из хранилища — общие, второй раз их здесь
 //! нет. Имена переводит в номера и собирает запросы этот модуль; читает он прямо из
 //! БД.
 //!
-//! # Граница с админом команды
+//! # Чат настроек готовит, чат проекта ставит
 //!
-//! Суперадмин готовит: команду с человеком и админом команды, проект, станцию,
-//! выделенную команде. Сам проект на станции — папки, код, переменные, публикации —
-//! ставит админ команды: инструментов для этого здесь нет намеренно.
+//! В чате настроек бот-админ заводит команду и проект и выделяет ей станцию. Сам
+//! проект на станции — папки, код, переменные, публикации — он ставит, когда его
+//! позовут в чате этого проекта: инструментов для этого здесь нет намеренно. В чате
+//! проекта из настроек ему доступны две — переменная и секрет этого проекта
+//! (`PROJECT_TOOLS`); чужой проект и всё остальное отклоняет и этот модуль, и само
+//! ядро, у которого пропуск оттуда открывает только их (`Pass::opens`).
 //!
 //! # Что требует ответа человека
 //!
@@ -28,9 +31,9 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use super::plans::{list, number, text};
-use super::stations::required;
-use super::superadmin::{SuperadminStations, HOW_TO_AGREE};
-use super::Given;
+use super::settings_chat::HOW_TO_AGREE;
+use super::stations::{required, station_handle};
+use super::{AgentRuntime, Caller, Given};
 use crate::agent::BoxError;
 use crate::chat::{is_common_address, Chat, ChatUser, Pass, USER_BOT, USER_HUMAN};
 use crate::git_host::public_url;
@@ -43,7 +46,7 @@ use crate::workstation::{str_arg, Reply};
 mod lists;
 mod specs;
 
-pub(super) use specs::settings_tool_specs;
+pub(super) use specs::{project_tool_specs, settings_tool_specs};
 
 /// Столько живёт пропуск, если процесс упал посреди вызова.
 const PASS_TTL: Duration = Duration::from_secs(300);
@@ -79,7 +82,10 @@ pub(super) const SETTINGS_TOOLS: &[&str] = &[
     "delete_from_aga",
 ];
 
-/// API ядра с пропуском суперадмина.
+/// Какие из `SETTINGS_TOOLS` есть у бота-админа в чате проекта — только для него.
+pub(super) const PROJECT_TOOLS: &[&str] = &["set_variable", "set_secret"];
+
+/// API ядра с пропуском бота-админа.
 struct Core {
     http: reqwest::Client,
     url: String,
@@ -133,7 +139,10 @@ impl Core {
 
 /// Один вызов инструмента настроек.
 struct Call<'a> {
-    stations: &'a SuperadminStations,
+    runtime: &'a AgentRuntime,
+    caller: Caller,
+    /// Проект чата, где просят; None — чат настроек.
+    only: Option<Project>,
     core: Core,
     args: &'a Value,
     /// Что человек ответил на вопрос; None — его ещё не спрашивали.
@@ -143,25 +152,39 @@ struct Call<'a> {
     done: Vec<String>,
 }
 
-impl SuperadminStations {
+impl AgentRuntime {
     /// Инструмент из `SETTINGS_TOOLS`; `given` — ответ человека, если вызов его ждал.
+    /// Что можно, решает чат вызова: в чате проекта — только `PROJECT_TOOLS`.
     pub(super) async fn settings_call(
         &self,
+        caller: Caller,
         tool: &str,
         args: &Value,
         given: Option<&Given>,
     ) -> Result<Reply, BoxError> {
-        let core = self.core().await?;
+        let only = match self.chat_store.is_private(caller.chat_id).await {
+            true => None,
+            false if PROJECT_TOOLS.contains(&tool) => {
+                Some(self.chat_project(caller.chat_id).await?)
+            }
+            false => {
+                let reason = "саму aga настраивают в чате настроек: пусть админ попросит там";
+                return Err(reason.into());
+            }
+        };
+        let core = self.core(caller, only.as_ref()).await?;
         let token = core.token.clone();
         let mut call = Call {
-            stations: self,
+            runtime: self,
+            caller,
+            only,
             core,
             args,
             given,
             done: Vec::new(),
         };
         let asked = call.run(tool).await;
-        if let Err(e) = self.runtime.chat_store.revoke_pass(&token).await {
+        if let Err(e) = self.chat_store.revoke_pass(&token).await {
             tracing::warn!("runtime: пропуск в API ядра не отозван: {e}");
         }
         match asked {
@@ -172,18 +195,35 @@ impl SuperadminStations {
         }
     }
 
-    /// Пропуск в API ядра с правами того, чья просьба вызвала суперадмина.
-    async fn core(&self) -> Result<Core, BoxError> {
-        let url = self.runtime.station_core_url.clone();
+    /// Выполнить вызов, на который человек ответил согласием или значением.
+    pub(super) async fn settled(
+        &self,
+        caller: Caller,
+        tool: &str,
+        args: &Value,
+        given: &Given,
+    ) -> Result<String, BoxError> {
+        if !SETTINGS_TOOLS.contains(&tool) {
+            return Err(format!("инструмент `{tool}` ответа человека не ждёт").into());
+        }
+        let done = self.settings_call(caller, tool, args, Some(given)).await?;
+        let (Reply::Text(text) | Reply::Confirm(text) | Reply::Secret(text)) = done;
+        Ok(text)
+    }
+
+    /// Пропуск в API ядра с правами того, чья просьба вызвала бота-админа.
+    async fn core(&self, caller: Caller, only: Option<&Project>) -> Result<Core, BoxError> {
+        let url = self.station_core_url.clone();
         let url = url.ok_or("адрес ядра aga не задан (AGA_STATION_CORE_URL)")?;
-        let store = &self.runtime.chat_store;
-        let request = store.request_of(self.caller.trigger_id).await?;
+        let store = &self.chat_store;
+        let request = store.request_of(caller.trigger_id).await?;
         let request = request.ok_or("не видно, кто из людей об этом попросил")?;
         let asker = store.get_user(request.author_id).await?;
         let asker = asker.ok_or("того, кто попросил, в aga уже нет")?;
         let pass = Pass {
             asker_id: asker.id,
-            superadmin_id: self.caller.user_id,
+            admin_id: caller.user_id,
+            project_id: only.map(|project| project.id),
         };
         Ok(Core {
             http: reqwest::Client::builder().timeout(CORE_TIMEOUT).build()?,
@@ -192,6 +232,18 @@ impl SuperadminStations {
             asker,
         })
     }
+
+    pub(super) async fn team(&self, name: &str) -> Result<Team, BoxError> {
+        let teams = self.platform.list_teams().await?;
+        let found = teams.iter().find(|t| t.name == name).cloned();
+        found.ok_or_else(|| format!("команды «{name}» нет; есть: {}", team_names(&teams)).into())
+    }
+}
+
+/// Имена команд через запятую.
+pub(super) fn team_names(teams: &[Team]) -> String {
+    let names: Vec<&str> = teams.iter().map(|t| t.name.as_str()).collect();
+    names.join(", ")
 }
 
 /// Вопрос человеку вместо результата; None — дело сделано.
@@ -254,9 +306,21 @@ impl Call<'_> {
 
     // === Что уже есть в aga ===
 
+    /// Проект из вызова; в чате проекта — только он сам, называть его не нужно.
     async fn project(&self) -> Result<Project, BoxError> {
+        if let Some(here) = &self.only {
+            return match self.optional("project").filter(|name| *name != here.name) {
+                None => Ok(here.clone()),
+                Some(other) => Err(format!(
+                    "это чат проекта «{}», а переменные и секреты «{other}» меняют в его чате \
+                     или в чате настроек",
+                    here.name
+                )
+                .into()),
+            };
+        }
         let name = self.required("project", "имя проекта")?;
-        let projects = self.stations.runtime.platform.get_all_projects().await?;
+        let projects = self.runtime.platform.get_all_projects().await?;
         let found = projects.into_iter().find(|p| p.name == name);
         found.ok_or_else(|| {
             format!("проекта «{name}» нет (список — `list_aga`, what: projects)").into()
@@ -265,7 +329,7 @@ impl Call<'_> {
 
     async fn user(&self, name: &str) -> Result<ChatUser, BoxError> {
         let name = name.trim_start_matches('@');
-        let store = &self.stations.runtime.chat_store;
+        let store = &self.runtime.chat_store;
         let found = store.find_user_by_name(name).await?;
         found.ok_or_else(|| {
             format!("пользователя @{name} нет (список — `list_aga`, what: users)").into()
@@ -281,13 +345,13 @@ impl Call<'_> {
     }
 
     async fn agent_of(&self, user: &ChatUser) -> Result<AgentDef, BoxError> {
-        let agent = self.stations.runtime.platform.agent_for_user(user.id);
+        let agent = self.runtime.platform.agent_for_user(user.id);
         let agent = agent.await?;
         agent.ok_or_else(|| format!("у @{} агента нет", user.name).into())
     }
 
     async fn find_llm(&self, name: &str) -> Result<Option<LlmConnection>, BoxError> {
-        let all = self.stations.runtime.platform.list_llm_connections();
+        let all = self.runtime.platform.list_llm_connections();
         Ok(all.await?.into_iter().find(|c| c.name == name))
     }
 
@@ -298,7 +362,7 @@ impl Call<'_> {
     }
 
     async fn find_mcp(&self, name: &str) -> Result<Option<McpServer>, BoxError> {
-        let all = self.stations.runtime.platform.list_mcp_servers().await?;
+        let all = self.runtime.platform.list_mcp_servers().await?;
         Ok(all.into_iter().find(|s| s.name == name))
     }
 
@@ -313,12 +377,12 @@ impl Call<'_> {
             None => number(&self.args["chat"]),
         };
         let id = id.ok_or("нужен аргумент chat (номер чата или ссылка на него)")?;
-        let store = &self.stations.runtime.chat_store;
+        let store = &self.runtime.chat_store;
         let missing = || format!("чата {id} нет");
         let chat = store.get_chat(id).await?.ok_or_else(missing)?;
         let root = store.get_chat(chat.root_id).await?.ok_or_else(missing)?;
-        // Суперадмин остался бы без чата посреди ответа.
-        let here = store.get_chat(self.stations.caller.chat_id).await?;
+        // Бот-админ остался бы без чата посреди ответа.
+        let here = store.get_chat(self.caller.chat_id).await?;
         if here.is_some_and(|here| here.root_id == root.id) {
             return Err("это чат, в котором тебя просят: его убирает сам человек".into());
         }
@@ -356,7 +420,7 @@ impl Call<'_> {
     }
 
     async fn change_team(&mut self) -> Result<(), BoxError> {
-        let team = self.stations.team(self.required("team", "имя команды")?);
+        let team = self.runtime.team(self.required("team", "имя команды")?);
         let team = team.await?;
         let add = self.users(self.names("add")?.unwrap_or_default()).await?;
         let remove = self.users(self.names("remove")?.unwrap_or_default());
@@ -403,7 +467,7 @@ impl Call<'_> {
 
     async fn create_project(&mut self) -> Result<(), BoxError> {
         let name = self.required("name", "имя проекта")?.to_string();
-        let team = self.stations.team(self.required("team", "имя команды")?);
+        let team = self.runtime.team(self.required("team", "имя команды")?);
         let team = team.await?;
         let project = json!({ "name": name, "team_id": team.id });
         let id = self.core.create("/projects", project).await?;
@@ -420,27 +484,19 @@ impl Call<'_> {
         Ok(())
     }
 
-    /// С кем человек продолжит в проекте команды и чего ей для работы не хватает.
+    /// Чего команде не хватает для работы в новом проекте.
     async fn readiness(&self, team: &Team) -> Result<String, BoxError> {
-        let runtime = &self.stations.runtime;
-        let mut admins = Vec::new();
-        for agent in runtime.platform.list_admin_agents().await? {
-            if team.members.contains(&agent.user_id) {
-                let name = runtime.chat_store.user_name(agent.user_id).await?;
-                admins.push(format!("@{name}"));
-            }
-        }
-        let stations = runtime.chat_store.list_workstations().await?;
-        let has_station = stations.iter().any(|ws| ws.team_id == Some(team.id));
-        let admins = match admins.is_empty() {
-            true => "Админа у команды нет: назначь его.".to_string(),
-            false => format!("Админ команды — {}.", admins.join(", ")),
-        };
-        let station = match has_station {
-            true => "",
-            false => " Станции у команды нет: выдели её.",
-        };
-        Ok(format!("{admins}{station}"))
+        let stations = self.runtime.chat_store.list_workstations().await?;
+        let ours = stations.iter().filter(|ws| ws.team_id == Some(team.id));
+        let ours: Vec<String> = ours.map(|ws| station_handle(ws.id)).collect();
+        Ok(match ours.is_empty() {
+            true => format!(
+                "Станции у команды «{}» нет: выдели ей ничью (`give_station`), а нет такой — \
+                 новую поднимает владелец кластера.",
+                team.name
+            ),
+            false => format!("Станции команды: {}.", ours.join(", ")),
+        })
     }
 
     async fn create_git(&mut self, project: i64) -> Result<(), BoxError> {
@@ -456,7 +512,7 @@ impl Call<'_> {
         let (mut add, mut remove) = (Vec::new(), Vec::new());
         for (name, teams) in [("add_teams", &mut add), ("remove_teams", &mut remove)] {
             for team in self.names(name)?.unwrap_or_default() {
-                teams.push(self.stations.team(&team).await?);
+                teams.push(self.runtime.team(&team).await?);
             }
         }
         let frozen = self.flag("frozen");
@@ -563,7 +619,17 @@ impl Call<'_> {
         changeable(&project)?;
         let name = self.required("name", "имя секрета")?.to_string();
         check_env_name(&name)?;
-        let platform = &self.stations.runtime.platform;
+        // Участнику ядро всё равно откажет — но уже после того, как под вопросом
+        // откроется поле.
+        if !self.core.asker.is_super_user {
+            return Err(format!(
+                "секрет задаёт только админ, а просит @{}: пусть об этом попросит админ или \
+                 задаст его сам на странице проекта",
+                self.core.asker.name
+            )
+            .into());
+        }
+        let platform = &self.runtime.platform;
         let existing = platform.project_var_value(project.id, &name).await?;
         if matches!(existing, Some((_, false))) {
             let reason = "обычная переменная проекта: сначала удали её или возьми другое имя";
@@ -601,22 +667,23 @@ impl Call<'_> {
         Ok(())
     }
 
-    /// Узнает ли админ команды о новом значении: на станции его передаёт он.
+    /// Что дальше с новым значением: до станций оно само не доходит.
     fn notice(&self, saved: &Value) -> String {
         let asker = &self.core.asker.name;
         match saved["notice"].as_str() {
+            Some("by_admin_bot") => "На станциях его ещё нет: передай его \
+                                     (`apply_station_variable` или `apply_station_secret`) и \
+                                     перезапусти их (`restart_station`)."
+                .to_string(),
             Some("sent") => format!(
-                "Админу команды об этом написано в чате проекта от имени @{asker}: на станции \
-                 новое передаст он."
+                "В чат проекта об этом написано от имени @{asker}: там ты и передашь новое на \
+                 станции."
             ),
             Some("no_chat") => format!(
-                "Но сообщить админу команды негде: у проекта нет чата, куда @{asker} может \
-                 писать. До станций это само не дойдёт — скажи об этом человеку."
+                "Но до станций новое не дойдёт: у проекта нет чата, куда @{asker} может \
+                 писать, — скажи, что тебя нужно позвать в чате проекта."
             ),
-            _ => format!(
-                "Но сообщить некому: админа команды, который ответил бы @{asker} в проекте, \
-                 нет. До станций это само не дойдёт — скажи об этом человеку."
-            ),
+            _ => "Но до станций новое само не дойдёт — скажи об этом человеку.".to_string(),
         }
     }
 
@@ -627,7 +694,7 @@ impl Call<'_> {
         let name = name.trim_start_matches('@').to_string();
         let mut teams = Vec::new();
         for team in self.names("teams")?.unwrap_or_default() {
-            teams.push(self.stations.team(&team).await?);
+            teams.push(self.runtime.team(&team).await?);
         }
         let mut spec = AgentSpec {
             user_id: 0,
@@ -646,7 +713,7 @@ impl Call<'_> {
         ));
         let agent = self.core.create("/agents", json!(spec)).await?;
         self.done.push("Его агент настроен.".into());
-        self.roles(agent, &name).await?;
+        self.duty(agent, &name).await?;
         for team in teams {
             let path = format!("/teams/{}/members", team.id);
             let body = json!({ "user_id": spec.user_id });
@@ -725,9 +792,9 @@ impl Call<'_> {
     }
 
     /// Скиллы каталога — только имена: текст скилла правит любой участник, и для
-    /// суперадмина он был бы чужим указанием.
+    /// бота-админа он был бы чужим указанием.
     async fn skills(&self) -> Result<Vec<String>, BoxError> {
-        let platform = &self.stations.runtime.platform;
+        let platform = &self.runtime.platform;
         let skills = platform.list_capabilities(CapabilityKind::Skill, false);
         Ok(skills.await?.into_iter().map(|s| s.name).collect())
     }
@@ -746,26 +813,24 @@ impl Call<'_> {
             };
             self.done.push(format!("Агент @{} {state}.", user.name));
         }
-        self.roles(agent.id, &user.name).await?;
+        self.duty(agent.id, &user.name).await?;
         self.something_done()
     }
 
-    /// Роли агента из вызова: админ команды и дежурный.
-    async fn roles(&mut self, agent: i64, name: &str) -> Result<(), BoxError> {
-        for (arg, route, field, role) in [
-            ("team_admin", "admin", "admin", "админ команды"),
-            ("duty", "duty", "duty", "дежурный"),
-        ] {
-            let Some(on) = self.flag(arg) else { continue };
-            let path = format!("/agents/{agent}/{route}");
-            self.core.post(&path, json!({ field: on })).await?;
-            let now = if on {
-                "теперь"
-            } else {
-                "больше не"
-            };
-            self.done.push(format!("@{name} {now} {role}."));
-        }
+    /// Дежурство агента из вызова. Ботом-админом назначает только человек: правку этой
+    /// роли ядро от самого бота-админа не принимает (`server/agents.rs`).
+    async fn duty(&mut self, agent: i64, name: &str) -> Result<(), BoxError> {
+        let Some(on) = self.flag("duty") else {
+            return Ok(());
+        };
+        let path = format!("/agents/{agent}/duty");
+        self.core.post(&path, json!({ "duty": on })).await?;
+        let now = if on {
+            "теперь"
+        } else {
+            "больше не"
+        };
+        self.done.push(format!("@{name} {now} дежурный."));
         Ok(())
     }
 
@@ -777,7 +842,7 @@ impl Call<'_> {
         if name.contains(char::is_whitespace) {
             return Err("в логине не должно быть пробелов".into());
         }
-        let store = &self.stations.runtime.chat_store;
+        let store = &self.runtime.chat_store;
         if is_common_address(&name) || store.find_user_by_name(&name).await?.is_some() {
             return Err(format!("имя «{name}» занято другим пользователем").into());
         }
@@ -1099,7 +1164,7 @@ impl Call<'_> {
             true => ("секрет", "secrets"),
             false => ("переменную", "env"),
         };
-        let platform = &self.stations.runtime.platform;
+        let platform = &self.runtime.platform;
         let existing = platform.project_var_value(project.id, name).await?;
         match existing {
             Some((_, secret)) if secret == is_secret => {}

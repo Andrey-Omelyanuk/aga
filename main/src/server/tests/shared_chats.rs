@@ -1,7 +1,7 @@
 //! Мои и общие чаты: кому чат виден в списке, кто в нём пишет, кого и как в него
 //! зовут, когда он замораживается.
 
-use super::private_chat::{private_chat, superadmin};
+use super::private_chat::{admin_bot, private_chat};
 use super::*;
 
 /// Чат alice в проекте, где в одной команде с ней bob; carol — вне проекта.
@@ -309,7 +309,7 @@ async fn team_and_here_work_in_any_case() {
 }
 
 #[tokio::test]
-async fn team_in_cluster_project_chat_invites_admins() {
+async fn team_in_settings_project_chat_invites_admins() {
     let state = test_state(true).await;
     let (chat, _) = private_chat(&state).await;
     let (admin, boss) = (admin(&state), signed_in(&state, "boss", &["admin"]));
@@ -353,7 +353,7 @@ async fn deactivated_person_cannot_be_invited() {
 }
 
 #[tokio::test]
-async fn only_admins_are_invited_to_cluster_project_chat() {
+async fn only_admins_are_invited_to_settings_project_chat() {
     let state = test_state(true).await;
     let (chat, _) = private_chat(&state).await;
     let (admin, boss) = (admin(&state), signed_in(&state, "boss", &["admin"]));
@@ -534,10 +534,10 @@ async fn invitation_reaches_open_pages() {
 }
 
 #[tokio::test]
-async fn superadmin_is_in_chat_of_cluster_project_from_the_start() {
+async fn admin_bot_is_in_chat_of_settings_project_from_the_start() {
     let state = test_state(true).await;
-    superadmin(&state, "root-bot").await;
-    let chat = admin(&state).session(cluster_project(&state).await).await;
+    admin_bot(&state, "root-bot").await;
+    let chat = admin(&state).session(settings_project(&state).await).await;
     let people = detail(&admin(&state), chat).await["participants"].clone();
     assert_eq!(names(&people), ["root", "root-bot"]);
 }

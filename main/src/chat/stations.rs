@@ -1,12 +1,10 @@
 //! Станции: держателя и гостей нет. Станция выделена команде (`station_teams`,
-//! не больше одной): агент-админ этой команды работает на ней от root и выдаёт
-//! её членам доступ к папкам в любом месте станции; папка открывает и все
-//! дочерние. К проекту или чату станция не привязана.
+//! не больше одной): её члены работают в папках, доступ к которым выдал бот-админ, —
+//! в любом месте станции, вместе с дочерними; сам он заходит от root. К проекту или
+//! чату станция не привязана.
 
 use super::*;
 use chrono::Utc;
-
-use crate::db::PRIVATE_CHATS;
 
 const SELECT_STATION: &str = "SELECT w.*, t.team_id, \
      COALESCE(p.pod, 'ws-' || w.id) AS pod FROM workstations w \
@@ -14,8 +12,9 @@ const SELECT_STATION: &str = "SELECT w.*, t.team_id, \
      LEFT JOIN station_pods p ON p.workstation_id = w.id";
 
 impl ChatStore {
-    /// Создать запись о станции: пустой, без описания. Без имени (`name` пустое)
+    /// Записать станцию, не дожидаясь пода (тесты). Без имени (`name` пустое)
     /// её зовут по номеру — `ws-<id>`.
+    #[cfg(test)]
     pub async fn create_workstation(&self, name: &str) -> Result<Workstation, sqlx::Error> {
         let result = sqlx::query("INSERT INTO workstations (name, state) VALUES (?, 'creating')")
             .bind(name)
@@ -84,17 +83,28 @@ impl ChatStore {
         Ok(())
     }
 
-    /// Под станции, созданной суперадмином.
-    pub async fn set_station_pod(&self, id: i64, pod: &str) -> Result<(), sqlx::Error> {
+    /// Записать станцию, под которой найден в кластере (`station_list.rs`): новую —
+    /// ничьей. У записанной раньше команда, описание и папки остаются.
+    pub async fn adopt_station(&self, id: i64, pod: &str) -> Result<(), sqlx::Error> {
+        let known = self.get_workstation(id).await?;
+        if known.is_some_and(|ws| ws.state == "ready" && ws.pod == pod) {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
-            "INSERT INTO station_pods (workstation_id, pod) VALUES (?, ?) \
-             ON CONFLICT(workstation_id) DO UPDATE SET pod = excluded.pod",
+            "INSERT INTO workstations (id, name, state) VALUES (?, 'ws-' || ?, 'ready') \
+             ON CONFLICT(id) DO UPDATE SET state = excluded.state",
         )
         .bind(id)
-        .bind(pod)
-        .execute(&self.pool)
+        .bind(id)
+        .execute(&mut *tx)
         .await?;
-        Ok(())
+        sqlx::query("INSERT OR REPLACE INTO station_pods (workstation_id, pod) VALUES (?, ?)")
+            .bind(id)
+            .bind(pod)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
     }
 
     /// Забыть станцию: её команда, папки, окружение и под уходят вместе с ней.
@@ -106,6 +116,7 @@ impl ChatStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn set_workstation_state(&self, id: i64, state: &str) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE workstations SET state = ? WHERE id = ?")
             .bind(state)
@@ -206,7 +217,7 @@ impl ChatStore {
     }
 
     /// Доступ пользователя к станции: станция готова и ему выдана хоть одна
-    /// папка. Административный доступ агента-админа — вне этой модели.
+    /// папка. Административный доступ бота-админа — вне этой модели.
     pub async fn station_access(
         &self,
         id: i64,
@@ -227,7 +238,7 @@ impl ChatStore {
     }
 
     /// Записать переменную или секрет проекта в окружение станции (передан
-    /// агентом-админом). Имя и значение хранятся в БД; на станцию их пишет
+    /// ботом-админом). Имя и значение хранятся в БД; на станцию их пишет
     /// рантайм. Окружение у станции одно на все проекты: под тем же именем
     /// действует последнее переданное значение. Возвращает проект, чьё другое
     /// значение при этом затёрто.
@@ -363,15 +374,11 @@ impl ChatStore {
     }
 
     /// Отозвать доступы команд прошлого процесса (старт рантайма: они не
-    /// продолжатся). Рантаймов два, каждый отзывает свои: суперадмин — выданные в
-    /// закрытых чатах (`private`).
-    pub async fn revoke_station_tokens(&self, private: bool) -> Result<(), sqlx::Error> {
-        sqlx::query(&format!(
-            "DELETE FROM station_tokens WHERE (chat_id IN ({PRIVATE_CHATS})) = ?"
-        ))
-        .bind(private)
-        .execute(&self.pool)
-        .await?;
+    /// продолжатся).
+    pub async fn revoke_station_tokens(&self) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM station_tokens")
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 }

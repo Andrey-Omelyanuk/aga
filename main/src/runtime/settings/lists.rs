@@ -36,10 +36,7 @@ impl Call<'_> {
     }
 
     async fn list_teams(&self) -> Result<Vec<String>, BoxError> {
-        let (platform, store) = (
-            &self.stations.runtime.platform,
-            &self.stations.runtime.chat_store,
-        );
+        let (platform, store) = (&self.runtime.platform, &self.runtime.chat_store);
         let agents = platform.list_agents().await?;
         let stations = store.list_workstations().await?;
         let mut lines = Vec::new();
@@ -66,7 +63,7 @@ impl Call<'_> {
     }
 
     async fn list_projects(&self) -> Result<Vec<String>, BoxError> {
-        let platform = &self.stations.runtime.platform;
+        let platform = &self.runtime.platform;
         let teams = platform.list_teams().await?;
         let line = |p: &Project| {
             let teams = teams.iter().filter(|t| p.team_ids.contains(&t.id));
@@ -91,8 +88,8 @@ impl Call<'_> {
             if p.frozen {
                 notes.push("заморожен".into());
             }
-            if p.is_cluster {
-                notes.push("проект кластера".into());
+            if p.is_settings {
+                notes.push("проект настроек".into());
             }
             format!(
                 "«{}» (/config/projects/{}) — {}",
@@ -107,7 +104,7 @@ impl Call<'_> {
 
     /// Пользователи; названный по имени — с настройками и, если это бот, правилами.
     async fn list_users(&self) -> Result<Vec<String>, BoxError> {
-        let runtime = &self.stations.runtime;
+        let runtime = self.runtime;
         let agents = runtime.platform.list_agents().await?;
         let llms = runtime.platform.list_llm_connections().await?;
         let agent_of = |user: &ChatUser| agents.iter().find(|a| a.user_id == user.id);
@@ -132,7 +129,7 @@ impl Call<'_> {
             joined(agent.skills.clone()),
             joined(agent.mcp.clone()),
         ));
-        // Правила своего агента человек пишет сам: для суперадмина это чужой текст.
+        // Правила своего агента человек пишет сам: для бота-админа это чужой текст.
         if user.kind == USER_BOT {
             lines.push(format!("Правила: {}", agent.description));
         }
@@ -140,7 +137,7 @@ impl Call<'_> {
     }
 
     async fn list_llms(&self) -> Result<Vec<String>, BoxError> {
-        let llms = self.stations.runtime.platform.list_llm_connections();
+        let llms = self.runtime.platform.list_llm_connections();
         let line = |llm: LlmConnection| {
             let key = llm.api_key.is_some_and(|k| !k.is_empty());
             let mut notes = vec![if key {
@@ -173,7 +170,7 @@ impl Call<'_> {
     }
 
     async fn list_mcp(&self) -> Result<Vec<String>, BoxError> {
-        let servers = self.stations.runtime.platform.list_mcp_servers();
+        let servers = self.runtime.platform.list_mcp_servers();
         let line = |s: McpServer| {
             let place = if s.transport == "http" {
                 s.url
@@ -193,7 +190,7 @@ impl Call<'_> {
 
     async fn list_variables(&self) -> Result<Vec<String>, BoxError> {
         let project = self.project().await?;
-        let vars = self.stations.runtime.platform.project_vars(project.id);
+        let vars = self.runtime.platform.project_vars(project.id);
         let vars = vars.await?.into_iter();
         Ok(vars
             .map(|v| match v.value {
@@ -205,7 +202,7 @@ impl Call<'_> {
 
     async fn list_chats(&self) -> Result<Vec<String>, BoxError> {
         let project = self.project().await?;
-        let store = &self.stations.runtime.chat_store;
+        let store = &self.runtime.chat_store;
         let mut lines = Vec::new();
         for chat in store.project_chats(project.id).await? {
             let author = store.user_name(chat.created_by_id).await?;
@@ -265,11 +262,8 @@ fn roles(user: &ChatUser, agent: Option<&AgentDef>) -> String {
         if user.kind != USER_BOT {
             roles.push("есть свой агент");
         }
-        if agent.is_superadmin {
-            roles.push("суперадмин кластера");
-        }
         if agent.is_admin {
-            roles.push("админ команды");
+            roles.push("бот-админ");
         }
         if agent.is_duty {
             roles.push("дежурный");

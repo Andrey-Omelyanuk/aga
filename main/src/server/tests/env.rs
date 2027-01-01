@@ -1,10 +1,9 @@
 //! Переменные окружения и секреты проекта: кто задаёт, кто видит, что
-//! узнают агенты-админы; CLI `aga env` со станции.
+//! узнают боты-админы; CLI `aga env` со станции.
 
+use super::private_chat::admin_bot;
 use super::shared_chats::shared;
 use super::*;
-use crate::platform::AgentSpec;
-use crate::testing::agent_spec;
 
 async fn set_var(client: &Client, project: i64, name: &str, value: &str) -> StatusCode {
     client
@@ -151,39 +150,13 @@ async fn variable_with_bad_or_reserved_name_is_not_set() {
     }
 }
 
-// === Агент-админ узнаёт об изменениях ===
-
-async fn admin_agent(state: &AppState, name: &str, project: i64) -> (i64, i64) {
-    let uid = state
-        .chat_store
-        .insert_user(name, "bot", false, None)
-        .await
-        .unwrap();
-    let id = state
-        .platform
-        .create_agent(&AgentSpec {
-            description: "админ станций".into(),
-            ..agent_spec(uid)
-        })
-        .await
-        .unwrap();
-    state.platform.set_agent_admin(id, true).await.unwrap();
-    let team = state
-        .platform
-        .get_project(project)
-        .await
-        .unwrap()
-        .unwrap()
-        .team_ids[0];
-    join_team(state, team, uid).await;
-    (uid, id)
-}
+// === Бот-админ узнаёт об изменениях ===
 
 #[tokio::test]
-async fn admin_agent_gets_notification_when_project_variables_change() {
+async fn admin_bot_learns_about_changed_project_variables_in_chat_of_that_project() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let _ = admin_agent(&state, "ops", project).await;
+    admin_bot(&state, "ops").await;
     set_var(&alice(&state), project, "MODE", "dev").await;
     let last = state
         .chat_store
@@ -203,10 +176,10 @@ async fn admin_agent_gets_notification_when_project_variables_change() {
 
 /// Первый чат проекта в архиве — уведомление приходит в следующий открытый.
 #[tokio::test]
-async fn admin_agent_notification_skips_archived_chat() {
+async fn admin_bot_notification_skips_archived_chat() {
     let state = test_state(true).await;
     let (project, closed) = project_with_session(&state).await;
-    let _ = admin_agent(&state, "ops", project).await;
+    admin_bot(&state, "ops").await;
     let alice_id = alice(&state).id().await;
     let open = state
         .chat_store
@@ -231,10 +204,10 @@ async fn admin_agent_notification_skips_archived_chat() {
 }
 
 #[tokio::test]
-async fn admin_agent_gets_notification_when_project_secrets_change() {
+async fn admin_bot_learns_about_changed_project_secrets_in_chat_of_that_project() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
-    let _ = admin_agent(&state, "ops", project).await;
+    admin_bot(&state, "ops").await;
     set_secret(&admin(&state), project, "TOKEN", "secret-value").await;
     let last = state
         .chat_store
@@ -427,7 +400,7 @@ async fn variable_shows_who_changed_it_last() {
     assert!(list[0]["updated_at"].is_string());
 }
 
-// === Дойдёт ли новость до агента-админа ===
+// === Дойдёт ли новость до бота-админа ===
 
 async fn notice(client: &Client, project: i64) -> String {
     let (status, body) = client
@@ -441,11 +414,11 @@ async fn notice(client: &Client, project: i64) -> String {
 }
 
 #[tokio::test]
-async fn author_learns_whether_admin_agent_will_react() {
+async fn author_learns_whether_admin_bot_will_react() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
     assert_eq!(notice(&alice(&state), project).await, "no_agent");
-    let (_, agent) = admin_agent(&state, "ops", project).await;
+    let (_, agent) = admin_bot(&state, "ops").await;
     assert_eq!(notice(&alice(&state), project).await, "sent");
     // Выключенный агент сообщение не прочтёт.
     state
@@ -464,7 +437,7 @@ async fn author_learns_whether_admin_agent_will_react() {
 #[tokio::test]
 async fn variable_change_notice_goes_to_chat_where_its_author_can_write() {
     let s = shared().await;
-    let _ = admin_agent(&s.state, "ops", s.project).await;
+    admin_bot(&s.state, "ops").await;
     let notices = |chat: i64| {
         let store = s.state.chat_store.clone();
         async move { store.list_messages(chat).await.unwrap().len() }
@@ -484,7 +457,7 @@ async fn variable_change_notice_goes_to_chat_where_its_author_can_write() {
 #[tokio::test]
 async fn author_without_chat_to_write_in_learns_there_is_nobody_to_notify() {
     let s = shared().await;
-    let _ = admin_agent(&s.state, "ops", s.project).await;
+    admin_bot(&s.state, "ops").await;
     // Открытый чат в проекте есть, но bob в него не звали.
     assert_eq!(notice(&s.bob, s.project).await, "no_chat");
     let messages = s.state.chat_store.list_messages(s.chat).await;

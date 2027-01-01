@@ -1,11 +1,12 @@
 //! Переменные окружения и секреты проекта.
 //!
 //! Переменные задают члены команды проекта (и их агенты — со станции CLI
-//! `aga env set`), видят все. Секреты задаёт только админ в интерфейсе;
-//! значение секрета видит админ, остальным — только имя; модели агента-админа
-//! значение секрета не показывается. На станции переменные и секреты передаёт
-//! агент-админ по просьбе (инструментом); при их изменении он получает
-//! уведомление и перезапускает станции с новыми значениями. Удалить переменную
+//! `aga env set`), видят все. Секреты задаёт только админ — на странице проекта или
+//! ответом бота-админу в защищённое поле; значение секрета видит админ, остальным —
+//! только имя; модели бота-админа значение секрета не показывается. На станции
+//! переменные и секреты передаёт бот-админ по просьбе (инструментом); при их
+//! изменении он получает уведомление и перезапускает станции с новыми значениями —
+//! кроме правки, которую сделал сам в чате этого проекта. Удалить переменную
 //! или секрет может тот же, кто их задаёт; со станции значение уходит при её
 //! перезапуске.
 //!
@@ -19,18 +20,16 @@
 //! .../secrets/:name` — только админ. Со станции — `GET/PUT/DELETE
 //! /station/env[/:name]` по доступу команды (проект — чат агента; секреты
 //! строкой `ИМЯ=***`, менять секрет нельзя). Ответ на правку — `{notice}`:
-//! `sent`, `no_chat` (нет чата, куда автор правки может писать) или `no_agent`
-//! (никто не ответит:
-//! агентов-админов нет, выключены, не пишут в чат или это агент самого автора).
+//! `sent`, `no_chat` (нет чата, куда автор правки может писать), `no_agent` (бот-админ
+//! не назначен, выключен или не ответит) или `by_admin_bot` (правил он сам).
 //! `workstation_env.project_id` — чьё значение на станции; `GET
 //! /projects/:id/env-stations` — состояние переменных по станциям без значений
 //! (`current`/`stale`/`missing`/`deleted`/`other_project`).
-//! После изменения — `env::notify_admin_agents`: каждому агенту-админу
-//! (`agents.is_admin`) сообщение с `@его_пользователь` от того, кто изменил
-//! (`origin` — user/agent), в чат проекта, куда он может писать
+//! После изменения — `env::notify_admin_bot`: сообщение с `@бот-админ` от того, кто
+//! изменил (`origin` — user/agent), в чат проекта, куда он может писать
 //! (`access::notice_chat`: сначала — из его списка); значения секретов в
 //! сообщение не попадают. Перезапуск (`RuntimeStations::restart`, инструмент
-//! `restart_station` — агент-админ): `scope::station_restart_command` пишет
+//! `restart_station` — бот-админ): `scope::station_restart_command` пишет
 //! `/etc/aga/env` (`export ИМЯ='значение'`, 0600) и в фоне зовёт `aga-restart`
 //! образа станции — всё, кроме PID 1 (`exec sleep infinity` entrypoint'а),
 //! останавливается, dockerd поднимается заново, файлы на месте; рантайм ждёт
@@ -51,7 +50,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::projects::{log, refuse_frozen, visible_project};
-use super::{can_write_project, Admin, AppError, AppState, Author, Station, User};
+use super::{can_write_from_station, can_write_project};
+use super::{Admin, AppError, AppState, Author, Station, User};
 use crate::chat::NewMessage;
 use crate::platform::{Project, ProjectAction};
 
@@ -71,19 +71,21 @@ pub struct VarView {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Узнает ли об изменении агент-админ — от этого зависит, дойдут ли новые
+/// Узнает ли об изменении бот-админ — от этого зависит, дойдут ли новые
 /// значения до станций без участия людей.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Notice {
-    /// Сообщение в чате проекта есть, и хотя бы один агент-админ на него ответит.
+    /// Сообщение в чате проекта есть, и бот-админ на него ответит.
     Sent,
     /// В проекте нет чата, куда автор правки может писать.
     NoChat,
-    /// Отвечать некому: агентов-админов нет, они выключены, не могут писать в
-    /// чат проекта, это боты не из команд автора правки или агент его самого
-    /// (своё сообщение агента не вызывает).
+    /// Отвечать некому: бот-админ не назначен, выключен или его пользователь
+    /// деактивирован.
     NoAgent,
+    /// Правил сам бот-админ в чате этого проекта: своё сообщение его не вызвало бы,
+    /// передать значение на станции он должен там же.
+    ByAdminBot,
 }
 
 /// Ответ на правку переменной или секрета.
@@ -92,52 +94,53 @@ pub struct EnvChanged {
     pub notice: Notice,
 }
 
-/// Агентам-админам — сообщение в чате проекта об изменении переменных или
-/// секретов: новые значения они передают на станции и перезапускают их.
-/// Значения секретов в сообщение не попадают. Возвращает, дойдёт ли новость.
-async fn notify_admin_agents(
+/// Боту-админу — сообщение в чате проекта об изменении переменных или секретов: новые
+/// значения он передаёт на станции и перезапускает их. Значения секретов в
+/// сообщение не попадают. Возвращает, дойдёт ли новость.
+async fn notify_admin_bot(
     state: &AppState,
     project: &Project,
-    actor: i64,
+    author: &Author,
     what: &str,
     by_agent: bool,
 ) -> Result<Notice, AppError> {
-    let agents = state.platform.list_admin_agents().await?;
-    // В проекте кластера агенты-админы не работают.
-    if agents.is_empty() || project.is_cluster {
+    let bot = state.platform.admin_bot().await?;
+    // У проекта настроек станций нет: передавать значения некуда.
+    let Some(bot) = bot.filter(|_| !project.is_settings) else {
         return Ok(Notice::NoAgent);
+    };
+    // Просили его самого — там, где станции под рукой, — или он меняет их с самой станции.
+    if author.asked_in_project() || author.id == bot.user_id {
+        return Ok(Notice::ByAdminBot);
     }
     let (chats, platform) = (&state.chat_store, &state.platform);
-    let chat = crate::access::notice_chat(chats, platform, project.id, actor).await?;
+    // Правку из чата настроек в чат проекта несёт сообщение попросившего: от своего
+    // бот-админ не проснулся бы.
+    let asker = author.id;
+    let chat = crate::access::notice_chat(chats, platform, project.id, asker).await?;
     let Some(chat) = chat else {
         return Ok(Notice::NoChat);
     };
-    let mut notice = Notice::NoAgent;
-    for agent in agents {
-        let body = format!(
-            "@{} {what} проекта «{}» изменились — передай новые значения на станции \
-             и перезапусти их (restart_station).",
-            state.chat_store.user_name(agent.user_id).await?,
-            project.name
-        );
-        let message = NewMessage {
-            by_agent,
-            ..body.as_str().into()
-        };
-        let sent = state.chat_store.send_message(chat, actor, message).await?;
-        let Some(message) = sent else { continue };
-        state
-            .centrifuge
-            .publish_message(&state.chat_store, &message)
-            .await;
-        // То же правило, по которому рантайм решает, отвечать ли агенту.
-        if agent.user_id != actor
-            && crate::access::agent_answers(chats, platform, chat, &agent, actor).await
-        {
-            notice = Notice::Sent;
-        }
-    }
-    Ok(notice)
+    let body = format!(
+        "@{} {what} проекта «{}» изменились — передай новые значения на станции \
+         и перезапусти их (restart_station).",
+        chats.user_name(bot.user_id).await?,
+        project.name
+    );
+    let message = NewMessage {
+        by_agent,
+        ..body.as_str().into()
+    };
+    let Some(message) = chats.send_message(chat, asker, message).await? else {
+        return Ok(Notice::NoChat);
+    };
+    state.centrifuge.publish_message(chats, &message).await;
+    // То же правило, по которому рантайм решает, отвечать ли агенту.
+    let answers = crate::access::agent_answers(chats, platform, chat, &bot, asker).await;
+    Ok(match answers {
+        true => Notice::Sent,
+        false => Notice::NoAgent,
+    })
 }
 
 /// Переменные и секреты проекта: любому участнику; значения секретов видит
@@ -252,8 +255,8 @@ pub(super) async fn env_on_stations(
 /// Правка переменной или секрета: новое значение или удаление (`None`).
 /// Переменную меняет член команды проекта (иначе 403), секрет — только админ
 /// (его проверяет хендлер); замороженный проект не меняется (409), записи для
-/// удаления нет — 404. Пишет историю проекта (без значения) и оповещает
-/// агентов-админов.
+/// удаления нет — 404. Со станции (`station`) права — у команды агента. Пишет
+/// историю проекта (без значения) и оповещает бота-админа.
 async fn change(
     state: &AppState,
     project: &Project,
@@ -261,10 +264,16 @@ async fn change(
     value: Option<&str>,
     is_secret: bool,
     author: &Author,
-    by_agent: bool,
+    station: Option<&Station>,
 ) -> Result<EnvChanged, AppError> {
     refuse_frozen(project)?;
-    if !is_secret && !can_write_project(state, project.id, author.id).await {
+    let allowed = match station {
+        // Секрет задаёт только админ: его проверил хендлер.
+        None if is_secret => true,
+        None => can_write_project(state, project.id, author.id).await,
+        Some(station) => can_write_from_station(state, project.id, station).await,
+    };
+    if !allowed {
         let reason = "менять переменные проекта может только член его команды";
         return Err(AppError::Text(StatusCode::FORBIDDEN, reason.into()));
     }
@@ -288,11 +297,10 @@ async fn change(
     };
     log(state, project.id, author, action, name).await?;
     // Значение уже изменено: сбой оповещения правку не отменяет.
-    // Пишет в чат тот, чьи права: суперадмина в чатах проектов нет.
-    let notice = notify_admin_agents(state, project, author.id, what, by_agent)
+    let notice = notify_admin_bot(state, project, author, what, station.is_some())
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("оповещение агентов-админов: {e:?}");
+            tracing::warn!("оповещение бота-админа: {e:?}");
             Notice::NoAgent
         });
     Ok(EnvChanged { notice })
@@ -308,7 +316,7 @@ async fn change_from_web(
     is_secret: bool,
 ) -> Result<Json<EnvChanged>, AppError> {
     let project = visible_project(state, project_id, author.id).await?;
-    let changed = change(state, &project, name, value, is_secret, author, false);
+    let changed = change(state, &project, name, value, is_secret, author, None);
     Ok(Json(changed.await?))
 }
 
@@ -379,7 +387,16 @@ pub(super) async fn station_set(
     let project = station.project(&state).await?;
     let value = Some(body.trim_end_matches('\n'));
     let author = Author::of(&state, station.user_id).await?;
-    change(&state, &project, &name, value, false, &author, true).await?;
+    change(
+        &state,
+        &project,
+        &name,
+        value,
+        false,
+        &author,
+        Some(&station),
+    )
+    .await?;
     Ok(format!(
         "{name} задана; на станциях проекта она будет после перезапуска (restart_station)\n"
     ))
@@ -393,7 +410,16 @@ pub(super) async fn station_delete(
 ) -> Result<String, AppError> {
     let project = station.project(&state).await?;
     let author = Author::of(&state, station.user_id).await?;
-    change(&state, &project, &name, None, false, &author, true).await?;
+    change(
+        &state,
+        &project,
+        &name,
+        None,
+        false,
+        &author,
+        Some(&station),
+    )
+    .await?;
     Ok(format!(
         "{name} удалена; со станций проекта она уйдёт после перезапуска (restart_station)\n"
     ))

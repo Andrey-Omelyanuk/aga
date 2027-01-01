@@ -11,18 +11,20 @@ use crate::testing::{
 use serde_json::json;
 use serde_json::Value;
 
+mod admin_bot;
 mod apps;
-mod cluster_project;
 mod duty;
 mod external;
 mod live;
+mod originals;
 mod plans;
 mod schedule;
 mod settings;
+mod settings_chat;
 mod stations;
-mod superadmin;
 mod talk;
 mod to_people;
+mod update;
 
 /// Актор правок команды в тестах (имя для истории не важно).
 fn by(id: i64) -> Actor<'static> {
@@ -40,14 +42,18 @@ fn caller(user_id: i64, chat_id: i64) -> Caller {
 
 /// Рантайм на новой пустой БД и её хранилища.
 async fn empty_runtime() -> (AgentRuntime, PlatformStore, ChatStore) {
-    let db = temp_db();
-    let platform = PlatformStore::new(&db).await.unwrap();
-    let chat = ChatStore::new(&db).await.unwrap();
+    runtime_on(&temp_db()).await
+}
+
+/// То же на БД `db`.
+async fn runtime_on(db: &str) -> (AgentRuntime, PlatformStore, ChatStore) {
+    let platform = PlatformStore::new(db).await.unwrap();
+    let chat = ChatStore::new(db).await.unwrap();
     let runtime = AgentRuntime::new(
         LlmClient::new(),
         Stores {
             platform: platform.clone(),
-            trace: TraceStore::new(&db).await.unwrap(),
+            trace: TraceStore::new(db).await.unwrap(),
             chat: chat.clone(),
             git: crate::git_host::GitHost::new(temp_path("git")),
         },
@@ -421,9 +427,10 @@ async fn listen_channels_cover_each_bound_user_once() {
         })
         .await
         .unwrap();
-    // Упоминание может прийти из любого чата и нити — слушаем общий канал.
+    // Упоминание может прийти из любого чата и нити — слушаем общий канал и канал
+    // чатов настроек.
     let channels = runtime.listen_channels().await.unwrap();
-    assert_eq!(channels, vec!["common".to_string()]);
+    assert_eq!(channels, ["common", "common-private"]);
     let _ = (u1, u2);
 }
 
@@ -588,7 +595,7 @@ async fn bound_agent_resolves_own_rules_and_llm() {
     // Агент получает свои правила и LLM своего подключения
     // (url, ключ и модель).
     let dev = store.get_agent(dev_id).await.unwrap().unwrap();
-    let dev = resolve_agent(&store, &dev).await.unwrap();
+    let dev = resolve_agent(&store, &dev, false).await.unwrap();
     assert_eq!(dev.prompt, "Правила разработчика");
     assert_eq!(dev.max_iterations, 4);
     assert_eq!(dev.llm.api_url.as_deref(), Some("http://a/v1"));
@@ -596,7 +603,7 @@ async fn bound_agent_resolves_own_rules_and_llm() {
     assert_eq!(dev.llm.model.as_deref(), Some("qwen3:0.6b"));
 
     let deploy = store.get_agent(deploy_id).await.unwrap().unwrap();
-    let deploy = resolve_agent(&store, &deploy).await.unwrap();
+    let deploy = resolve_agent(&store, &deploy, false).await.unwrap();
     assert_eq!(deploy.prompt, "Правила деплоера");
     assert_eq!(deploy.llm.api_url.as_deref(), Some("http://b/v1"));
     assert!(deploy.llm.api_key.is_none());
@@ -608,7 +615,7 @@ async fn agent_without_connection_and_default_has_no_llm() {
     let store = PlatformStore::new(&temp_db()).await.unwrap();
     let id = store.create_agent(&agent_spec(1)).await.unwrap();
     let agent = store.get_agent(id).await.unwrap().unwrap();
-    let config = resolve_agent(&store, &agent).await.unwrap();
+    let config = resolve_agent(&store, &agent, false).await.unwrap();
     assert!(config.llm.api_url.is_none());
     assert!(config.llm.api_key.is_none());
     assert!(config.llm.model.is_none());
@@ -628,7 +635,7 @@ async fn agent_without_connection_uses_default_llm() {
     store.set_default_llm(default).await.unwrap();
     let id = store.create_agent(&agent_spec(1)).await.unwrap();
     let agent = store.get_agent(id).await.unwrap().unwrap();
-    let config = resolve_agent(&store, &agent).await.unwrap();
+    let config = resolve_agent(&store, &agent, false).await.unwrap();
     assert_eq!(config.llm.api_url.as_deref(), Some("http://default/v1"));
     assert_eq!(config.llm.api_key.as_deref(), Some("default-key"));
     assert_eq!(config.llm.model.as_deref(), Some("qwen3:0.6b"));
@@ -655,7 +662,7 @@ async fn bound_agent_applies_skills_and_tools() {
         .await
         .unwrap();
     let agent = store.get_agent(id).await.unwrap().unwrap();
-    let config = resolve_agent(&store, &agent).await.unwrap();
+    let config = resolve_agent(&store, &agent, false).await.unwrap();
     assert!(config.prompt.contains("Бэкенд"));
     assert!(config.prompt.contains("Прогон тестов и правки"));
     assert!(config.prompt.contains("review"));

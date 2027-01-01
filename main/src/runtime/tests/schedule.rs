@@ -3,7 +3,7 @@
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 
 use super::plans::{system_prompt, watched_llm};
-use super::superadmin::{calls, private};
+use super::settings_chat::{calls, private};
 use super::*;
 use crate::access::{task_blocked, Blocked};
 use crate::chat::{ScheduledTask, DEFAULT_MAX_AGENT_CHAIN, TASK_THREAD_SHOWN};
@@ -545,7 +545,7 @@ async fn report_comes_even_when_run_found_nothing() {
 fn shared_instructions_tell_to_write_report_as_task_asks() {
     for prompt in [
         include_str!("../../../prompts/all-agents.md"),
-        include_str!("../../../prompts/superadmin.md"),
+        include_str!("../../../prompts/settings.md"),
     ] {
         assert!(prompt.contains("`schedule_task`"));
         assert!(prompt.contains("пиши его так, как просит задание"));
@@ -876,22 +876,20 @@ async fn one_time_task_missed_while_blocked_stays_in_list_as_missed() {
     assert!(task.missed());
 }
 
-// === Суперадмин ===
+// === Бот-админ ===
 
 #[tokio::test]
-async fn superadmin_schedules_tasks_in_cluster_project_chats() {
+async fn admin_bot_schedules_tasks_in_settings_project_chats() {
     let p = private(vec![
         calls("schedule_task", hourly()),
         "Поставил",
         "Всё хорошо",
     ])
     .await;
-    assert!(p.ask("каждый час проверяй кластер").await);
+    assert!(p.ask("каждый час проверяй станции").await);
     let task = p.stand.chat.chat_tasks(p.chat_id).await.unwrap().remove(0);
     assert_eq!(task.agent_user_id, p.bot);
     let first = task.next_at.unwrap();
-    // Процесс остальных агентов чужую задачу не запускает.
-    assert!(p.agents.run_due(first).await.is_empty());
     let run = p.stand.runtime.run_due(first).await.pop().unwrap();
     assert!(p.stand.handle(run).await);
     let report = p.stand.chat.list_messages(p.chat_id).await.unwrap().pop();
@@ -899,9 +897,9 @@ async fn superadmin_schedules_tasks_in_cluster_project_chats() {
 }
 
 #[tokio::test]
-async fn scheduled_message_is_not_answer_to_superadmin_question() {
+async fn scheduled_message_is_not_answer_to_admin_bot_question() {
     let p = private(vec![calls("schedule_task", hourly()), "Поставил", ASK_PORT]).await;
-    p.ask("каждый час проверяй кластер").await;
+    p.ask("каждый час проверяй станции").await;
     let task = p.stand.chat.chat_tasks(p.chat_id).await.unwrap().remove(0);
     let first = task.next_at.unwrap();
     let run = p.stand.runtime.run_due(first).await.pop().unwrap();

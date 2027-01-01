@@ -2,6 +2,7 @@
 //! клонируют и пушат с доступом команды агента, внешний репозиторий ведёт
 //! админ. git-клиенту нужен настоящий HTTP — ядро слушает случайный порт.
 
+use super::private_chat::admin_bot;
 use super::*;
 use crate::chat::StationAccess;
 use crate::scope::{station_command, CoreAccess};
@@ -101,6 +102,41 @@ async fn push_of_agent_outside_project_team_is_refused_and_agent_sees_why() {
         out.contains("remote: push запрещён: @carol не в команде проекта «app»"),
         "{out}"
     );
+}
+
+/// Бот-админ `ops`, проект `app` с git и чат в нём; возвращает (бот, проект, чат).
+async fn admin_bot_in_git_project(state: &AppState) -> (i64, i64, i64) {
+    let (bot, _) = admin_bot(state, "ops").await;
+    let project = git_project(state).await;
+    (bot, project, alice(state).session(project).await)
+}
+
+#[tokio::test]
+async fn admin_bot_pushes_to_git_of_project_whose_chat_it_was_asked_in() {
+    let state = test_state(true).await;
+    let (bot, project, chat) = admin_bot_in_git_project(&state).await;
+    let core = serve(&state).await;
+    let script = CLONE_AND_PUSH.replace("$PROJECT", &project.to_string());
+    let (ok, out) = super::fixtures::on_station(&state, &core, bot, chat, &script).await;
+    assert!(ok, "{out}");
+    let (_, branches) = state.git.branches(project).await.unwrap();
+    assert_eq!(branches.len(), 1);
+}
+
+#[tokio::test]
+async fn push_of_admin_bot_to_git_of_another_project_is_refused() {
+    let state = test_state(true).await;
+    let (bot, project, _) = admin_bot_in_git_project(&state).await;
+    let alice = alice(&state);
+    let other = alice.project("site", alice.team().await).await;
+    let chat = alice.session(other).await;
+    // И тогда, когда он состоит в команде того проекта.
+    join_team(&state, alice.team().await, bot).await;
+    let core = serve(&state).await;
+    let script = CLONE_AND_PUSH.replace("$PROJECT", &project.to_string());
+    let (ok, out) = super::fixtures::on_station(&state, &core, bot, chat, &script).await;
+    assert!(!ok, "{out}");
+    assert!(out.contains("remote: push запрещён"), "{out}");
 }
 
 #[tokio::test]

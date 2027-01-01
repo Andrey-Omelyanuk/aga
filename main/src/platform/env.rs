@@ -129,7 +129,7 @@ impl PlatformStore {
     }
 
     /// Значения секретов всех проектов и ключи подключений LLM и MCP — чтобы закрыть
-    /// их в выводе команд суперадмина: ему видны все станции, весь стенд и его БД.
+    /// их в том, что читает бот-админ в чате настроек: оттуда ему видны все проекты.
     pub async fn all_secret_values(&self) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT value FROM project_env WHERE is_secret = 1 \
@@ -145,7 +145,7 @@ impl PlatformStore {
     }
 
     /// Значение одной переменной или секрета проекта (для передачи на станцию
-    /// агентом-админом). Возвращает (значение, is_secret).
+    /// ботом-админом). Возвращает (значение, is_secret).
     pub async fn project_var_value(
         &self,
         project_id: i64,

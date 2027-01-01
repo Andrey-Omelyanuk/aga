@@ -1,7 +1,7 @@
 //! Планы: что с ними делает агент, кто попросил и что видно в следующих прогонах.
 
+use super::settings_chat::{calls, private};
 use super::stations::text;
-use super::superadmin::{calls, private};
 use super::*;
 use crate::platform::{Plan, PlanAction, PlanEntry, PlanFilter, PlanState};
 use crate::testing::Bodies;
@@ -556,7 +556,7 @@ async fn agent_does_not_change_plans_of_frozen_project() {
 }
 
 #[tokio::test]
-async fn superadmin_keeps_plans_of_cluster_project() {
+async fn admin_bot_keeps_plans_of_settings_project() {
     let args = json!({"title": "Копии", "items": ["расписание"]});
     let p = private(vec![calls("create_plan", args), "Составил"]).await;
     let bodies = {

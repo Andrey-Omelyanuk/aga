@@ -20,15 +20,11 @@ impl TraceStore {
         Ok(())
     }
 
-    /// Снять отметки прошлого процесса: на старте прогонов ещё нет. Рантаймов
-    /// два, каждый снимает свои: суперадмин — в закрытых чатах (`private`).
-    pub async fn clear_agent_runs(&self, private: bool) -> Result<(), sqlx::Error> {
-        sqlx::query(&format!(
-            "DELETE FROM agent_runs WHERE (chat_id IN ({PRIVATE_CHATS})) = ?"
-        ))
-        .bind(private)
-        .execute(&self.pool)
-        .await?;
+    /// Снять отметки прошлого процесса: на старте прогонов ещё нет.
+    pub async fn clear_agent_runs(&self) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM agent_runs")
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 

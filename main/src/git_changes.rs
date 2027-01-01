@@ -22,7 +22,7 @@ use crate::agent::{decode_base64, execute_via_executor, BoxError, Executor};
 use crate::scope::GIT_ANY_OWNER;
 use crate::shell::quote as sh_quote;
 
-/// Команда ядра в репозитории станции: репозиторий мог создать агент-админ
+/// Команда ядра в репозитории станции: репозиторий мог создать бот-админ
 /// от root, а ядро читает от пользователя станции (`GIT_ANY_OWNER`).
 async fn exec(executor: &Executor, command: &str) -> Result<String, ChangesError> {
     let command = format!("{GIT_ANY_OWNER} && {command}");
@@ -377,7 +377,7 @@ mod tests {
         assert!(s.diff.trim().is_empty());
     }
 
-    /// Живая проверка на поде станции: проект поставил агент-админ (от root),
+    /// Живая проверка на поде станции: проект поставил бот-админ (от root),
     /// изменения ядро читает от пользователя станции — git не отказывает
     /// («dubious ownership»), а окружение станции с секретами этому пользователю
     /// закрыто. Запуск — `make test-station` (нужен поднятый стенд).

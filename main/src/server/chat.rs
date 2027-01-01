@@ -164,7 +164,7 @@ pub(super) async fn set_user_active(
             "себя деактивировать нельзя: это делает другой админ".into(),
         ));
     }
-    if author.superadmin() == Some(id) {
+    if author.admin_bot() == Some(id) {
         return Err(AppError::refuse(StatusCode::CONFLICT, OWN_ROLE));
     }
     let changed = state.chat_store.set_user_active(id, payload.active);
@@ -447,7 +447,7 @@ pub struct OpenSessionRequest {
 
 /// Открыть сессию проекта: член команды проекта (или глобальный админ),
 /// иначе 403. Станцию не выбирает: станцию под работу займёт агент и сам
-/// поставит на неё проект. В проекте кластера сессия — чат с суперадмином; он не
+/// поставит на неё проект. В проекте настроек сессия — чат с ботом-админом; он не
 /// назначен — 409: отвечать в чате было бы некому.
 pub(super) async fn open_session(
     ActiveUser(user_id): ActiveUser,
@@ -459,9 +459,9 @@ pub(super) async fn open_session(
     if !can_write_project(&state, project.id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
-    let superadmin = match project.is_cluster {
-        true => Some(state.platform.superadmin().await?.ok_or_else(|| {
-            let reason = "суперадмин не назначен: назначь им бота на странице «Агенты»";
+    let admin_bot = match project.is_settings {
+        true => Some(state.platform.admin_bot().await?.ok_or_else(|| {
+            let reason = "бот-админ не назначен: назначь им бота на странице «Агенты»";
             AppError::Text(StatusCode::CONFLICT, reason.into())
         })?),
         false => None,
@@ -470,7 +470,7 @@ pub(super) async fn open_session(
         .chat_store
         .open_session(project.id, payload.title.as_deref(), user_id)
         .await?;
-    if let Some(agent) = superadmin {
+    if let Some(agent) = admin_bot {
         let chats = &state.chat_store;
         chats.ensure_member(chat.id, agent.user_id).await?;
     }
@@ -545,8 +545,11 @@ pub(super) async fn invite_member(
     }
     if !state.chat_store.invite(&chat, payload.user_id).await? {
         let reason = match chat.is_private {
-            true => "в чат проекта кластера зовут только админов",
-            false => "позвать можно только члена команды проекта: сначала его добавляют туда",
+            true => "в чат настроек зовут только админов",
+            false => {
+                "позвать можно только члена команды проекта и бота-админа: человека \
+                      сначала добавляют в команду"
+            }
         };
         return Err(AppError::Text(StatusCode::CONFLICT, reason.into()));
     }
@@ -671,9 +674,9 @@ pub struct SecretRequest {
     pub value: String,
 }
 
-/// Ответить на вопрос суперадмина ключом или паролем: значение ждёт рантайм, а в
-/// чате вместо него — `***` (`trace/human.rs`). Вопрос закрыт или спрашивал не
-/// ключ — 409.
+/// Ответить на вопрос бота-админа ключом или паролем: значение ждёт рантайм, а в
+/// чате вместо него — `***` (`trace/human.rs`). Вводит его только админ, и в чате
+/// проекта, где пишут участники, тоже (403). Вопрос закрыт или спрашивал не ключ — 409.
 pub(super) async fn answer_with_secret(
     User(user_id): User,
     Path(question): Path<i64>,
@@ -682,6 +685,10 @@ pub(super) async fn answer_with_secret(
 ) -> Result<Json<SendMessageResponse>, AppError> {
     let message = state.chat_store.get_message(question).await.found()?;
     visible_chat(&state, message.chat_id, user_id).await?;
+    if !state.chat_store.is_super_user(user_id).await? {
+        let reason = "ключ или пароль вводит только админ";
+        return Err(AppError::refuse(StatusCode::FORBIDDEN, reason));
+    }
     if !can_write(&state, message.chat_id, user_id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }

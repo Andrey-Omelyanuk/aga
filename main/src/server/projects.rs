@@ -21,11 +21,11 @@
 //! 403 текстом (`remote: …`), клон работает; отправка во внешний репозиторий и
 //! скачивание файлов — можно.
 //!
-//! # Проект кластера
+//! # Проект настроек
 //!
 //! Участнику его нет: в списке он не показан, а на любой его адрес — 404
 //! (`visible_project`), как и на проект, которого нет. Команду ему не добавить и
-//! не заморозить — 409 с причиной. Зачем он и почему так — `cluster_project.rs`.
+//! не заморозить — 409 с причиной. Зачем он и почему так — `settings_project.rs`.
 
 use axum::{
     extract::{Path, State},
@@ -57,8 +57,8 @@ pub struct ProjectInfo {
     pub has_external_key: bool,
     /// Замороженный проект только читают.
     pub frozen: bool,
-    /// Проект кластера: без команд, виден только суперпользователям.
-    pub is_cluster: bool,
+    /// Проект настроек: без команд, виден только суперпользователям.
+    pub is_settings: bool,
 }
 
 impl From<Project> for ProjectInfo {
@@ -74,7 +74,7 @@ impl From<Project> for ProjectInfo {
             external_url: p.external_url.as_deref().map(public_url),
             has_external_key: p.external_key.is_some(),
             frozen: p.frozen,
-            is_cluster: p.is_cluster,
+            is_settings: p.is_settings,
         }
     }
 }
@@ -113,7 +113,7 @@ pub(super) async fn list_projects(
     User(user_id): User,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ProjectInfo>>, AppError> {
-    // Любой вошедший участник видит все проекты, кроме проекта кластера.
+    // Любой вошедший участник видит все проекты, кроме проекта настроек.
     let mut projects = Vec::new();
     for project in state.platform.get_all_projects().await? {
         if can_read_project(&state.chat_store, &project, user_id).await {
@@ -124,7 +124,7 @@ pub(super) async fn list_projects(
 }
 
 /// Проект, который видит пользователь. Чужой ему — 404, как несуществующий: о
-/// проекте кластера участник не узнаёт и по ответу.
+/// проекте настроек участник не узнаёт и по ответу.
 pub(super) async fn visible_project(
     state: &AppState,
     id: i64,
@@ -137,10 +137,10 @@ pub(super) async fn visible_project(
     Ok(project)
 }
 
-/// Отказ правки, которой у проекта кластера не бывает.
-fn refuse_cluster(project: &Project, reason: &str) -> Result<(), AppError> {
-    if project.is_cluster {
-        let reason = format!("«{}» — проект кластера: {reason}", project.name);
+/// Отказ правки, которой у проекта настроек не бывает.
+fn refuse_settings(project: &Project, reason: &str) -> Result<(), AppError> {
+    if project.is_settings {
+        let reason = format!("«{}» — проект настроек: {reason}", project.name);
         return Err(AppError::Text(StatusCode::CONFLICT, reason));
     }
     Ok(())
@@ -281,9 +281,9 @@ pub(super) async fn set_project_frozen(
     Json(payload): Json<FrozenRequest>,
 ) -> Result<Json<ProjectInfo>, AppError> {
     let current = state.platform.get_project(id).await.found()?;
-    refuse_cluster(
+    refuse_settings(
         &current,
-        "его не заморозить — суперадмин перестал бы отвечать",
+        "его не заморозить — бот-админ перестал бы отвечать",
     )?;
     if current.frozen != payload.frozen {
         state
@@ -313,9 +313,9 @@ pub(super) async fn add_project_team(
 ) -> Result<Json<ProjectInfo>, AppError> {
     let current = state.platform.get_project(id).await.found()?;
     refuse_frozen(&current)?;
-    refuse_cluster(
+    refuse_settings(
         &current,
-        "команд у него нет — её члены увидели бы переписку с суперадмином",
+        "команд у него нет — её члены увидели бы переписку с ботом-админом",
     )?;
     let Some(team) = state.platform.get_team(payload.team_id).await? else {
         return Err(StatusCode::BAD_REQUEST.into());
@@ -361,6 +361,7 @@ pub(super) async fn create_project_git(
     State(state): State<AppState>,
 ) -> Result<Json<ProjectInfo>, AppError> {
     let p = state.platform.get_project(id).await.found()?;
+    refuse_settings(&p, "кода в нём нет, git ему не нужен")?;
     refuse_frozen(&p)?;
     if p.has_git {
         let reason = format!("git у проекта «{}» уже есть", p.name);

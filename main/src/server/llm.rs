@@ -48,7 +48,7 @@ impl From<crate::platform::LlmConnection> for LlmConnectionView {
 
 /// Параметры генерации в допустимых пределах: ответ до 1 000 000 токенов,
 /// температура 0..=2 — иначе 400. Имя занято другим подключением (не `id`) — 409:
-/// по имени их выбирают и суперадмин, и человек в списке.
+/// по имени их выбирают и бот-админ, и человек в списке.
 async fn check(state: &AppState, spec: &LlmConnectionSpec, id: i64) -> Result<(), AppError> {
     let filled = spec.validate();
     filled.map_err(|reason| AppError::refuse(StatusCode::BAD_REQUEST, reason))?;

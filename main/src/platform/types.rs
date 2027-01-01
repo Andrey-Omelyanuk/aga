@@ -23,9 +23,9 @@ pub struct Project {
     pub external_key: Option<String>,
     /// Замороженный проект только читают: ничего в нём не меняется.
     pub frozen: bool,
-    /// Проект кластера: команд у него нет, видят его только суперпользователи и
-    /// суперадмин (`access::can_read_project`).
-    pub is_cluster: bool,
+    /// Проект настроек: команд у него нет, видят его только суперпользователи и
+    /// бот-админ (`access::can_read_project`).
+    pub is_settings: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -53,12 +53,9 @@ pub struct AgentDef {
     pub mcp: Vec<String>,
     /// Выключенный агент не отвечает (замена человека, пока тот на месте).
     pub enabled: bool,
-    /// Агент-админ (админ команды): на станциях своих команд — root и ведёт
-    /// доступ к папкам.
-    /// Флаг не зависит от прав пользователя агента.
+    /// Бот-админ — один на стенд, всегда на боте. Что ему можно, зависит от чата
+    /// (`access.rs`).
     pub is_admin: bool,
-    /// Суперадмин кластера — один на стенд, всегда на боте.
-    pub is_superadmin: bool,
     /// Дежурный: отвечает на сообщения без обращения; всегда на боте.
     pub is_duty: bool,
 }
@@ -151,7 +148,7 @@ pub struct TeamHistoryEntry {
     pub user_name: String,
     pub actor_id: i64,
     pub actor_name: String,
-    /// Кто попросил, если правил суперадмин.
+    /// Кто попросил, если правил бот-админ.
     pub asked_by_name: Option<String>,
     pub created_at: DateTime<Utc>,
 }
@@ -188,7 +185,7 @@ pub struct ProjectHistoryEntry {
     pub detail: String,
     pub actor_id: i64,
     pub actor_name: String,
-    /// Кто попросил, если правил суперадмин.
+    /// Кто попросил, если правил бот-админ.
     pub asked_by_name: Option<String>,
     pub created_at: DateTime<Utc>,
 }

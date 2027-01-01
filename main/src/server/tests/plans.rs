@@ -254,10 +254,10 @@ async fn plans_of_frozen_project_are_not_cancelled() {
 }
 
 #[tokio::test]
-async fn only_admins_see_plans_of_cluster_project() {
+async fn only_admins_see_plans_of_settings_project() {
     let state = test_state(true).await;
     let (chat, _) = private_chat(&state).await;
-    let project = cluster_project(&state).await;
+    let project = settings_project(&state).await;
     let plan = planned(&state, project, chat).await;
     let (admin, alice) = (admin(&state), alice(&state));
     assert_eq!(ids(&plans(&admin, "").await), [plan]);

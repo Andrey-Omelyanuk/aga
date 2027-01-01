@@ -6,7 +6,6 @@ mod blobs;
 mod centrifuge;
 mod chat;
 mod cluster;
-mod cluster_project;
 mod config;
 mod context;
 mod db;
@@ -22,10 +21,12 @@ mod runtime;
 mod scope;
 mod seed;
 mod server;
+mod settings_project;
 mod shell;
 mod speech;
 mod spoken;
 mod sso_users;
+mod station_list;
 #[cfg(test)]
 mod testing;
 mod trace;
@@ -79,21 +80,22 @@ async fn refresh_jwks_loop(url: String, verifier: Arc<RwLock<Option<auth::JwtVer
 }
 
 /// Режимы одного бинаря: HTTP-сервер ядра (`aga`), восстановление тестового
-/// набора (`aga seed`), агент-рантайм (`aga agent`) и суперадмин кластера
-/// (`aga superadmin`) — отдельные процессы, подписанные на Centrifugo.
+/// набора (`aga seed`), агент-рантайм (`aga agent`) — отдельный процесс, подписанный на
+/// Centrifugo, — и разовая команда стенда, который удалил станцию
+/// (`aga forget-station ws-4`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunMode {
     Server,
     Seed,
     Agent,
-    Superadmin,
+    ForgetStation,
 }
 
 pub fn mode_from_args(args: &[String]) -> RunMode {
     match args.get(1).map(String::as_str) {
         Some("seed") => RunMode::Seed,
         Some("agent") => RunMode::Agent,
-        Some("superadmin") => RunMode::Superadmin,
+        Some("forget-station") => RunMode::ForgetStation,
         _ => RunMode::Server,
     }
 }
@@ -135,15 +137,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // (см. runtime.rs).
         // Начатые запуски при остановке обрываются: следующий старт отметит их
         // прерванными, а новых сообщений за время ожидания не потеряется.
-        RunMode::Agent | RunMode::Superadmin => {
-            let serves = match mode {
-                RunMode::Superadmin => runtime::Serves::Superadmin,
-                _ => runtime::Serves::Projects,
-            };
+        RunMode::Agent => {
             return tokio::select! {
-                result = runtime::agent_main(&db_path, serves) => result,
+                result = runtime::agent_main(&db_path) => result,
                 _ = terminated() => Ok(()),
             };
+        }
+        RunMode::ForgetStation => {
+            let station = args.get(2).ok_or("aga forget-station ws-<номер>")?;
+            let platform = platform::PlatformStore::new(&db_path).await?;
+            let chats = chat::ChatStore::new(&db_path).await?;
+            let done = station_list::forget(&platform, &chats, station).await;
+            println!("{}", done.map_err(|e| e.to_string())?);
+            return Ok(());
         }
         RunMode::Server => {}
     }
@@ -184,7 +190,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // До первого запроса: чатов вне проектов дальше нет.
     let git = git_host::GitHost::from_env(&db_path);
-    cluster_project::ensure(&platform, &chat_store, &git).await?;
+    settings_project::ensure(&platform, &chat_store).await?;
 
     // Локальный вход (логин/пароль из БД) — по умолчанию включён. Секрет
     // подписи токенов хранится в БД (генерируется при первом старте).
@@ -255,6 +261,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cluster.kubectl,
         cluster.namespace
     );
+    tokio::spawn(station_list::keep(cluster.clone(), chat_store.clone()));
 
     // Зона публикаций: запросы к её хостам идут в приложения на станциях.
     let apps_zone = apps::Zone::from_env()?;

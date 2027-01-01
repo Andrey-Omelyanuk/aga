@@ -35,11 +35,11 @@ pub(super) async fn project_with_session(state: &AppState) -> (i64, i64) {
     (project, alice.session(project).await)
 }
 
-/// Проект кластера: сервер заводит его при старте.
-pub(super) async fn cluster_project(state: &AppState) -> i64 {
+/// Проект настроек: сервер заводит его при старте.
+pub(super) async fn settings_project(state: &AppState) -> i64 {
     let (platform, chats) = (&state.platform, &state.chat_store);
-    let ensured = crate::cluster_project::ensure(platform, chats, &state.git);
-    ensured.await.unwrap()
+    let ensured = crate::settings_project::ensure(platform, chats).await;
+    ensured.unwrap()
 }
 
 /// Ядро на случайном порту.

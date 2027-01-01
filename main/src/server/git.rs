@@ -4,8 +4,9 @@
 //! Вход — не токен SSO, а доступ команды агента (`user::Station`): рантайм
 //! выдаёт его на время команды от имени пользователя агента. Права — права этого пользователя: клонировать
 //! и тянуть может любой (видимость открытая), пушить — член команды проекта
-//! (и глобальный админ); деактивированный не пушит. Репозиторий кластера открыт
-//! только суперадмину, остальным его как будто нет. Отказ — текстом
+//! (и глобальный админ), бот-админ — только в проект чата, где его попросили;
+//! деактивированный не пушит. Репозиторий проекта настроек остался от прежнего
+//! проекта кластера и станциям закрыт: его как будто нет. Отказ — текстом
 //! (`text/plain`): git показывает его агенту строкой `remote: …`.
 
 use std::process::Stdio;
@@ -19,8 +20,7 @@ use axum::{
 use futures_util::StreamExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use super::{can_write_project, AppError, AppState, Station};
-use crate::access::can_open_git;
+use super::{can_write_from_station, AppError, AppState, Station};
 
 pub(super) async fn git_http(
     station: Station,
@@ -35,10 +35,8 @@ pub(super) async fn git_http(
         let reason = "у проекта нет git-репозитория в ядре";
         AppError::Text(StatusCode::NOT_FOUND, reason.into())
     };
-    let project = project.filter(|p| p.has_git).ok_or_else(no_git)?;
-    if !can_open_git(&state.platform, &project, station.user_id).await {
-        return Err(no_git());
-    }
+    let project = project.filter(|p| p.has_git && !p.is_settings);
+    let project = project.ok_or_else(no_git)?;
     let query = request.uri().query().unwrap_or("").to_string();
     let push = rest == "git-receive-pack"
         || (rest == "info/refs" && query.split('&').any(|p| p == "service=git-receive-pack"));
@@ -49,10 +47,10 @@ pub(super) async fn git_http(
             Some(format!(
                 "проект «{name}» заморожен — его можно только читать"
             ))
-        } else if !can_write_project(&state, project_id, station.user_id).await {
+        } else if !can_write_from_station(&state, project_id, &station).await {
             Some(format!(
                 "@{user_name} не в команде проекта «{name}» — пушить в его репозиторий может \
-                 только команда проекта"
+                 только команда проекта и бот-админ в его чате"
             ))
         } else {
             None

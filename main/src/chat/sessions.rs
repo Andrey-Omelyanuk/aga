@@ -7,12 +7,12 @@
 //! работу выбирает агент. Архив, возврат и удаление — `archive.rs`.
 //! Проект чата, в том числе нити, — `Chat::project_id` (у корня — из сессии).
 //!
-//! # Закрытый чат — в проекте кластера
+//! # Закрытый чат — в проекте настроек
 //!
-//! Чат проекта кластера — такая же сессия, но команд у этого проекта нет: видят
-//! его чаты и пишут в них суперпользователи и суперадмин (`access.rs`). Прежде
+//! Чат проекта настроек — такая же сессия, но команд у этого проекта нет: видят
+//! его чаты и пишут в них суперпользователи и бот-админ (`access.rs`). Прежде
 //! закрытый чат был корневым чатом без сессии; `adopt_private_chats` переносит
-//! такие в проект кластера.
+//! такие в проект настроек.
 
 use super::members::add_member;
 use super::*;
@@ -43,8 +43,8 @@ impl ChatStore {
     }
 
     /// Перенести корневые чаты без сессии — закрытые чаты прежней версии — в
-    /// проект кластера. Возвращает, сколько их было.
-    pub async fn adopt_private_chats(&self, cluster_project: i64) -> Result<u64, sqlx::Error> {
+    /// проект настроек. Возвращает, сколько их было.
+    pub async fn adopt_private_chats(&self, settings_project: i64) -> Result<u64, sqlx::Error> {
         let adopted = sqlx::query(
             "INSERT INTO sessions (chat_id, project_id, owner_id, created_at, closed_at) \
              SELECT c.id, ?, c.created_by_id, c.created_at, \
@@ -52,7 +52,7 @@ impl ChatStore {
              FROM chats c WHERE c.root_id = c.id \
              AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.chat_id = c.id)",
         )
-        .bind(cluster_project)
+        .bind(settings_project)
         .execute(&self.pool)
         .await?;
         Ok(adopted.rows_affected())

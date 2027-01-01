@@ -488,9 +488,9 @@ fn short_secrets_are_not_masked_and_longer_ones_win() {
 }
 
 #[test]
-fn common_prompt_describes_admin_agents_and_folders() {
+fn common_prompt_describes_admin_bot_and_folders() {
     let prompt = COMMON_PROMPT;
-    assert!(prompt.contains("Агент-админ"), "{prompt}");
+    assert!(prompt.contains("Бот-админ"), "{prompt}");
     assert!(prompt.contains("держателя и гостей нет"), "{prompt}");
     assert!(
         prompt.contains("любую программу, которая есть на станции"),
@@ -504,7 +504,7 @@ fn common_prompt_describes_admin_agents_and_folders() {
 }
 
 #[test]
-fn common_prompt_tells_admin_agent_to_mention_who_asked_after_granting_access() {
+fn common_prompt_tells_admin_bot_to_mention_who_asked_after_granting_access() {
     assert!(
         COMMON_PROMPT
             .contains("выдав доступ или закончив настройку, упоминает в ответе того, кто просил"),
@@ -520,7 +520,7 @@ fn common_prompt_tells_agent_that_its_team_and_here_call_nobody() {
 }
 
 #[test]
-fn common_prompt_tells_admin_agent_to_update_description_after_installing_or_removing() {
+fn common_prompt_tells_admin_bot_to_update_description_after_installing_or_removing() {
     assert!(
         COMMON_PROMPT.contains(
             "Поставил что-то на станцию или убрал с неё — сразу обнови её описание (`describe_station`)"
@@ -585,7 +585,7 @@ fn common_prompt_tells_to_send_result_of_this_chat_on_show() {
         prompt.contains("документ — файлом (`aga chat attach`)"),
         "{prompt}"
     );
-    // «Покажи» — тоже просьба опубликовать, иначе агент-админ откажет.
+    // «Покажи» — тоже просьба опубликовать, иначе бот-админ откажет.
     assert!(
         prompt.contains("отдельной просьбой («опубликуй …», «покажи»)"),
         "{prompt}"
@@ -728,21 +728,21 @@ fn common_prompt_tells_not_to_reopen_plan_cancelled_by_human_without_request() {
 
 #[test]
 fn common_prompt_tells_to_write_voiced_answer_short_without_lists_tables_and_code() {
-    let superadmin = include_str!("../../prompts/superadmin.md");
+    let settings = Instructions::SETTINGS.common;
     for told in [
         "Сказано выше, что ответ прочитают вслух, — пиши его так, как сказал бы голосом",
         "два-три коротких предложения",
         "Без списков, таблиц и кода",
     ] {
         assert!(COMMON_PROMPT.contains(told), "{told}: {COMMON_PROMPT}");
-        assert!(superadmin.contains(told), "{told}: {superadmin}");
+        assert!(settings.contains(told), "{told}: {settings}");
     }
 }
 
 /// Имя без просьбы выбирает модель: инструмент его требует и объясняет, каким
 /// оно должно быть.
 #[test]
-fn without_name_in_request_admin_agent_chooses_it_himself() {
+fn without_name_in_request_admin_bot_chooses_it_himself() {
     let specs = crate::workstation::agent_tool_specs();
     let publish = specs
         .iter()
@@ -791,7 +791,7 @@ async fn agent_runs_command_on_station_named_in_call() {
         .with_station_root(&root.to_string_lossy());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     agent.run("t-station", task(), Some(tx)).await.unwrap();
-    // Станция взята из вызова; агент-админ работает на ней от root.
+    // Станция взята из вызова; бот-админ работает на ней от root.
     assert_eq!(asked.lock().unwrap().clone(), vec!["ws-2".to_string()]);
     let step = rx.recv().await.unwrap();
     assert_eq!(step.body, "ws-2$ pwd");
@@ -823,7 +823,7 @@ async fn ordinary_agent_without_station_folder_access_is_refused_with_reason() {
     .await;
     let store = store().await;
     let (stations, _) = fake_stations(
-        Some("ws-3: нет доступа к папкам станции — попроси агента-админа"),
+        Some("ws-3: нет доступа к папкам станции — попроси бота-админа"),
         None,
     );
     let agent = Agent::new(role(Some(url), true), LlmClient::new(), store, stations)
@@ -840,7 +840,7 @@ async fn ordinary_agent_without_station_folder_access_is_refused_with_reason() {
     assert_eq!(last["role"], "tool");
     assert_eq!(
         last["content"],
-        "Команда не выполнена: ws-3: нет доступа к папкам станции — попроси агента-админа"
+        "Команда не выполнена: ws-3: нет доступа к папкам станции — попроси бота-админа"
     );
 }
 
@@ -961,20 +961,42 @@ async fn without_own_station_stdio_mcp_server_does_not_start_and_agent_sees_why(
     assert!(!tools.iter().any(|t| t["function"]["name"] == "fake__add"));
 }
 
-// === Инструкция суперадмину ===
+// === Инструкция боту-админу ===
 
-const SUPERADMIN_PROMPT: &str = Instructions::SUPERADMIN.common;
+const SETTINGS_PROMPT: &str = Instructions::SETTINGS.common;
 
 #[test]
 fn instruction_tells_not_to_ask_for_keys_and_passwords_as_text() {
-    assert!(SUPERADMIN_PROMPT.contains("Ключи и пароли текстом не проси"));
+    assert!(SETTINGS_PROMPT.contains("Ключи и пароли текстом не проси"));
 }
 
 #[test]
-fn common_instruction_says_teams_projects_bots_and_stations_come_from_aga_administrator() {
+fn instruction_tells_to_finish_preparing_project_with_link_and_offer_to_call_admin_bot_there() {
+    assert!(
+        SETTINGS_PROMPT.contains("Закончи ссылкой на проект и предложи позвать тебя там по имени"),
+        "{SETTINGS_PROMPT}"
+    );
+}
+
+#[test]
+fn instruction_tells_to_answer_that_cluster_and_new_stations_belong_to_cluster_owner() {
+    for told in [
+        "Просят создать или удалить станцию либо что-то изменить в кластере — ответь, что это \
+         делает владелец кластера",
+        "не обещай сделать сам",
+    ] {
+        assert!(SETTINGS_PROMPT.contains(told), "{told}: {SETTINGS_PROMPT}");
+    }
+}
+
+#[test]
+fn common_instruction_says_who_makes_teams_projects_bots_and_stations() {
     let common = Instructions::AGENTS.common;
-    assert!(common.contains(
-        "Не хватает самой станции, проекта, команды или бота — тоже скажи людям: их заводит \
-         администратор aga"
-    ));
+    for told in [
+        "Не хватает самой станции, проекта, команды или бота — тоже скажи людям",
+        "Саму aga он настраивает в чате настроек, по просьбе администратора aga",
+        "станции поднимает владелец кластера",
+    ] {
+        assert!(common.contains(told), "{told}: {common}");
+    }
 }

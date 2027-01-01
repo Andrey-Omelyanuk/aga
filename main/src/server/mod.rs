@@ -15,8 +15,7 @@
 //! - `apps` — опубликованные приложения: прокси по хосту запроса, список;
 //! - `plans` — планы проектов: список, история, отмена;
 //! - `schedule` — задачи чата по расписанию: список в детали чата, отмена;
-//! - `env` — переменные окружения и секреты проекта, оповещение
-//!   агентов-админов;
+//! - `env` — переменные окружения и секреты проекта, оповещение бота-админа;
 //! - `user` — кто пришёл с запросом и что ему можно: параметры хендлеров;
 //! - `error` — `AppError`: ошибка хендлеров (причина 500 — в лог, не клиенту).
 //!
@@ -43,7 +42,7 @@ use axum::{
     extract::{DefaultBodyLimit, State},
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
-        HeaderValue, Method,
+        HeaderValue, Method, StatusCode,
     },
     response::Response,
     routing::{delete, get, patch, post, put},
@@ -244,7 +243,7 @@ pub fn create_router(state: AppState) -> Router {
             "/projects/:id/secrets/:name",
             put(env::set_secret).delete(env::delete_secret),
         )
-        // Опубликованные приложения проекта; публикует и снимает агент-админ.
+        // Опубликованные приложения проекта; публикует и снимает бот-админ.
         .route("/projects/:id/apps", get(apps::project_apps))
         // Планы: ведут их агенты, человек может только отменить.
         .route("/plans", get(plans::list_plans))
@@ -289,8 +288,7 @@ pub fn create_router(state: AppState) -> Router {
             get(agents::get_agent).patch(agents::update_agent),
         )
         .route("/agents/:id/enabled", post(agents::set_agent_enabled))
-        .route("/agents/:id/admin", post(agents::set_agent_admin))
-        .route("/agents/:id/superadmin", post(agents::set_superadmin))
+        .route("/agents/:id/admin", post(agents::set_admin_bot))
         .route("/agents/:id/duty", post(agents::set_agent_duty))
         // === Подключения к LLM ===
         // Имя, url API, ключ и модель. Агент ссылается на подключение;
@@ -348,7 +346,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/chats/:id/members/:user_id", delete(chat::remove_member))
         .route("/chats/:id/read", post(chat::mark_chat_read))
         // Сессия — чат проекта; станцию под работу занимает агент. В проекте
-        // кластера — закрытый чат суперпользователя с суперадмином.
+        // настроек — закрытый чат суперпользователя с ботом-админом.
         .route("/sessions", post(chat::open_session))
         .route(
             "/chats/:id/messages",
@@ -356,7 +354,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/messages/:id/thread", post(chat::start_message_thread))
         .route("/messages/:id/voice", get(narration::message_voice))
-        // Ключ или пароль, который спросил суперадмин, — мимо текста чата.
+        // Ключ или пароль, который спросил бот-админ, — мимо текста чата.
         .route("/messages/:id/secret", post(chat::answer_with_secret))
         .route(
             "/messages/:id/to-parent",
@@ -393,19 +391,29 @@ pub fn create_router(state: AppState) -> Router {
 /// без действительного токена получает 401 ещё до хендлера. Хендлеры всё равно
 /// берут пользователя и его права параметром (`user`);
 /// гейт лишь не даёт новому роуту остаться открытым по забывчивости. Пропуск
-/// суперадмина (`user`) — тоже действительный токен.
+/// бота-админа (`user`) — тоже действительный токен, но выданный в чате проекта
+/// годится только для переменных и секретов этого проекта: проверка стоит здесь,
+/// чтобы ни одна ручка, и новая тоже, не открылась просьбе из чата проекта.
 async fn require_token(
     State(state): State<AppState>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Result<Response, AppError> {
-    if user::pass(request.headers(), &state).await?.is_none() {
-        let verifier = state.sso_verifier.read().await;
-        auth::check_token(
-            request.headers(),
-            verifier.as_ref(),
-            state.local_auth.as_ref(),
-        )?;
+    match user::pass(request.headers(), &state).await? {
+        Some(pass) if !pass.opens(request.uri().path()) => {
+            let reason = "из чата проекта меняются только переменные и секреты этого проекта: \
+                          саму aga настраивают в чате настроек";
+            return Err(AppError::refuse(StatusCode::FORBIDDEN, reason));
+        }
+        Some(_) => {}
+        None => {
+            let verifier = state.sso_verifier.read().await;
+            auth::check_token(
+                request.headers(),
+                verifier.as_ref(),
+                state.local_auth.as_ref(),
+            )?;
+        }
     }
     Ok(next.run(request).await)
 }
@@ -426,4 +434,11 @@ async fn can_write(state: &AppState, chat_id: i64, user_id: i64) -> bool {
 /// Писать в сам проект (файлы, git, переменные) — см. `access`.
 async fn can_write_project(state: &AppState, project_id: i64, user_id: i64) -> bool {
     crate::access::can_write_project(&state.chat_store, &state.platform, project_id, user_id).await
+}
+
+/// То же для команды агента на станции — см. `access`.
+async fn can_write_from_station(state: &AppState, project_id: i64, station: &Station) -> bool {
+    let (chats, platform) = (&state.chat_store, &state.platform);
+    let (user_id, chat_id) = (station.user_id, station.chat_id);
+    crate::access::can_write_from_station(chats, platform, project_id, user_id, chat_id).await
 }

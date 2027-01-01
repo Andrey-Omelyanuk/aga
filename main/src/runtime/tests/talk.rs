@@ -1,7 +1,7 @@
 //! Режим «Общение»: кому слышен ответ дежурного и что об этом знает модель.
 
 use super::duty::texts;
-use super::superadmin::{calls, private, Private};
+use super::settings_chat::{calls, private, Private};
 use super::*;
 
 impl Stand {
@@ -156,7 +156,7 @@ async fn answer_in_thread_is_not_voiced() {
 }
 
 impl Private {
-    /// Суперпользователь написал из режима в `chat_id`; что ответил суперадмин.
+    /// Суперпользователь написал из режима в `chat_id`; что ответил бот-админ.
     async fn talk(&self, chat_id: i64, body: &str) -> Message {
         let message = NewMessage {
             talk: true,
@@ -172,10 +172,10 @@ impl Private {
 }
 
 #[tokio::test]
-async fn in_cluster_chat_superadmin_answers_talk_mode_with_text_and_voice() {
+async fn in_settings_chat_admin_bot_answers_talk_mode_with_text_and_voice() {
     let p = private(vec!["Всё работает"]).await;
     let bodies = p.stand.spy_llm().await;
-    let answer = p.talk(p.chat_id, "Что в кластере?").await;
+    let answer = p.talk(p.chat_id, "Какие есть проекты?").await;
     assert_eq!(answer.heard_by, [p.boss]);
     let prompt = texts(&bodies.lock().unwrap()[0], "system").remove(0);
     assert!(prompt.contains("его слушают: @boss."), "{prompt}");
@@ -188,21 +188,20 @@ async fn in_cluster_chat_superadmin_answers_talk_mode_with_text_and_voice() {
 
 #[tokio::test]
 async fn question_about_consent_to_deletion_is_voiced_too() {
-    let delete = calls(
-        "delete_resource",
-        json!({"kind": "pvc", "name": "old-data"}),
-    );
-    let p = private(vec![delete, "Удалил"]).await;
-    let question = p.talk(p.chat_id, "Удали том old-data").await;
-    assert!(question.body.contains("old-data"), "{}", question.body);
+    let delete = json!({"kind": "chat", "chat": 1});
+    let mut p = private(vec![calls("delete_from_aga", delete), "Удалил"]).await;
+    // До вопроса ядро не спрашивают: адрес нужен только пропуску.
+    p.stand.runtime.station_core_url = Some("http://core.invalid".into());
+    let question = p.talk(p.chat_id, "Удали чат сессии").await;
+    assert!(question.body.contains("Ответьте «да»"), "{}", question.body);
     assert_eq!(question.heard_by, [p.boss]);
 }
 
 #[tokio::test]
-async fn in_thread_of_cluster_chat_superadmin_answers_with_text() {
+async fn in_thread_of_settings_chat_admin_bot_answers_with_text() {
     let p = private(vec!["Всё работает"]).await;
     let chat = &p.stand.chat;
-    let asked = say(chat, p.chat_id, p.boss, "что в кластере?").await;
+    let asked = say(chat, p.chat_id, p.boss, "какие есть проекты?").await;
     let (thread, _) = start_thread(chat, asked.id, p.boss, "Базы", "а базы?").await;
     let answer = p.talk(thread.id, "Вслух?").await;
     assert_eq!(answer.body, "Всё работает");

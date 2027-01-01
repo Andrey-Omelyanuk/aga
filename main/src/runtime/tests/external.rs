@@ -1,4 +1,4 @@
-//! Внешний репозиторий проекта (оригинал): инструменты агента-админа, о которых
+//! Внешний репозиторий проекта (оригинал): инструменты бота-админа, о которых
 //! обычный агент не знает.
 
 use std::path::Path;
@@ -89,7 +89,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn admin_agent_sends_branch_to_original() {
+async fn admin_bot_sends_branch_to_original() {
     let f = with_original().await;
     let answer = f
         .call(true, "push_external", json!({"branch": "main"}))
@@ -100,11 +100,11 @@ async fn admin_agent_sends_branch_to_original() {
     assert!(f
         .history()
         .await
-        .contains(&("alice".into(), ProjectAction::Pushed, "main".into())));
+        .contains(&("root-bot".into(), ProjectAction::Pushed, "main".into())));
 }
 
 #[tokio::test]
-async fn admin_agent_pulls_branch_from_original() {
+async fn admin_bot_pulls_branch_from_original() {
     let f = with_original().await;
     commit(&f.original, "upstream.txt", Some(&f.core));
     let answer = f
@@ -115,7 +115,7 @@ async fn admin_agent_pulls_branch_from_original() {
     assert!(f
         .history()
         .await
-        .contains(&("alice".into(), ProjectAction::Pulled, "main".into())));
+        .contains(&("root-bot".into(), ProjectAction::Pulled, "main".into())));
 }
 
 #[tokio::test]
@@ -146,7 +146,7 @@ async fn diverged_original_is_pulled_into_another_branch() {
 }
 
 #[tokio::test]
-async fn admin_agent_sees_how_core_and_original_differ() {
+async fn admin_bot_sees_how_core_and_original_differ() {
     let f = with_original().await;
     let list = f.call(true, "external_repo", json!({})).await;
     assert!(list.contains("- main: ядро"), "{list}");
@@ -177,16 +177,18 @@ async fn request_to_model(f: &Fixture, is_admin: bool) -> String {
     let s = &f.stand;
     let (api_url, bodies) = mock_llm(vec!["Готово"]).await;
     use_llm(&s.platform, &format!("admin-{is_admin}"), api_url).await;
-    let set = s.platform.set_agent_admin(s.agent().await, is_admin).await;
-    set.unwrap();
-    let msg = s.say(s.bob, "@alice привет").await;
+    let who = match is_admin {
+        true => s.chat.user_name(s.admin_bot("ops").await).await.unwrap(),
+        false => "alice".to_string(),
+    };
+    let msg = s.say(s.bob, &format!("@{who} привет")).await;
     assert!(s.handle(msg.id).await);
     let bodies = bodies.lock().unwrap();
     bodies[0].to_string()
 }
 
 #[tokio::test]
-async fn only_admin_agent_knows_about_original() {
+async fn only_admin_bot_knows_about_original() {
     let f = with_original().await;
     let address = f.original.to_string_lossy().to_string();
     let ordinary = request_to_model(&f, false).await;

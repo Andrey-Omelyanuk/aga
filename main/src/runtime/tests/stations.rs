@@ -1,4 +1,4 @@
-//! Станции: агент-админ, папки, окружение.
+//! Станции: бот-админ, папки, окружение.
 
 use super::*;
 use crate::workstation::{Reply, Stations};
@@ -20,6 +20,14 @@ pub(super) fn text(reply: Reply) -> String {
         Reply::Confirm(question) => panic!("ждёт согласия: {question}"),
         Reply::Secret(question) => panic!("ждёт ключа: {question}"),
     }
+}
+
+/// Второй проект стенда: его команда, чат и станция.
+pub(super) struct OtherProject {
+    pub(super) project: i64,
+    pub(super) chat_id: i64,
+    pub(super) owner: i64,
+    pub(super) ws: i64,
 }
 
 const RESTART: &str = "/usr/local/bin/aga-restart";
@@ -53,11 +61,18 @@ impl Stand {
         ws
     }
 
-    /// Инструмент станций, который вызвал агент-админ alice в чате сессии.
+    /// Инструмент станций, который вызвал бот-админ в чате сессии.
     pub(super) async fn admin(&self, tool: &str, args: Value) -> String {
-        let stations = self
-            .runtime
-            .stations_for(caller(self.alice, self.chat_id), true);
+        self.admin_in(self.chat_id, tool, args).await
+    }
+
+    /// То же в чате `chat_id`; бота-админа ещё нет — это `root-bot`.
+    pub(super) async fn admin_in(&self, chat_id: i64, tool: &str, args: Value) -> String {
+        let bot = match self.platform.admin_bot().await.unwrap() {
+            Some(agent) => agent.user_id,
+            None => self.admin_bot("root-bot").await,
+        };
+        let stations = self.runtime.stations_for(caller(bot, chat_id), true);
         text(stations.call(tool.to_string(), args).await)
     }
 
@@ -73,16 +88,30 @@ impl Stand {
         stations.place(st(ws)).await
     }
 
-    /// Бот с агентом-админом в команде проекта: он ответит в этом чате.
-    pub(super) async fn admin_agent(&self, name: &str) -> i64 {
+    /// Бот-админ `name`: ни в одной команде он не состоит.
+    pub(super) async fn admin_bot(&self, name: &str) -> i64 {
         let platform = &self.platform;
         let user = self.chat.create_bot(name).await.unwrap();
         let agent = platform.create_agent(&agent_spec(user)).await.unwrap();
-        platform.set_agent_admin(agent, true).await.unwrap();
-        let team = self.team().await;
-        let added = platform.add_team_member(team, user, name, by(1)).await;
-        added.unwrap();
+        assert!(platform.set_admin_bot(agent, true).await.unwrap());
         user
+    }
+
+    /// Проект `name` своей команды (`<имя>-team`, в ней `<имя>-owner`) с чатом в нём и
+    /// готовой станцией этой команды.
+    pub(super) async fn other_project(&self, name: &str) -> OtherProject {
+        let ws = self.foreign_station(name).await;
+        let station = self.chat.get_workstation(ws).await.unwrap().unwrap();
+        let team = station.team_id.unwrap();
+        let owner = self.user(&format!("{name}-owner")).await;
+        let project = self.platform.create_project(name, team).await.unwrap();
+        let chat = self.chat.open_session(project, None, owner).await;
+        OtherProject {
+            project,
+            chat_id: chat.unwrap().id,
+            owner,
+            ws,
+        }
     }
 
     /// Команды, которые рантайм выполнил на станциях.
@@ -116,12 +145,12 @@ async fn station_is_given_to_at_most_one_team() {
     let station = s.chat.get_workstation(ws).await.unwrap().unwrap();
     assert_eq!(station.team_id, Some(other));
     // Прежняя команда станцию потеряла: alice — только в ней.
-    let list = s.admin("stations", Value::Null).await;
+    let list = s.ordinary(s.alice, "stations", Value::Null).await;
     assert!(!list.contains(&st(ws)), "{list}");
 }
 
 #[tokio::test]
-async fn team_admin_grants_folders_only_to_members_of_its_team() {
+async fn admin_bot_grants_folder_only_to_members_of_team_station_is_given_to() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     let stranger = human(&s.chat, "stranger").await;
@@ -140,14 +169,13 @@ async fn team_admin_grants_folders_only_to_members_of_its_team() {
 }
 
 #[tokio::test]
-async fn agent_sees_only_stations_of_its_teams() {
+async fn ordinary_agent_sees_only_stations_of_its_teams() {
     let s = fixture("Готово").await;
     let ours = s.station("build").await;
     let foreign = s.foreign_station("docs").await;
     let nobodys = ready_station(&s.chat, "spare").await;
     for list in [
         s.ordinary(s.bob, "stations", Value::Null).await,
-        s.admin("stations", Value::Null).await,
         first_system_prompt(&s, "@alice что где стоит?").await,
     ] {
         assert!(list.contains(&st(ours)), "{list}");
@@ -183,7 +211,7 @@ async fn station_name_from_list_is_accepted_by_other_tools() {
 }
 
 #[tokio::test]
-async fn admin_agent_grants_ordinary_agent_folder_access() {
+async fn admin_bot_grants_ordinary_agent_folder_access() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     let answer = s
@@ -231,7 +259,7 @@ async fn ordinary_agent_can_receive_several_folders_on_station() {
 }
 
 #[tokio::test]
-async fn admin_agent_revokes_granted_folder_access() {
+async fn admin_bot_revokes_granted_folder_access() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     s.admin(
@@ -289,12 +317,12 @@ async fn ordinary_agent_runs_mcp() {
 }
 
 #[tokio::test]
-async fn ordinary_agent_asks_admin_agent_for_more_access() {
+async fn ordinary_agent_asks_admin_bot_for_more_access() {
     let s = fixture("Готово").await;
-    s.admin_agent("ops").await;
+    s.admin_bot("ops").await;
     let ws = s.station("build").await;
     let refused = s.place(s.bob, ws).await.unwrap_err();
-    assert!(refused.contains("попроси агента-админа"), "{refused}");
+    assert!(refused.contains("попроси бота-админа"), "{refused}");
     // Попросил — админ выдал, доступ появился.
     s.admin(
         "grant_station_folder",
@@ -305,9 +333,9 @@ async fn ordinary_agent_asks_admin_agent_for_more_access() {
 }
 
 #[tokio::test]
-async fn work_request_reaches_admin_agent_as_chat_message_from_non_admin() {
+async fn work_request_reaches_admin_bot_as_chat_message_from_non_admin() {
     let s = fixture("Готово").await;
-    let ops = s.admin_agent("ops").await;
+    let ops = s.admin_bot("ops").await;
     let msg = s.say(s.bob, "@ops поставь пакет на станции").await;
     assert!(s.handle(msg.id).await);
     let reply = s.last().await;
@@ -316,7 +344,7 @@ async fn work_request_reaches_admin_agent_as_chat_message_from_non_admin() {
 }
 
 #[tokio::test]
-async fn admin_agent_applies_project_variable_to_station_on_request() {
+async fn admin_bot_applies_project_variable_to_station_on_request() {
     let s = fixture("Готово").await;
     s.platform
         .set_project_var(s.project, "MODE", "dev-mode", false, s.alice)
@@ -338,7 +366,7 @@ async fn admin_agent_applies_project_variable_to_station_on_request() {
 }
 
 #[tokio::test]
-async fn admin_agent_applies_project_secret_to_station_by_name_without_seeing_its_value() {
+async fn admin_bot_applies_project_secret_to_station_by_name_without_seeing_its_value() {
     let s = fixture("Готово").await;
     s.platform
         .set_project_var(s.project, "TOKEN", "s3cr3t-value-99", true, 1)
@@ -361,7 +389,7 @@ async fn admin_agent_applies_project_secret_to_station_by_name_without_seeing_it
 }
 
 #[tokio::test]
-async fn admin_agent_restarts_station_on_request() {
+async fn admin_bot_restarts_station_on_request() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     let before = s.station_log().matches(RESTART).count();
@@ -462,7 +490,7 @@ async fn station_cannot_be_taken_released_or_handed_over() {
 }
 
 #[tokio::test]
-async fn model_of_admin_agent_does_not_see_project_secret_values() {
+async fn model_of_admin_bot_does_not_see_project_secret_values() {
     let s = fixture("Готово").await;
     let (api_url, bodies) = mock_llm(vec![
         r#"{"role":"assistant","content":null,"tool_calls":[{"id":"s1","type":"function","function":{"name":"apply_station_secret","arguments":"{\"station\":\"ws-1\",\"secret\":\"TOKEN\"}"}}]}"#,
@@ -470,15 +498,14 @@ async fn model_of_admin_agent_does_not_see_project_secret_values() {
     ])
     .await;
     use_llm(&s.platform, "recording", api_url).await;
-    let set = s.platform.set_agent_admin(s.agent().await, true).await;
-    set.unwrap();
+    s.admin_bot("ops").await;
     let secret = "s3cr3t-value-99";
     let stored = s
         .platform
         .set_project_var(s.project, "TOKEN", secret, true, 1);
     stored.await.unwrap();
     assert_eq!(s.station("build").await, 1);
-    let msg = s.say(s.bob, "@alice передай секрет TOKEN на станцию").await;
+    let msg = s.say(s.bob, "@ops передай секрет TOKEN на станцию").await;
     assert!(s.handle(msg.id).await);
     assert!(s.station_log().contains(secret));
     let requests = bodies.lock().unwrap().clone();
@@ -548,13 +575,13 @@ async fn ordinary_agent_sees_its_folders_or_no_access_at_every_station_of_its_te
 }
 
 #[tokio::test]
-async fn refusal_on_station_without_access_names_whom_to_ask() {
+async fn ordinary_agent_sees_name_of_admin_bot_to_ask_for_station_access() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
-    s.admin_agent("ops").await;
+    s.admin_bot("ops").await;
     let stations = s.runtime.stations_for(caller(s.bob, s.chat_id), false);
     let refused = stations.place(st(ws)).await.unwrap_err();
-    assert!(refused.contains("попроси агента-админа"), "{refused}");
+    assert!(refused.contains("попроси бота-админа"), "{refused}");
     assert!(refused.contains("@ops"), "{refused}");
     // И там, где станция нужна MCP-серверу агента.
     let refused = stations.mcp_place().await.unwrap_err();
@@ -562,10 +589,10 @@ async fn refusal_on_station_without_access_names_whom_to_ask() {
 }
 
 #[tokio::test]
-async fn ordinary_agent_sees_there_is_nobody_to_ask_when_no_admin_agent_will_answer() {
+async fn ordinary_agent_sees_there_is_nobody_to_ask_when_no_admin_bot_will_answer() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
-    let ops = s.admin_agent("ops").await;
+    let ops = s.admin_bot("ops").await;
     let ops = s.platform.agent_for_user(ops).await.unwrap().unwrap();
     s.platform.set_agent_enabled(ops.id, false).await.unwrap();
     let refused = s.place(s.bob, ws).await.unwrap_err();
@@ -590,7 +617,7 @@ async fn ordinary_agent_does_not_change_station_description() {
 }
 
 #[tokio::test]
-async fn description_longer_than_1000_characters_is_refused_and_admin_agent_sees_the_limit() {
+async fn description_longer_than_1000_characters_is_refused_and_admin_bot_sees_the_limit() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     let describe = |text: String| {
@@ -629,7 +656,7 @@ async fn agent_runs_any_command_on_station() {
 }
 
 #[tokio::test]
-async fn folder_missing_on_station_is_not_granted_and_admin_agent_sees_why() {
+async fn folder_missing_on_station_is_not_granted_and_admin_bot_sees_why() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     // Так отвечает станция, где папки нет.

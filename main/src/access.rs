@@ -17,25 +17,32 @@
 //!
 //! # Закрытый чат
 //!
-//! Чат проекта кластера (`Chat::is_private`) — разговор суперпользователя с
-//! суперадмином: в нём вывод команд кластера. Видят его активные
-//! суперпользователи (`can_read`), пишут они же и сам суперадмин; для остальных
-//! его нет — 404, а не 403. Правило одно на список, страницу, сообщения, файлы и
-//! трассу; события идут в отдельный канал (`centrifuge.rs`). Отвечает в нём
-//! только суперадмин и только человеку-суперпользователю, а в чатах проектов
-//! суперадмин не отвечает никому: иначе просьбу ему передал бы любой участник.
-//! Сам проект кластера виден тем же людям (`can_read_project`), а его git —
-//! только командам суперадмина (`can_open_git`); почему — `cluster_project.rs`.
+//! Чат проекта настроек (`Chat::is_private`) — разговор суперпользователя с
+//! ботом-админом о самой aga. Видят его активные суперпользователи (`can_read`),
+//! пишут они же и сам бот-админ; для остальных его нет — 404, а не 403. Правило
+//! одно на список, страницу, сообщения, файлы и трассу; события идут в отдельный
+//! канал (`centrifuge.rs`). Отвечает в нём только бот-админ и только
+//! человеку-суперпользователю. Сам проект настроек виден тем же людям
+//! (`can_read_project`), а git у него закрыт для станций: он остался от прежнего
+//! проекта кластера.
 //!
-//! # Бот отвечает только членам своих команд
+//! # Кому отвечают боты
 //!
 //! У проекта может быть несколько команд, и чужих ботов в его чате можно
 //! позвать по имени. Бот (`kind='bot'`) отвечает, только если состоит с автором
-//! сообщения в одной команде (`agent_answers`) — исключений нет ни для админа,
-//! ни для ботов других команд, ни для ответа на вопрос бота. Агента человека
+//! сообщения в одной команде (`agent_answers`) — ни для админа, ни для ботов других
+//! команд, ни для ответа на вопрос бота исключений нет. Агента человека
 //! это не касается: он отвечает всем, кто пишет в чат. Правило действует и на
 //! дежурного (`duty_agent`) — бота, который берёт сообщения без обращения; его
-//! одного в чат не зовут. В закрытом чате дежурит суперадмин.
+//! одного в чат не зовут.
+//!
+//! # Бот-админ
+//!
+//! Команд у него нет: его зовут в чат любого проекта, и отвечает он там каждому, кто
+//! пишет. Что ему можно, зависит от чата: в чате проекта он ведёт станции команд
+//! этого проекта, его git, файлы и переменные (`can_write_from_station`) — но не
+//! другого проекта и не саму aga; aga он настраивает в закрытом чате. Без обращения
+//! он отвечает только там.
 
 use serde::Serialize;
 
@@ -48,17 +55,10 @@ pub async fn can_read(chat: &ChatStore, target: &Chat, user_id: i64) -> bool {
     !target.is_private || is_active_super_user(chat, user_id).await
 }
 
-/// Видит ли человек проект: обычный — любой участник, проект кластера — только
+/// Видит ли человек проект: обычный — любой участник, проект настроек — только
 /// активный суперпользователь.
 pub async fn can_read_project(chat: &ChatStore, project: &Project, user_id: i64) -> bool {
-    !project.is_cluster || is_active_super_user(chat, user_id).await
-}
-
-/// Открыт ли git проекта командам агента пользователя: репозиторий кластера —
-/// только суперадмину. Прав суперпользователя мало: его собственный агент —
-/// обычный.
-pub async fn can_open_git(platform: &PlatformStore, project: &Project, user_id: i64) -> bool {
-    !project.is_cluster || is_superadmin(platform, user_id).await
+    !project.is_settings || is_active_super_user(chat, user_id).await
 }
 
 async fn is_active_super_user(chat: &ChatStore, user_id: i64) -> bool {
@@ -109,11 +109,11 @@ pub async fn read_only(
     if chat.is_super_user(user_id).await? {
         return Ok(None);
     }
+    let admin_bot = is_admin_bot(platform, user_id).await;
     let Some(project) = project else {
-        let superadmin = is_superadmin(platform, user_id).await;
-        return Ok((!superadmin).then_some(ReadOnly::NotInTeam));
+        return Ok((!admin_bot).then_some(ReadOnly::NotInTeam));
     };
-    if !in_project_team(platform, project, user_id).await {
+    if !admin_bot && !in_project_team(platform, project, user_id).await {
         return Ok(Some(ReadOnly::NotInTeam));
     }
     let member = chat.is_member(target.id, user_id).await?;
@@ -148,17 +148,17 @@ pub async fn notice_chat(
     Ok(None)
 }
 
-/// Отвечает ли за пользователя суперадмин кластера.
-async fn is_superadmin(platform: &PlatformStore, user_id: i64) -> bool {
-    let superadmin = platform.superadmin().await;
-    superadmin.is_ok_and(|agent| agent.is_some_and(|a| a.user_id == user_id))
+/// Бот-админ ли это.
+async fn is_admin_bot(platform: &PlatformStore, user_id: i64) -> bool {
+    let bot = platform.admin_bot().await;
+    bot.is_ok_and(|agent| agent.is_some_and(|a| a.user_id == user_id))
 }
 
 /// Ответит ли агент в чате, если его пользователя там спросит `asker`: он
-/// включён, наследует право пользователя писать в чат, а бот — ещё и состоит с
-/// `asker` в одной команде. Приглашения не проверяем: `@имя` само зовёт в чат, а
-/// дежурному оно не нужно. В закрытом чате отвечает только суперадмин и только
-/// человеку-суперпользователю, в чатах проектов суперадмин молчит.
+/// включён, наследует право пользователя писать в чат, а бот, кроме бота-админа, —
+/// ещё и состоит с `asker` в одной команде. Приглашения не проверяем: `@имя` само
+/// зовёт в чат, а дежурному оно не нужно. В закрытом чате отвечает только бот-админ
+/// и только человеку-суперпользователю.
 pub async fn agent_answers(
     chat: &ChatStore,
     platform: &PlatformStore,
@@ -169,15 +169,13 @@ pub async fn agent_answers(
     let Ok(Some(target)) = chat.get_chat(chat_id).await else {
         return false;
     };
-    if target.is_private != agent.is_superadmin {
-        return false;
-    }
     let served = if target.is_private {
         let person = chat.get_user(asker).await;
-        person.is_ok_and(|u| u.is_some_and(|u| u.kind == USER_HUMAN))
+        agent.is_admin
+            && person.is_ok_and(|u| u.is_some_and(|u| u.kind == USER_HUMAN))
             && is_active_super_user(chat, asker).await
     } else {
-        serves(chat, platform, agent.user_id, asker).await
+        agent.is_admin || serves(chat, platform, agent.user_id, asker).await
     };
     agent.enabled
         && served
@@ -188,7 +186,7 @@ pub async fn agent_answers(
 }
 
 /// Агент пользователя `user_id`, который ответит `asker`, если его в этом чате
-/// позвать: пользователь ещё в чате, и `agent_answers`. Суперадмина в закрытый чат
+/// позвать: пользователь ещё в чате, и `agent_answers`. Бота-админа в закрытый чат
 /// звать не нужно.
 pub async fn answering_agent(
     chat: &ChatStore,
@@ -255,7 +253,7 @@ pub async fn run_blocked(
 }
 
 /// Дежурный, который ответит `asker` в чате на сообщение без обращения. Подходят
-/// несколько — отвечает заведённый раньше. В закрытом чате это суперадмин: он и так
+/// несколько — отвечает заведённый раньше. В закрытом чате это бот-админ: он и так
 /// отвечает там на всё, назначать его не нужно. В нити дежурных нет.
 pub async fn duty_agent(
     chat: &ChatStore,
@@ -267,7 +265,7 @@ pub async fn duty_agent(
         return None;
     }
     let on_duty = match target.is_private {
-        true => Vec::from_iter(platform.superadmin().await.ok()?),
+        true => Vec::from_iter(platform.admin_bot().await.ok()?),
         false => platform.list_duty_agents().await.ok()?,
     };
     for agent in on_duty {
@@ -291,8 +289,7 @@ async fn serves(chat: &ChatStore, platform: &PlatformStore, user_id: i64, asker:
 }
 
 /// Пишет ли пользователь в сам проект — файлы, git, переменные: активен и член
-/// одной из команд проекта (или суперпользователь); в проект кластера — ещё и
-/// суперадмин. Заморозку здесь не проверяем:
+/// одной из команд проекта (или суперпользователь). Заморозку здесь не проверяем:
 /// хендлеры отвечают на неё отдельно, с причиной.
 pub async fn can_write_project(
     chat: &ChatStore,
@@ -303,10 +300,26 @@ pub async fn can_write_project(
     if !chat.is_active(user_id).await.unwrap_or(false) {
         return false;
     }
-    let cluster_project = platform.cluster_project().await.unwrap_or(None);
     chat.is_super_user(user_id).await.unwrap_or(false)
         || in_project_team(platform, project_id, user_id).await
-        || (cluster_project == Some(project_id) && is_superadmin(platform, user_id).await)
+}
+
+/// То же для команды агента на станции; `chat_id` — чат, где он работает. Бот-админ
+/// меняет только проект этого чата, в каких бы командах он ни состоял: просьба из
+/// одного проекта до другого дойти не должна.
+pub async fn can_write_from_station(
+    chat: &ChatStore,
+    platform: &PlatformStore,
+    project_id: i64,
+    user_id: i64,
+    chat_id: i64,
+) -> bool {
+    if !is_admin_bot(platform, user_id).await {
+        return can_write_project(chat, platform, project_id, user_id).await;
+    }
+    let target = chat.get_chat(chat_id).await.unwrap_or(None);
+    chat.is_active(user_id).await.unwrap_or(false)
+        && target.is_some_and(|chat| chat.project_id == Some(project_id))
 }
 
 /// Член ли пользователь хотя бы одной команды проекта.

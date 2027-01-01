@@ -219,7 +219,7 @@ async fn ordinary_agent_can_receive_several_folders_on_station() {
 }
 
 #[tokio::test]
-async fn admin_agent_revokes_granted_folder_access() {
+async fn admin_bot_revokes_granted_folder_access() {
     let (store, ws, _, bob) = station_fixture().await;
     store.grant_folder(ws, bob, "/work/project").await.unwrap();
     assert!(store.revoke_folder(ws, bob, "/work/project").await.unwrap());

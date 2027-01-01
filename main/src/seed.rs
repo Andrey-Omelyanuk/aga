@@ -10,27 +10,28 @@
 //!   через Keycloak находит их же. Агент alice — её замена, выключен; у bob
 //!   агента нет.
 //! - **Две одинаковые команды**, отличаются LLM: `opencode` (боты `backend`,
-//!   `frontend`, `reviewer`, `ops`; подключение `opencode-go`) — для настоящей
+//!   `frontend`, `reviewer`; подключение `opencode-go`) — для настоящей
 //!   работы, `ollama` (те же с `-lite`; `ollama-local`) — проверить, что всё
 //!   работает, в том числе без платной подписки. LLM задана каждому боту явно:
-//!   смена дефолтной команды не уравняет. `ops` и `ops-lite` — агенты-админы.
+//!   смена дефолтной команды не уравняет.
 //!   Дежурный `duty` — только у `opencode`: в чатах `site` ботов зовут по имени.
 //! - **Команда `studio`** (`opencode-go`) — видеоблог: `writer` пишет сценарии,
 //!   люди по ним снимают, `director` собирает из отрезков монтажный план,
-//!   `editor` — ролик; `studio-ops` — агент-админ. Пары на `ollama` у неё нет:
-//!   маленькой модели такая работа не по силам.
-//! - **Суперадмин кластера** — бот `superadmin` (`opencode-go`) вне команд:
-//!   говорит с ним bob в проекте кластера (`cluster`, заводится последним).
+//!   `editor` — ролик. Пары на `ollama` у неё нет: маленькой модели такая работа не
+//!   по силам.
+//! - **Бот-админ** — один на всех, `admin` (`opencode-go`), вне команд: его зовут в
+//!   чатах проектов, а bob говорит с ним о самой aga в проекте настроек (`settings`,
+//!   заводится последним). Станции под проекты он готовит по скиллам `tasks-ops` и
+//!   `studio-ops`.
 //! - **Проекты**, по одному на команду, код — в git ядра: `site` (ollama) —
 //!   одна страница без сборки, `tasks` (opencode) — список задач на Rust, SQLite
 //!   и React (`seed/site/`, `seed/tasks/`). В `tasks` есть ветка
 //!   `feature/due-date` (`seed/due-date-*.patch`): в ней намеренно не
-//!   проверяется дата — об этом замечание ревьюера в чате проекта. Проект не
-//!   делят команды: на смену его переменных отвечали бы оба агента-админа.
+//!   проверяется дата — об этом замечание ревьюера в чате проекта.
 //!   `blog` (studio) — программа монтажа и сценарий, по которому пора снимать
 //!   (`seed/blog/`).
 //! - **Станции** выделены командам: `ws-2` — opencode, `ws-1` — ollama, `ws-3` — studio; ботам выдана
-//!   `/work/project`, но проект и инструменты на станцию ставит агент-админ.
+//!   `/work/project`, но проект и инструменты на станцию ставит бот-админ.
 //! - **Каталог:** скиллы (`seed/skills/`) — по ролям, у `-lite` один `lite`;
 //!   сокращения `review`, `deploy-check`, `bug` — чек-листы людям, агенты их
 //!   текста не видят.
@@ -154,8 +155,8 @@ const DUE_DATE: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Бот — суперадмин кластера.
-const SUPERADMIN: &str = "superadmin";
+/// Бот-админ.
+const ADMIN: &str = "admin";
 
 /// Дежурный: отдельный бот, чтобы долгая работа не мешала ему отвечать.
 const DUTY: &str = "duty";
@@ -163,13 +164,12 @@ const DUTY: &str = "duty";
 /// Папка проекта на станции, выданная обычным ботам её команды.
 const PROJECT_FOLDER: &str = "/work/project";
 
-/// Бот команды: имя, роль, шаги, скиллы, агент-админ ли.
+/// Бот команды: имя, роль, шаги, скиллы.
 struct Bot {
     name: &'static str,
     description: &'static str,
     max_iterations: u32,
     skills: &'static [&'static str],
-    is_admin: bool,
 }
 
 const OPENCODE_BOTS: &[Bot] = &[
@@ -180,7 +180,6 @@ const OPENCODE_BOTS: &[Bot] = &[
                       контракт тому, кто делает фронтенд (frontend).",
         max_iterations: 40,
         skills: &["rust-backend", "git-workflow", "team-chat"],
-        is_admin: false,
     },
     Bot {
         name: "frontend",
@@ -189,7 +188,6 @@ const OPENCODE_BOTS: &[Bot] = &[
                       чего-то в API — просит того, кто делает бэкенд (backend).",
         max_iterations: 40,
         skills: &["react-frontend", "git-workflow", "team-chat"],
-        is_admin: false,
     },
     Bot {
         name: "reviewer",
@@ -197,16 +195,6 @@ const OPENCODE_BOTS: &[Bot] = &[
                       стыковку. Код не правит, замечания отдаёт авторам.",
         max_iterations: 20,
         skills: &["code-review", "team-chat"],
-        is_admin: false,
-    },
-    Bot {
-        name: "ops",
-        description: "Админ станций: доступы, инструменты, переменные и секреты, \
-                      запуск и публикация приложения. Код не пишет. Станция \
-                      команды — ws-2.",
-        max_iterations: 30,
-        skills: &["tasks-ops", "team-chat"],
-        is_admin: true,
     },
     Bot {
         name: DUTY,
@@ -216,7 +204,6 @@ const OPENCODE_BOTS: &[Bot] = &[
                       тому, кто ею занимается.",
         max_iterations: 20,
         skills: &["team-chat"],
-        is_admin: false,
     },
 ];
 
@@ -226,28 +213,18 @@ const OLLAMA_BOTS: &[Bot] = &[
         description: "Разработчик бэкенда на Rust. Отвечай коротко.",
         max_iterations: 10,
         skills: &["lite"],
-        is_admin: false,
     },
     Bot {
         name: "frontend-lite",
         description: "Разработчик фронтенда на React. Отвечай коротко.",
         max_iterations: 10,
         skills: &["lite"],
-        is_admin: false,
     },
     Bot {
         name: "reviewer-lite",
         description: "Ревьюер кода. Код не правит. Отвечай коротко.",
         max_iterations: 10,
         skills: &["lite"],
-        is_admin: false,
-    },
-    Bot {
-        name: "ops-lite",
-        description: "Админ станций, станция команды — ws-1. Отвечай коротко.",
-        max_iterations: 10,
-        skills: &["lite"],
-        is_admin: true,
     },
 ];
 
@@ -259,7 +236,6 @@ const STUDIO_BOTS: &[Bot] = &[
                       занимается — это director и editor.",
         max_iterations: 20,
         skills: &["video-script", "team-chat"],
-        is_admin: false,
     },
     Bot {
         name: "director",
@@ -268,7 +244,6 @@ const STUDIO_BOTS: &[Bot] = &[
                       editor.",
         max_iterations: 40,
         skills: &["video-plan", "team-chat"],
-        is_admin: false,
     },
     Bot {
         name: "editor",
@@ -277,16 +252,6 @@ const STUDIO_BOTS: &[Bot] = &[
                       director.",
         max_iterations: 40,
         skills: &["video-edit", "team-chat"],
-        is_admin: false,
-    },
-    Bot {
-        name: "studio-ops",
-        description: "Админ станций видеоблога: доступы, инструменты, переменные \
-                      и секреты. Сценарии и планы не пишет. Станция команды — \
-                      ws-3.",
-        max_iterations: 30,
-        skills: &["studio-ops", "team-chat"],
-        is_admin: true,
     },
 ];
 
@@ -404,32 +369,32 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     platform.set_default_llm(opencode).await?;
 
     // --- Станции: поды ws-1…ws-3 стенда.
-    let ws1 = chat.create_workstation("ws-1").await?;
-    let ws2 = chat.create_workstation("ws-2").await?;
-    let ws3 = chat.create_workstation("ws-3").await?;
+    // Номера заданы явно: сервер при этом работает и мог записать их первым
+    // (`station_list.rs`).
+    let (ws1, ws2, ws3) = (1, 2, 3);
     for (ws, description) in [
         (
-            &ws1,
+            ws1,
             "Установлено: git, curl, bash, Docker с docker compose. Проект site — \
-             /work/project; пока там пусто, из git его ставит ops-lite. Сборка не \
+             /work/project; пока там пусто, из git его ставит бот-админ. Сборка не \
              нужна. Запуск: docker compose up -d, порт 8080.",
         ),
         (
-            &ws2,
+            ws2,
             "Установлено: git, curl, bash, Docker с docker compose. Rust и Node не \
-             установлены — их ставит ops (apk). Проект tasks — /work/project; пока там \
-             пусто, из git его ставит ops. Запуск: docker compose up -d --build, порт \
+             установлены — их ставит бот-админ (apk). Проект tasks — /work/project; пока там \
+             пусто, из git его ставит он же. Запуск: docker compose up -d --build, порт \
              8080.",
         ),
         (
-            &ws3,
+            ws3,
             "Установлено: git, curl, bash. ffmpeg, Python и шрифт не установлены — их \
-             ставит studio-ops (apk). Проект blog — /work/project; пока там пусто, из \
-             git его ставит studio-ops. Монтаж: python3 montage.py, как — в README.",
+             ставит бот-админ (apk). Проект blog — /work/project; пока там пусто, из \
+             git его ставит он же. Монтаж: python3 montage.py, как — в README.",
         ),
     ] {
-        chat.set_workstation_state(ws.id, "ready").await?;
-        chat.describe_workstation(ws.id, description).await?;
+        chat.adopt_station(ws, &format!("ws-{ws}")).await?;
+        chat.describe_workstation(ws, description).await?;
     }
 
     // --- Команды и их боты. Состав ведёт админ (bob), создатель — член команды;
@@ -437,9 +402,9 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut teams = Vec::new();
     let mut bots = std::collections::HashMap::new();
     for (team, llm, station, roles) in [
-        ("opencode", opencode, ws2.id, OPENCODE_BOTS),
-        ("ollama", ollama, ws1.id, OLLAMA_BOTS),
-        ("studio", opencode, ws3.id, STUDIO_BOTS),
+        ("opencode", opencode, ws2, OPENCODE_BOTS),
+        ("ollama", ollama, ws1, OLLAMA_BOTS),
+        ("studio", opencode, ws3, STUDIO_BOTS),
     ] {
         let team = platform.create_team(team, by_bob).await?;
         teams.push(team);
@@ -461,11 +426,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .await
                 .map_err(|e| format!("агент {}: {e:?}", bot.name))?;
-            if bot.is_admin {
-                platform.set_agent_admin(agent, true).await?;
-            } else {
-                chat.grant_folder(station, user, PROJECT_FOLDER).await?;
-            }
+            chat.grant_folder(station, user, PROJECT_FOLDER).await?;
             if bot.name == DUTY {
                 platform.set_agent_duty(agent, true).await?;
             }
@@ -492,23 +453,27 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         })
         .await
         .map_err(|e| format!("агент alice: {e:?}"))?;
-    chat.grant_folder(ws2.id, alice, PROJECT_FOLDER).await?;
+    chat.grant_folder(ws2, alice, PROJECT_FOLDER).await?;
 
-    // --- Суперадмин кластера: ни в одной команде, отвечает bob в закрытом чате.
-    let superadmin = chat.create_bot(SUPERADMIN).await?;
-    let superadmin = platform
+    // --- Бот-админ: ни в одной команде.
+    let admin = chat.create_bot(ADMIN).await?;
+    let admin = platform
         .create_agent(&AgentSpec {
-            user_id: superadmin,
-            description: "Отвечай коротко и по делу: что было, что сделал, что стало.".into(),
+            user_id: admin,
+            description: "Отвечай коротко и по делу: что было, что сделал, что стало. Код \
+                          проектов не пишешь."
+                .into(),
             max_iterations: 40,
             llm_id: Some(opencode),
-            skills: vec![],
+            skills: ["tasks-ops", "studio-ops", "team-chat"]
+                .map(String::from)
+                .to_vec(),
             mcp: vec![],
             enabled: true,
         })
         .await
-        .map_err(|e| format!("агент {SUPERADMIN}: {e:?}"))?;
-    platform.set_superadmin(superadmin, true).await?;
+        .map_err(|e| format!("агент {ADMIN}: {e:?}"))?;
+    platform.set_admin_bot(admin, true).await?;
 
     // --- Проекты. Внешний адрес site — пример, без ключа.
     let site = platform.create_project("site", ollama_team).await?;
@@ -527,7 +492,7 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     git.seed_branch(tasks, DUE_DATE_BRANCH, DUE_DATE).await?;
     // Сервер при этом работает и сам его не заведёт: он делает это при старте.
-    crate::cluster_project::ensure(&platform, &chat, &git).await?;
+    crate::settings_project::ensure(&platform, &chat).await?;
 
     // --- Чаты tasks: задача прошла бэкенд, фронтенд и ревью, осталось
     // исправить замечания. Ответы ботов — `by_agent`, как их пишет рантайм.
@@ -742,7 +707,7 @@ mod tests {
         }
     }
     /// Команды сида одинаковы по ролям, кроме дежурного, а отличает их LLM:
-    /// дефолтную сменят — боты останутся на своей. Админ станций есть в каждой.
+    /// дефолтную сменят — боты останутся на своей.
     #[tokio::test]
     async fn teams_mirror_each_other_on_different_llms() {
         let dir = crate::testing::temp_path("aga-seed");
@@ -772,12 +737,12 @@ mod tests {
                     continue;
                 }
                 let role = user.name.trim_end_matches("-lite").to_string();
-                bots.push((role, agent.is_admin));
+                bots.push(role);
             }
             roles.push(bots);
         }
         assert_eq!(roles[0], roles[1]);
-        assert_eq!(roles[0].iter().filter(|(_, admin)| *admin).count(), 1);
+        assert_eq!(roles[0], ["backend", "frontend", "reviewer"]);
 
         // Ветка из переписки tasks есть в его git.
         let git = crate::git_host::GitHost::from_env(&path);
@@ -815,7 +780,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn seeded_aga_has_cluster_project_after_projects_of_teams() {
+    async fn seeded_aga_has_settings_project_after_projects_of_teams() {
         let dir = crate::testing::temp_path("aga-seed");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("trace.db").display().to_string();
@@ -824,36 +789,41 @@ mod tests {
         let projects = store.get_all_projects().await.unwrap();
         // Номера проектов команд — в адресах git и в e2e: они не сдвигаются.
         let listed = projects.iter().map(|p| (p.id, p.name.as_str()));
-        let expected = [(1, "site"), (2, "tasks"), (3, "blog"), (4, "cluster")];
+        let expected = [(1, "site"), (2, "tasks"), (3, "blog"), (4, "settings")];
         assert_eq!(listed.collect::<Vec<_>>(), expected);
-        assert!(projects[3].is_cluster && projects[3].has_git);
-        let git = crate::git_host::GitHost::from_env(&path);
-        assert!(git.repo_path(4).join("HEAD").exists());
+        assert!(projects[3].is_settings && !projects[3].has_git);
     }
 
     fn skill(name: &str) -> &'static str {
         SKILLS.iter().find(|(n, _)| *n == name).unwrap().1
     }
 
+    /// «в тестовом наборе бот-админ один, своих админов у команд нет»
     #[tokio::test]
-    async fn seeded_superadmin_is_a_bot_outside_teams() {
+    async fn seed_has_one_admin_bot_and_teams_have_none_of_their_own() {
         let dir = crate::testing::temp_path("aga-seed");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("trace.db").display().to_string();
         seed(&path).await.unwrap();
         let store = PlatformStore::new(&path).await.unwrap();
         let chat = ChatStore::new(&path).await.unwrap();
-        let agent = store.superadmin().await.unwrap().unwrap();
-        let user = chat.get_user(agent.user_id).await.unwrap().unwrap();
-        assert_eq!(
-            (user.name.as_str(), user.kind.as_str()),
-            (SUPERADMIN, "bot")
-        );
-        let teams = store.list_teams().await.unwrap();
-        assert!(teams.iter().all(|t| !t.members.contains(&user.id)));
+        let agents = store.list_agents().await.unwrap();
+        let admins: Vec<_> = agents.iter().filter(|a| a.is_admin).collect();
+        let [admin] = admins[..] else {
+            panic!("бот-админ один: {admins:?}");
+        };
+        let user = chat.get_user(admin.user_id).await.unwrap().unwrap();
+        assert_eq!((user.name.as_str(), user.kind.as_str()), (ADMIN, "bot"));
+        for team in store.list_teams().await.unwrap() {
+            assert!(!team.members.contains(&user.id), "{}", team.name);
+        }
+        // Ставить проекты команд он умеет: прежние админы команд передали ему скиллы.
+        for skill in ["tasks-ops", "studio-ops"] {
+            assert!(admin.skills.iter().any(|s| s == skill), "{skill}");
+        }
     }
 
-    /// Команда studio: сценарист, режиссёр, монтажёр и свой админ станций —
+    /// Команда studio: сценарист, режиссёр и монтажёр —
     /// на OpenCode Go, со своей станцией и проектом.
     #[tokio::test]
     async fn studio_team_runs_project_blog_on_its_own_station() {
@@ -884,25 +854,16 @@ mod tests {
             assert_eq!(agent.llm_id, Some(llm.id), "{}", user.name);
             for ws in &stations {
                 let folders = chat.station_folders(ws.id, user.id).await.unwrap();
-                let expected: &[&str] = if ws.id == ws3.id && !agent.is_admin {
+                let expected: &[&str] = if ws.id == ws3.id {
                     &[PROJECT_FOLDER]
                 } else {
                     &[]
                 };
                 assert_eq!(folders, expected, "{} на {}", user.name, ws.name);
             }
-            bots.push((user.name, agent.is_admin));
+            bots.push(user.name);
         }
-        let expected = [
-            ("writer", false),
-            ("director", false),
-            ("editor", false),
-            ("studio-ops", true),
-        ];
-        assert_eq!(
-            bots,
-            expected.map(|(name, admin)| (name.to_string(), admin))
-        );
+        assert_eq!(bots, ["writer", "director", "editor"]);
 
         let projects = store.get_all_projects().await.unwrap();
         let blog = projects.iter().find(|p| p.name == "blog").unwrap();

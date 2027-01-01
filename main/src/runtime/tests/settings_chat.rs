@@ -1,23 +1,9 @@
-//! Суперадмин кластера: кому и где он отвечает.
+//! Чат настроек: кому бот-админ там отвечает и что он там делает со станциями.
 
 use super::stations::{ready_station, st, text};
 use super::*;
 use crate::platform::Publication;
 use crate::workstation::{Reply, Stations};
-
-/// kubectl, который знает станции стенда и любой ресурс, о котором спросят.
-/// Каждый вызов — в `kubectl.log`, применённое — в `applied.json`.
-const KUBECTL: &str = r#"#!/bin/sh
-dir=$(dirname "$0")
-printf '%s\n' "$*" >> "$dir/kubectl.log"
-case "$*" in
-  *"get statefulset ws -o json") cat "$dir/ws.json" ;;
-  *"apply -f -") cat > "$dir/applied.json" ;;
-  *--ignore-not-found*) ;;
-  *"-o name") printf '%s/%s\n' "$6" "$7" ;;
-  *"print-secrets"*) echo "db=pa55-in-project old=pa55-on-station" ;;
-esac
-"#;
 
 /// Ответ модели — вызов инструмента.
 pub(super) fn calls(name: &str, args: Value) -> &'static str {
@@ -27,40 +13,27 @@ pub(super) fn calls(name: &str, args: Value) -> &'static str {
     reply.to_string().leak()
 }
 
-/// Стенд с суперадмином `root-bot`, суперпользователем `boss` и их закрытым
-/// чатом. `runtime` — процесс суперадмина, `agents` — `aga agent` рядом с ним.
+/// Стенд с ботом-админом `root-bot`, суперпользователем `boss` и их закрытым
+/// чатом.
 pub(super) struct Private {
     pub(super) stand: Stand,
-    pub(super) agents: AgentRuntime,
     pub(super) boss: i64,
     pub(super) bot: i64,
-    /// Проект кластера.
+    /// Проект настроек.
     pub(super) project: i64,
     pub(super) chat_id: i64,
 }
 
 pub(super) async fn private(answers: Vec<&'static str>) -> Private {
-    let mut stand = fixture_seq(answers).await;
-    let agents = stand.runtime.clone();
-    stand.runtime = stand.runtime.for_superadmin(false);
-    // Свой диспетчер, как у отдельного процесса.
-    stand.runtime.state = Arc::default();
-    let kubectl = std::path::Path::new(&stand.runtime.cluster.kubectl);
-    std::fs::write(kubectl, KUBECTL).unwrap();
-    let stations = crate::cluster::tests::manifest("45-stations.yaml");
-    let stations = serde_json::to_string(&stations).unwrap();
-    std::fs::write(kubectl.with_file_name("ws.json"), stations).unwrap();
+    let stand = fixture_seq(answers).await;
     let chat = &stand.chat;
     let boss = chat.insert_user("boss", "human", true, None).await.unwrap();
-    let bot = chat.create_bot("root-bot").await.unwrap();
-    let agent = stand.platform.create_agent(&agent_spec(bot)).await.unwrap();
-    assert!(stand.platform.set_superadmin(agent, true).await.unwrap());
-    let project = crate::cluster_project::ensure(&stand.platform, chat, &stand.runtime.git);
-    let project = project.await.unwrap();
+    let bot = stand.admin_bot("root-bot").await;
+    let project = crate::settings_project::ensure(&stand.platform, chat).await;
+    let project = project.unwrap();
     let chat_id = chat.open_session(project, None, boss).await.unwrap().id;
     Private {
         stand,
-        agents,
         boss,
         bot,
         project,
@@ -69,30 +42,29 @@ pub(super) async fn private(answers: Vec<&'static str>) -> Private {
 }
 
 impl Private {
-    /// Станции и оболочка, как их видит прогон суперадмина.
-    pub(super) fn stations(&self) -> crate::runtime::superadmin::SuperadminStations {
+    /// Чат настроек, как его видит прогон бота-админа.
+    pub(super) fn stations(&self) -> crate::runtime::settings_chat::SettingsChat {
         let runtime = &self.stand.runtime;
-        runtime.superadmin_stations(caller(self.bot, self.chat_id))
+        runtime.settings_chat(caller(self.bot, self.chat_id))
     }
 
-    /// Инструмент, который вызвал суперадмин.
+    /// Инструмент, который вызвал бот-админ.
     pub(super) async fn call(&self, tool: &str, args: Value) -> Reply {
         let stations = self.stations();
         stations.call(tool.to_string(), args).await
     }
 
-    /// Суперпользователь написал в закрытый чат; ответил ли суперадмин.
+    /// Суперпользователь написал в закрытый чат; ответил ли бот-админ.
     pub(super) async fn ask(&self, body: &str) -> bool {
         let asked = say(&self.stand.chat, self.chat_id, self.boss, body).await;
         self.stand.handle(asked.id).await
     }
 
-    /// Команда `name` с одним членом — ботом-админом команды.
-    pub(super) async fn team_of(&self, name: &str) -> (i64, i64) {
-        let admin = self.stand.chat.create_bot(&format!("{name}-ops")).await;
-        let admin = admin.unwrap();
-        let team = self.stand.platform.create_team(name, by(admin)).await;
-        (team.unwrap(), admin)
+    /// Команда `name` с одним членом — ботом `<имя>-dev`.
+    pub(super) async fn team_of(&self, name: &str) -> i64 {
+        let member = self.stand.chat.create_bot(&format!("{name}-dev")).await;
+        let team = self.stand.platform.create_team(name, by(member.unwrap()));
+        team.await.unwrap()
     }
 
     pub(super) async fn last(&self) -> Message {
@@ -102,10 +74,10 @@ impl Private {
 }
 
 #[tokio::test]
-async fn superadmin_answers_superuser_in_private_chat() {
+async fn admin_bot_answers_superuser_in_private_chat() {
     let p = private(vec!["Сделано"]).await;
     // Звать по имени не нужно: в закрытом чате собеседник один.
-    let asked = say(&p.stand.chat, p.chat_id, p.boss, "что в кластере?").await;
+    let asked = say(&p.stand.chat, p.chat_id, p.boss, "какие есть проекты?").await;
     assert!(p.stand.handle(asked.id).await);
     let reply = p.last().await;
     assert_eq!((reply.author_id, reply.body.as_str()), (p.bot, "Сделано"));
@@ -117,7 +89,7 @@ async fn superadmin_answers_superuser_in_private_chat() {
 }
 
 #[tokio::test]
-async fn in_private_chat_only_superadmin_answers() {
+async fn in_private_chat_only_admin_bot_answers() {
     let p = private(vec!["Сделано"]).await;
     // Агент самого суперпользователя писать сюда мог бы, но не отвечает.
     let platform = &p.stand.platform;
@@ -126,15 +98,97 @@ async fn in_private_chat_only_superadmin_answers() {
     let other = chat.insert_user("chief", "human", true, None);
     let other = other.await.unwrap();
     let asked = say(chat, p.chat_id, other, "@boss @alice посмотрите").await;
-    assert!(!p.agents.handle_message(asked.id).await);
     assert!(p.stand.handle(asked.id).await);
-    assert_eq!(p.last().await.author_id, p.bot);
+    let messages = chat.list_messages(p.chat_id).await.unwrap();
+    let authors: Vec<i64> = messages.iter().map(|m| m.author_id).collect();
+    assert_eq!(authors, [other, p.bot]);
 }
 
-// === Команды в кластере ===
+// === Чужой текст сюда не попадает ===
+
+/// Имена инструментов, которые ушли модели в первом запросе.
+fn offered(bodies: &crate::testing::Bodies) -> Vec<String> {
+    let bodies = bodies.lock().unwrap();
+    let tools = bodies[0]["tools"].as_array().unwrap().iter();
+    tools
+        .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+        .collect()
+}
 
 #[tokio::test]
-async fn superadmin_does_not_read_catalog_skills() {
+async fn in_settings_chat_admin_bot_runs_no_commands_in_cluster_or_on_stations() {
+    let p = private(vec!["Сделано"]).await;
+    let ws = p.stand.station("build").await;
+    let run = |station: String| json!({"station": station, "command": "id"});
+    let (api_url, bodies) = mock_llm(vec![
+        calls("shell", run(st(ws))),
+        calls("shell", run("cluster".into())),
+        "Не могу",
+    ])
+    .await;
+    use_llm(&p.stand.platform, "seen", api_url).await;
+    assert!(p.ask("выполни id на станции и в кластере").await);
+    // Инструмента у него нет, а вызванный всё равно — отказ.
+    let names = offered(&bodies);
+    assert!(!names.contains(&"shell".to_string()), "{names:?}");
+    assert_eq!(p.stand.station_log(), "");
+    assert_eq!(p.last().await.body, "Не могу");
+    for place in [
+        p.stations().place(st(ws)).await,
+        p.stations().place("cluster".into()).await,
+    ] {
+        let refused = place.err().unwrap();
+        assert!(refused.contains("команд и MCP-серверов нет"), "{refused}");
+    }
+    // И того, что меняет саму станцию, — тоже.
+    for tool in crate::workstation::STATION_TOOLS {
+        if *tool == "stations" {
+            continue;
+        }
+        assert!(!names.contains(&tool.to_string()), "{tool}");
+        let args = json!({"station": st(ws), "agent": "bob", "folder": "/work"});
+        let refused = text(p.call(tool, args).await);
+        assert!(refused.starts_with("Отказ"), "{tool}: {refused}");
+    }
+    assert_eq!(p.stand.station_log(), "");
+}
+
+#[tokio::test]
+async fn in_settings_chat_admin_bot_has_no_mcp_server_tools() {
+    let p = private(vec!["Сделано"]).await;
+    let platform = &p.stand.platform;
+    let (mcp_url, _) = crate::mcp::tests::http_server().await;
+    let server = crate::platform::McpServerSpec {
+        name: "gh".into(),
+        transport: "http".into(),
+        url: mcp_url,
+        command: String::new(),
+        api_key: None,
+    };
+    platform.create_mcp_server(&server).await.unwrap();
+    let agent = platform.admin_bot().await.unwrap().unwrap();
+    let spec = AgentSpec {
+        mcp: vec!["gh".into()],
+        ..agent_spec(p.bot)
+    };
+    platform.update_agent(agent.id, &spec).await.unwrap();
+    let (api_url, bodies) = mock_llm(vec!["Сделано"]).await;
+    use_llm(platform, "seen", api_url).await;
+    assert!(p.ask("что ты умеешь?").await);
+    let names = offered(&bodies);
+    assert!(!names.iter().any(|n| n.starts_with("gh__")), "{names:?}");
+
+    // А в чате проекта они при нём.
+    bodies.lock().unwrap().clear();
+    let asked = p.stand.say(p.stand.bob, "@root-bot что ты умеешь?").await;
+    assert!(p.stand.handle(asked.id).await);
+    let names = offered(&bodies);
+    assert!(names.iter().any(|n| n.starts_with("gh__")), "{names:?}");
+}
+
+/// Текст скилла может изменить любой участник, а прав в этом чате больше, чем где-либо.
+#[tokio::test]
+async fn in_settings_chat_admin_bot_does_not_read_catalog_skills() {
     let p = private(vec!["Сделано"]).await;
     let platform = &p.stand.platform;
     let skill = platform.create_capability(
@@ -144,27 +198,24 @@ async fn superadmin_does_not_read_catalog_skills() {
         by(p.stand.alice),
     );
     skill.await.unwrap();
-    let mut agent = platform.superadmin().await.unwrap().unwrap();
+    let mut agent = platform.admin_bot().await.unwrap().unwrap();
     agent.skills = vec!["deploy".into()];
-    let prompt = resolve_agent(platform, &agent).await.unwrap().prompt;
-    assert_eq!(prompt, agent.description);
+    let config = resolve_agent(platform, &agent, true).await.unwrap();
+    assert_eq!(config.prompt, agent.description);
 }
 
 // === Станции ===
 
 #[tokio::test]
-async fn superadmin_gives_station_to_team() {
+async fn admin_bot_gives_station_to_team() {
     let p = private(vec!["Сделано"]).await;
     let ws = ready_station(&p.stand.chat, "build").await;
-    let (team, admin) = p.team_of("docs").await;
+    let team = p.team_of("docs").await;
     let args = json!({"station": st(ws), "team": "docs"});
     let done = text(p.call("give_station", args).await);
     assert!(done.contains("выделена команде «docs»"), "{done}");
     let station = p.stand.chat.get_workstation(ws).await.unwrap().unwrap();
     assert_eq!(station.team_id, Some(team));
-    // Её админ на ней уже работает.
-    let stations = p.agents.stations_for(caller(admin, p.stand.chat_id), true);
-    assert!(stations.place(st(ws)).await.is_ok());
     let unknown = p.call("give_station", json!({"station": st(ws), "team": "doks"}));
     let unknown = text(unknown.await);
     assert!(unknown.contains("команды «doks» нет"), "{unknown}");
@@ -250,25 +301,25 @@ async fn station_stays_with_its_team_when_cleaning_fails() {
     assert_eq!(p.stand.chat.station_env(ws).await.unwrap().len(), 2);
 }
 
-// === Удаление данных ===
+// === Вопрос ===
 
 #[tokio::test]
-async fn message_right_after_superadmin_question_answers_it() {
-    let question = || calls("ask_human", json!({"question": "Какой размер?"}));
-    let p = private(vec![question(), "Создаю", question(), "Понял"]).await;
-    assert!(p.ask("создай том").await);
+async fn message_right_after_admin_bot_question_answers_it() {
+    let question = || calls("ask_human", json!({"question": "Какой команде?"}));
+    let p = private(vec![question(), "Выделяю", question(), "Понял"]).await;
+    assert!(p.ask("выдели станцию").await);
     let asked = p.last().await;
-    assert!(p.ask("10 ГБ").await);
+    assert!(p.ask("docs").await);
     let trace = &p.stand.runtime.trace_store;
     let pending = trace.pending_for_question_message(asked.id).await;
     assert!(pending.unwrap().is_none());
-    assert_eq!(p.last().await.body, "Создаю");
+    assert_eq!(p.last().await.body, "Выделяю");
 
     // Между вопросом и сообщением уже другая реплика — вопрос ждёт дальше.
     assert!(p.ask("и ещё один").await);
     let asked = p.last().await;
     say(&p.stand.chat, p.chat_id, p.boss, "секунду").await;
-    assert!(p.ask("что с подами?").await);
+    assert!(p.ask("какие есть проекты?").await);
     let pending = trace.pending_for_question_message(asked.id).await;
     assert!(pending.unwrap().is_some());
 }

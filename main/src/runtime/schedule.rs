@@ -1,5 +1,5 @@
 //! Задачи по расписанию (что хранится — `chat/schedule.rs`): инструменты любого
-//! агента и суперадмина (`schedule_task`, `scheduled_tasks`,
+//! агента и бота-админа (`schedule_task`, `scheduled_tasks`,
 //! `cancel_scheduled_task`), запуск в срок и отчёт о прогоне.
 //!
 //! # Постановка
@@ -382,17 +382,10 @@ impl AgentRuntime {
             let Some(run) = task.run_message_id else {
                 continue;
             };
-            if self.serves(&task).await {
-                let report = "Прогон прерван: aga перезапустилась.";
-                self.end_run(run, Some(report)).await;
-                self.schedule_changed(&task).await;
-            }
+            let report = "Прогон прерван: aga перезапустилась.";
+            self.end_run(run, Some(report)).await;
+            self.schedule_changed(&task).await;
         }
-    }
-
-    /// Чат задачи — из тех, что обслуживает этот процесс.
-    async fn serves(&self, task: &ScheduledTask) -> bool {
-        self.chat_store.is_private(task.chat_id).await == self.serves_private()
     }
 
     /// Написать сообщения задач, которым к `now` пора; возвращает их id.
@@ -406,9 +399,6 @@ impl AgentRuntime {
         };
         let mut started = Vec::new();
         for task in due {
-            if !self.serves(&task).await {
-                continue;
-            }
             match self.start_due(&task, now).await {
                 Ok(message) => started.extend(message.map(|m| m.id)),
                 Err(e) => tracing::warn!("runtime: задача {} не запущена: {e}", task.id),

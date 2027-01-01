@@ -17,7 +17,9 @@ impl AgentRuntime {
     /// Возвращает этот ответ; None — агент спросил и ждёт или его пользователя
     /// деактивировали. Ошибка — почему ответа нет.
     pub(super) async fn perform_job(&self, job: &Job) -> Result<Option<String>, String> {
-        let role_config = match resolve_agent(&self.platform, &job.agent).await {
+        // Чат настроек: там бот-админ настраивает aga, а на станциях не работает.
+        let private = self.chat_store.is_private(job.chat_id).await;
+        let role_config = match resolve_agent(&self.platform, &job.agent, private).await {
             Ok(config) => config,
             Err(e) => {
                 tracing::error!("runtime: агент {} не собран: {e}", job.agent.id);
@@ -29,7 +31,7 @@ impl AgentRuntime {
         // Согласованный вызов — до прогона: агент продолжит с его итога.
         let mut asked = job.asked.clone();
         if let Some(consent) = &job.consent {
-            let step = self.settle(job, consent).await;
+            let step = self.settle(job, consent, private).await;
             let step = step.ok_or("чат не принял итог согласованного действия")?;
             asked = vec![step];
         }
@@ -54,15 +56,15 @@ impl AgentRuntime {
 
         let stations: Arc<dyn Stations>;
         let (note, instructions);
-        if job.agent.is_superadmin {
-            let all = self.superadmin_stations(job.caller());
+        if private {
+            let all = self.settings_chat(job.caller());
             let plans = self.plans_note(job.chat_id).await;
             let mut notes = vec![all.note().await];
             notes.extend(plans);
             notes.push(self.clock_note(job).await);
             notes.extend(self.voice_note(&listeners).await);
             note = Some(notes.join("\n"));
-            instructions = Instructions::SUPERADMIN;
+            instructions = Instructions::SETTINGS;
             stations = Arc::new(all);
         } else {
             let own = self.stations_for(job.caller(), job.agent.is_admin);
@@ -169,7 +171,7 @@ impl AgentRuntime {
     /// Выполнить вызов, на который человек ответил согласием или дал ему
     /// значение, — или не выполнять. Итог — шагом в чате (его увидит и агент) и в трассе задачи,
     /// которая спрашивала. Возвращает id шага.
-    async fn settle(&self, job: &Job, consent: &Consent) -> Option<i64> {
+    async fn settle(&self, job: &Job, consent: &Consent, private: bool) -> Option<i64> {
         let name = consent.call["name"].as_str().unwrap_or_default();
         let arguments = &consent.call["arguments"];
         let output = match &consent.given {
@@ -179,8 +181,12 @@ impl AgentRuntime {
             Given::NoSecret => "Не выполнено: защищённое поле закрыли без значения, ничего не \
                                 изменилось."
                 .to_string(),
+            given if private => {
+                let settings = self.settings_chat(job.caller());
+                settings.confirmed(name, arguments, given).await
+            }
             given => {
-                let stations = self.superadmin_stations(job.caller());
+                let stations = self.stations_for(job.caller(), job.agent.is_admin);
                 stations.confirmed(name, arguments, given).await
             }
         };
@@ -293,7 +299,7 @@ impl AgentRuntime {
     }
 
     /// Заметка агенту на прогон: проект чата, его открытые планы и станции с
-    /// описаниями — чтобы он с первого шага знал, где что есть, и не искал сам. Агенту-админу — ещё и
+    /// описаниями — чтобы он с первого шага знал, где что есть, и не искал сам. Боту-админу — ещё и
     /// внешний репозиторий проекта, если есть чем с ним работать (`native`).
     /// Дежурному — ещё и боты его команды. Время и то, что ответ услышат
     /// `listeners`, — последними: до них заметка у соседних прогонов одинакова, и

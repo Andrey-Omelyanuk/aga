@@ -52,11 +52,11 @@ async fn station_list_has_no_holder_guests_or_project() {
 }
 
 #[tokio::test]
-async fn human_admin_does_not_manage_stations_and_asks_admin_agent() {
+async fn human_admin_does_not_manage_stations_and_asks_admin_bot() {
     let state = test_state(true).await;
     let ws = state.chat_store.create_workstation("ws-1").await.unwrap();
     // Человек-админ сам станции не создаёт, не удаляет, не отпускает и не
-    // помечает упавшими — это работа агента-админа по просьбе.
+    // помечает упавшими — это работа бота-админа по просьбе.
     let (status, _) = admin(&state)
         .post("/workstations", json!({"name": "w1"}))
         .await;

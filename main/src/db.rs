@@ -6,14 +6,6 @@ use std::str::FromStr;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
-/// Id закрытых чатов — чатов проекта кластера — вместе с нитями. Чат без сессии
-/// остался от прежней версии: пока сервер не перенёс его в проект
-/// (`cluster_project.rs`), он тоже закрыт.
-pub const PRIVATE_CHATS: &str = "SELECT c.id FROM chats c \
-     LEFT JOIN sessions s ON s.chat_id = c.root_id \
-     WHERE s.project_id IS NULL \
-     OR s.project_id IN (SELECT project_id FROM cluster_project)";
-
 /// Пул к файлу БД со всеми таблицами; нет файла — создаётся
 /// (`SqlitePool::connect` не создаёт).
 pub async fn open(db_path: &str) -> Result<SqlitePool, sqlx::Error> {

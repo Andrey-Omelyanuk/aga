@@ -4,4 +4,4 @@
 - Схему БД меняет только новая миграция; применённые не правь.
 - На каждую ручку и каждое исправление — тест, который без правки падает.
 - Поменялся API — обнови таблицу в README.
-До пуша: `export CARGO_HOME=/work/project/.cache/cargo; cd /work/project/backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`. Нет `cargo` на станции — попроси агента-админа поставить Rust.
+До пуша: `export CARGO_HOME=/work/project/.cache/cargo; cd /work/project/backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`. Нет `cargo` на станции — попроси бота-админа поставить Rust.

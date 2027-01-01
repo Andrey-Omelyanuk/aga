@@ -38,7 +38,7 @@ impl Drop for Pod {
     }
 }
 
-/// Станция с двумя обычными агентами (alice, bob) и агентом-админом (ops).
+/// Станция с двумя обычными агентами (alice, bob) и ботом-админом (ops).
 struct Live {
     stand: Stand,
     ws: i64,
@@ -94,8 +94,7 @@ async fn live() -> Live {
     use_llm(&stand.platform, "obedient", obedient_llm().await).await;
     let bob = agent_spec(stand.bob);
     stand.platform.create_agent(&bob).await.unwrap();
-    stand.admin_agent("ops").await;
-    // ops — бот: он отвечает только тем, с кем состоит в одной команде.
+    stand.admin_bot("ops").await;
     let asker = human(&stand.chat, "asker").await;
     let team = stand.team().await;
     let joined = stand.platform.add_team_member(team, asker, "asker", by(1));
@@ -231,7 +230,7 @@ async fn new_bot_runs_commands_in_granted_folder_without_tool_setup() {
 
 #[tokio::test]
 #[ignore]
-async fn admin_agent_installs_package_and_ordinary_agent_runs_any_installed_program() {
+async fn admin_bot_installs_package_and_ordinary_agent_runs_any_installed_program() {
     let live = live().await;
     live.run("ops", "mkdir -p /work/shop").await;
     live.grant("bob", "/work/shop").await;
@@ -283,7 +282,7 @@ async fn commands_of_every_ordinary_agent_run_as_its_own_station_user() {
 
 #[tokio::test]
 #[ignore]
-async fn ordinary_agent_writes_to_granted_folder_created_by_admin_agent() {
+async fn ordinary_agent_writes_to_granted_folder_created_by_admin_bot() {
     let live = live().await;
     live.run(
         "ops",
@@ -326,7 +325,7 @@ async fn file_of_one_agent_in_shared_folder_is_changed_by_another_agent_granted_
         .run("alice", "echo again >> docs/a.txt && cat docs/a.txt")
         .await;
     assert_eq!(out, "bob\nagain");
-    // То же с git: репозиторий поставил агент-админ, коммитят оба.
+    // То же с git: репозиторий поставил бот-админ, коммитят оба.
     live.run("ops", "git init -q -b main /work/shop").await;
     for agent in ["alice", "bob", "alice"] {
         let commit = format!(

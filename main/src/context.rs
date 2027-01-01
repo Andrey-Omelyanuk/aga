@@ -8,8 +8,8 @@
 //! режиме — блок ```` ```bash ```` и вывод user-сообщением). Все чужие
 //! сообщения — `user` вида `имя: текст` (чужие шаги — тоже просто реплика с
 //! командой). К ним приписан текст вызванных сокращений (`hidden`): «выполни
-//! /review» без него ничего не говорит. Суперадмину в закрытом чате — нет: сокращения
-//! правит любой участник, и это был бы путь к кластеру (как скиллы каталога).
+//! /review» без него ничего не говорит. Боту-админу в закрытом чате — нет: сокращения
+//! правит любой участник, и это был бы путь к настройкам aga (как скиллы каталога).
 //!
 //! У ответа на сообщение сказано, кому ответили, а если там файлы — на какие. У
 //! сообщения с файлами перечислены их пути для `aga files get`. Записи голоса, чей
@@ -322,11 +322,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn in_private_chat_superadmin_sees_only_shortcut_name() {
+    async fn in_private_chat_admin_bot_sees_only_shortcut_name() {
         let db = crate::testing::temp_db();
         let store = ChatStore::new(&db).await.unwrap();
         let platform = crate::platform::PlatformStore::new(&db).await.unwrap();
-        let cluster = platform.ensure_cluster_project().await.unwrap();
+        let cluster = platform.ensure_settings_project().await.unwrap();
         let boss = human(&store, "boss").await;
         let bot = human(&store, "bot").await;
         let chat = store.open_session(cluster, None, boss).await.unwrap();

@@ -1,6 +1,6 @@
 //! `@team` и `@here`: человек обращается к людям, агенты молчат.
 
-use super::superadmin::private;
+use super::settings_chat::private;
 use super::*;
 
 /// Оба обращения: ведут себя одинаково, пока речь об агентах.
@@ -21,7 +21,7 @@ impl Stand {
         self.last().await.id
     }
 
-    async fn is_pending(&self, question: i64) -> bool {
+    pub(super) async fn is_pending(&self, question: i64) -> bool {
         let trace = &self.runtime.trace_store;
         let pending = trace.pending_for_question_message(question).await;
         pending.unwrap().is_some()
@@ -155,18 +155,18 @@ async fn team_and_here_in_message_of_bot_or_agent_of_person_stay_plain_text() {
 }
 
 #[tokio::test]
-async fn superadmin_does_not_answer_message_with_team_or_here_in_cluster_project_chat() {
+async fn admin_bot_does_not_answer_message_with_team_or_here_in_settings_project_chat() {
     let p = private(vec!["Сделано"]).await;
     for body in BOTH {
         assert!(!p.ask(body).await, "{body}");
         // Назвали — отвечает, как любой бот.
         assert!(p.ask(&format!("{body}, @root-bot, готовь")).await, "{body}");
     }
-    assert!(p.ask("что в кластере?").await);
+    assert!(p.ask("какие есть проекты?").await);
 }
 
 #[tokio::test]
-async fn message_with_team_or_here_right_after_superadmin_question_does_not_answer_it() {
+async fn message_with_team_or_here_right_after_admin_bot_question_does_not_answer_it() {
     for body in BOTH {
         let p = private(vec![ASK_PORT]).await;
         assert!(p.ask("открой порт").await);

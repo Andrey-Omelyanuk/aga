@@ -73,7 +73,8 @@ use serde::{Deserialize, Serialize};
 
 use super::chat::visible_chat;
 use super::projects::{refuse_frozen, visible_project};
-use super::{can_write, can_write_project, AppError, AppState, Found, Station, User};
+use super::{can_write, can_write_from_station, can_write_project};
+use super::{AppError, AppState, Found, Station, User};
 use crate::chat::files::split_path;
 use crate::chat::{Chat, FileArea, FileEntry, NewMessage, Resolved, Upload};
 use crate::platform::CapabilityKind;
@@ -130,18 +131,23 @@ pub(super) async fn put_blob(state: &AppState, key: &str, bytes: Bytes) -> Resul
 
 /// Загрузить файл по пути: в проект — член его команды (замороженный не
 /// меняется), в личные — сам пользователь. Тот же путь — перезапись. В файлы
-/// чата файл попадает только с сообщением.
+/// чата файл попадает только с сообщением. Со станции (`station`) права — у
+/// команды агента.
 async fn upload(
     state: &AppState,
     area: FileArea,
     path: &str,
     bytes: Bytes,
     user_id: i64,
+    station: Option<&Station>,
 ) -> Result<FileEntry, AppError> {
     let allowed = match area {
         FileArea::Project(id) => {
             refuse_frozen(&state.platform.get_project(id).await.found()?)?;
-            can_write_project(state, id, user_id).await
+            match station {
+                Some(station) => can_write_from_station(state, id, station).await,
+                None => can_write_project(state, id, user_id).await,
+            }
         }
         FileArea::User(_) => state.chat_store.is_active(user_id).await?,
         FileArea::Chat(_) => {
@@ -167,7 +173,7 @@ async fn upload(
 // === Люди: по правам ===
 
 /// Папка (с адресами детей) или запись файла. Файлы проекта и его чатов видит
-/// любой участник, проекта кластера и закрытого чата — тот, кто видит их самих, личные — только сам
+/// любой участник, проекта настроек и закрытого чата — тот, кто видит их самих, личные — только сам
 /// пользователь (чужие — 404, их не видно).
 pub(super) async fn list_files(
     User(user_id): User,
@@ -215,7 +221,9 @@ pub(super) async fn put_file(
     body: Bytes,
 ) -> Result<Json<FileEntry>, AppError> {
     let area = own_area(&state, &kind, owner, user_id).await?;
-    Ok(Json(upload(&state, area, &q.path, body, user_id).await?))
+    Ok(Json(
+        upload(&state, area, &q.path, body, user_id, None).await?,
+    ))
 }
 
 /// Загрузить файл к сообщению, которое ещё не отправлено, — тому, кто может
@@ -547,7 +555,7 @@ pub(super) async fn station_put(
     body: Bytes,
 ) -> Result<String, AppError> {
     let area = station_area(&state, &area, &station).await?;
-    let entry = upload(&state, area, &q.path, body, station.user_id).await?;
+    let entry = upload(&state, area, &q.path, body, station.user_id, Some(&station)).await?;
     Ok(format!("записано: {} ({} байт)\n", entry.path, entry.size))
 }
 

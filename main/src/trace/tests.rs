@@ -54,7 +54,7 @@ async fn running_tasks_of_previous_process_become_interrupted() {
     store.wait_human_task("t-wait").await.unwrap();
     store.create_task("t-done", "dev").await.unwrap();
     store.complete_task("t-done", "completed").await.unwrap();
-    assert_eq!(store.interrupt_running_tasks(false).await.unwrap(), 1);
+    assert_eq!(store.interrupt_running_tasks().await.unwrap(), 1);
     // Ждущая ответа человека и завершённая не тронуты.
     assert_eq!(
         store.task_statuses().await.unwrap(),

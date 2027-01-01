@@ -1,4 +1,4 @@
-//! Суперадмин и закрытый чат с ним: назначает и открывает суперпользователь,
+//! Бот-админ и закрытый чат с ним: назначает и открывает суперпользователь,
 //! участнику чат не виден ни одним путём.
 
 use super::chat::{centrifuge_at, mock_centrifugo};
@@ -9,14 +9,12 @@ async fn bind_agent(client: &Client, user: i64) -> i64 {
 }
 
 async fn appoint(client: &Client, agent: i64) -> (StatusCode, String) {
-    let body = json!({ "superadmin": true });
-    client
-        .post(format!("/agents/{agent}/superadmin"), body)
-        .await
+    let body = json!({ "admin": true });
+    client.post(format!("/agents/{agent}/admin"), body).await
 }
 
-/// Бот с агентом, назначенным суперадмином; возвращает id бота и агента.
-pub(super) async fn superadmin(state: &AppState, name: &str) -> (i64, i64) {
+/// Бот с агентом, назначенным ботом-админом; возвращает id бота и агента.
+pub(super) async fn admin_bot(state: &AppState, name: &str) -> (i64, i64) {
     let bot = create_bot(state, name).await;
     let agent = bind_agent(&admin(state), bot).await;
     let (status, body) = appoint(&admin(state), agent).await;
@@ -26,27 +24,27 @@ pub(super) async fn superadmin(state: &AppState, name: &str) -> (i64, i64) {
 
 /// Закрытый чат админа с сообщением «секрет»; возвращает чат и сообщение.
 pub(super) async fn private_chat(state: &AppState) -> (i64, i64) {
-    superadmin(state, "root-bot").await;
+    admin_bot(state, "root-bot").await;
     let admin = admin(state);
-    let chat = admin.session(cluster_project(state).await).await;
+    let chat = admin.session(settings_project(state).await).await;
     let (status, body) = admin.say(chat, "секрет").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     (chat, parse(&body)["message"]["id"].as_i64().unwrap())
 }
 
 #[tokio::test]
-async fn superuser_appoints_bot_as_superadmin() {
+async fn superuser_appoints_bot_as_admin_bot() {
     let state = test_state(true).await;
-    let (_, agent) = superadmin(&state, "root-bot").await;
+    let (_, agent) = admin_bot(&state, "root-bot").await;
     let (_, body) = admin(&state).get(format!("/agents/{agent}")).await;
-    assert_eq!(parse(&body)["is_superadmin"], true);
-    // Участник не назначает: иначе сам дал бы себе доступ к кластеру.
+    assert_eq!(parse(&body)["is_admin"], true);
+    // Участник не назначает: иначе сам дал бы себе доступ к настройкам aga.
     let (status, _) = appoint(&alice(&state), agent).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
-async fn agent_of_person_cannot_be_appointed_superadmin() {
+async fn agent_of_person_cannot_be_appointed_admin_bot() {
     let state = test_state(true).await;
     // Даже агента самого суперпользователя: настраивает его сам человек.
     for person in [alice(&state), admin(&state)] {
@@ -54,30 +52,47 @@ async fn agent_of_person_cannot_be_appointed_superadmin() {
         let (status, body) = appoint(&admin(&state), agent).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
-    assert!(state.platform.superadmin().await.unwrap().is_none());
+    assert!(state.platform.admin_bot().await.unwrap().is_none());
 }
 
 #[tokio::test]
-async fn there_is_at_most_one_superadmin() {
+async fn agents_no_longer_have_team_admin_mark() {
     let state = test_state(true).await;
-    let (_, first) = superadmin(&state, "first").await;
-    let (_, second) = superadmin(&state, "second").await;
+    let (_, agent) = admin_bot(&state, "root-bot").await;
+    let helper = create_bot(&state, "helper").await;
+    let helper = bind_agent(&admin(&state), helper).await;
+    // Отметка одна, и она — бота-админа: прежней роли рядом с ней нет.
+    let (_, body) = admin(&state).get("/agents").await;
+    for shown in parse(&body).as_array().unwrap() {
+        assert_eq!(shown["is_admin"], shown["id"] == agent, "{shown}");
+        assert!(shown.get("is_superadmin").is_none(), "{shown}");
+    }
+    let uri = format!("/agents/{helper}/superadmin");
+    let (status, _) = admin(&state).post(uri, json!({"superadmin": true})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn there_is_at_most_one_admin_bot() {
+    let state = test_state(true).await;
+    let (_, first) = admin_bot(&state, "first").await;
+    let (_, second) = admin_bot(&state, "second").await;
     let (_, body) = admin(&state).get("/agents").await;
     let agents = parse(&body);
     let appointed = |id: i64| {
         let found = agents.as_array().unwrap().iter().find(|a| a["id"] == id);
-        found.unwrap()["is_superadmin"].clone()
+        found.unwrap()["is_admin"].clone()
     };
     assert_eq!(
         (appointed(first), appointed(second)),
         (json!(false), json!(true))
     );
     // Снять можно, не назначая другого.
-    let off = json!({ "superadmin": false });
-    let uri = format!("/agents/{second}/superadmin");
+    let off = json!({ "admin": false });
+    let uri = format!("/agents/{second}/admin");
     let (status, _) = admin(&state).post(uri, off).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(state.platform.superadmin().await.unwrap().is_none());
+    assert!(state.platform.admin_bot().await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -145,7 +160,7 @@ async fn participant_does_not_see_files_of_private_chat() {
     let state = test_state(true).await;
     let (chat, _) = private_chat(&state).await;
     let admin = admin(&state);
-    let uri = format!("/chats/{chat}/files?name=kubeconfig.txt");
+    let uri = format!("/chats/{chat}/files?name=keys.txt");
     let (status, body) = admin.put_bytes(&uri, b"token").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let message = json!({"body": "держи", "files": [parse(&body)["id"]]});
@@ -154,7 +169,7 @@ async fn participant_does_not_see_files_of_private_chat() {
 
     let files = format!("/files/chat/{chat}?path=");
     let (_, body) = admin.get(&files).await;
-    assert!(body.contains("kubeconfig.txt"), "{body}");
+    assert!(body.contains("keys.txt"), "{body}");
     let (status, body) = alice(&state).get(&files).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, _) = alice(&state).put_bytes(&uri, b"x").await;
@@ -216,7 +231,7 @@ async fn events_of_private_chat_do_not_reach_participant() {
 /// Кого чат называет дежурным для админа — от этого зависят строка у поля ввода и
 /// режим «Общение».
 #[tokio::test]
-async fn cluster_chat_names_superadmin_who_answers_without_being_called() {
+async fn settings_chat_names_admin_bot_who_answers_without_being_called() {
     let state = test_state(true).await;
     let admin = admin(&state);
     let duty = |chat: i64| {
@@ -226,7 +241,7 @@ async fn cluster_chat_names_superadmin_who_answers_without_being_called() {
     let (chat, _) = private_chat(&state).await;
     assert_eq!(duty(chat).await, "root-bot");
 
-    // В чатах проектов он не дежурит, а бот с дежурства — в чатах кластера.
+    // В чатах проектов он не дежурит, а бот с дежурства — в чатах настроек.
     let (project, session) = project_with_session(&state).await;
     let bot = create_bot(&state, "helper").await;
     let team = state.platform.get_project(project).await.unwrap().unwrap();
@@ -239,13 +254,13 @@ async fn cluster_chat_names_superadmin_who_answers_without_being_called() {
     assert_eq!(duty(chat).await, "root-bot");
 
     // Выключили или сняли — отвечать некому.
-    let agent = state.platform.superadmin().await.unwrap().unwrap().id;
+    let agent = state.platform.admin_bot().await.unwrap().unwrap().id;
     let enable = |on: bool| state.platform.set_agent_enabled(agent, on);
     enable(false).await.unwrap();
     assert_eq!(duty(chat).await, Value::Null);
     enable(true).await.unwrap();
     assert_eq!(duty(chat).await, "root-bot");
-    let uri = format!("/agents/{agent}/superadmin");
-    admin.post(uri, json!({ "superadmin": false })).await;
+    let uri = format!("/agents/{agent}/admin");
+    admin.post(uri, json!({ "admin": false })).await;
     assert_eq!(duty(chat).await, Value::Null);
 }

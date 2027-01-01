@@ -163,7 +163,7 @@ async fn participant_does_not_see_or_cancel_task_of_private_chat() {
     let (chat, message) = private_chat(&state).await;
     let chats = &state.chat_store;
     let asked = chats.get_message(message).await.unwrap().unwrap();
-    let bot = state.platform.superadmin().await.unwrap().unwrap().user_id;
+    let bot = state.platform.admin_bot().await.unwrap().unwrap().user_id;
     let task = scheduled(&state, bot, &asked).await;
     assert_eq!(
         cancel(&alice(&state), task.id).await.0,

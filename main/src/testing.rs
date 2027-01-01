@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{json, Value};
 
 use crate::chat::{Chat, ChatStore, Message, NewMessage};
-use crate::platform::{Actor, AgentSpec, LlmConnectionSpec, PlatformStore};
+use crate::platform::{Actor, AgentSpec, LlmConnectionSpec, PlatformStore, Request};
 
 thread_local! {
     static DIR: tempfile::TempDir = tempfile::Builder::new()
@@ -71,6 +71,65 @@ fn empty_db() -> Vec<u8> {
     };
     std::thread::spawn(create).join().unwrap();
     std::fs::read(path).unwrap()
+}
+
+/// БД прежней версии, где были суперадмин кластера (`root-bot`) и админы команд
+/// (`ops`), — путь к файлу. Команда `team`: alice, bob и ops; её проект — `app`, её
+/// станция — ws-4, созданная суперадмином. В проекте кластера чат `boss` и план.
+pub async fn former_aga() -> String {
+    let db = temp_db();
+    let (platform, chat) = (
+        PlatformStore::new(&db).await.unwrap(),
+        ChatStore::new(&db).await.unwrap(),
+    );
+    let boss = chat.insert_user("boss", "human", true, None).await.unwrap();
+    let (alice, bob) = (human(&chat, "alice").await, human(&chat, "bob").await);
+    let (root, ops) = (
+        chat.create_bot("root-bot").await.unwrap(),
+        chat.create_bot("ops").await.unwrap(),
+    );
+    let team = platform.create_team("team", ALICE).await.unwrap();
+    for user in [alice, bob, ops] {
+        let added = platform.add_team_member(team, user, "member", ALICE);
+        added.await.unwrap();
+    }
+    platform.create_project("app", team).await.unwrap();
+    let superadmin = platform.create_agent(&agent_spec(root)).await.unwrap();
+    let team_admin = platform.create_agent(&agent_spec(ops)).await.unwrap();
+    // Чего новая версия уже не пишет: отметка админа команды, имя проекта и его git.
+    sqlx::raw_sql(&format!(
+        "ALTER TABLE agents ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0; \
+         UPDATE agents SET is_admin = 1 WHERE id = {team_admin}; \
+         INSERT INTO superadmin (id, agent_id) VALUES (1, {superadmin}); \
+         INSERT INTO projects (name, has_git) VALUES ('cluster', 1); \
+         INSERT INTO cluster_project (id, project_id) \
+             SELECT 1, id FROM projects WHERE name = 'cluster'; \
+         INSERT INTO workstations (id, name, state, description) \
+             VALUES (4, 'video', 'ready', 'ffmpeg'); \
+         INSERT INTO station_teams (workstation_id, team_id) VALUES (4, {team}); \
+         INSERT INTO station_pods (workstation_id, pod) VALUES (4, 'ws-4-0');"
+    ))
+    .execute(chat.pool())
+    .await
+    .unwrap();
+    chat.grant_folder(4, bob, "/work/video").await.unwrap();
+    let cluster = platform.settings_project().await.unwrap().unwrap();
+    let session = chat.open_session(cluster, None, boss).await.unwrap();
+    let asked = say(&chat, session.id, boss, "что с подами?").await;
+    let request = Request {
+        asked_by_name: "boss".into(),
+        asked_at: asked.created_at,
+        chat_id: session.id,
+        message_id: asked.id,
+    };
+    let agent = Actor {
+        id: root,
+        name: "root-bot",
+    };
+    let items = ["расписание".to_string()];
+    let plan = platform.create_plan(cluster, "Копии", &items, agent, &request);
+    plan.await.unwrap();
+    db
 }
 
 /// Сервер на случайном порту этой машины; возвращает `http://адрес`.

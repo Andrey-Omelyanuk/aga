@@ -2,10 +2,10 @@
 //! прав, без него пользователя не получить. Ставь его первым: отказ раньше
 //! разбора тела.
 //!
-//! Просьбу человека-админа может выполнять суперадмин кластера — с пропуском на один
+//! Просьбу человека-админа может выполнять бот-админ — с пропуском на один
 //! вызов (`chat/passes.rs`). Права проверяются у того, кто попросил: для `User`,
 //! `ActiveUser` и `Admin` пришёл он. Где важно, кто правит на самом деле, — в
-//! историях и отказах, которые касаются одного суперадмина, — хендлер берёт `Author`.
+//! историях и отказах, которые касаются одного бота-админа, — хендлер берёт `Author`.
 
 use axum::{async_trait, extract::FromRequestParts, http::request::Parts, http::StatusCode};
 
@@ -28,11 +28,11 @@ pub(super) struct Admin;
 /// Активный пользователь с именем для истории: имя фиксируется в момент правки,
 /// чтобы историю не исказили переименования.
 pub(super) struct Author {
-    /// Чьи права: сам автор правки или тот, кто попросил о ней суперадмина.
+    /// Чьи права: сам автор правки или тот, кто попросил о ней бота-админа.
     pub id: i64,
     name: String,
-    /// Суперадмин, который выполняет просьбу.
-    superadmin: Option<(i64, String)>,
+    /// Пропуск и имя бота-админа, который выполняет просьбу.
+    admin_bot: Option<(Pass, String)>,
 }
 
 impl Author {
@@ -41,7 +41,7 @@ impl Author {
         Ok(Self {
             id,
             name: state.chat_store.user_name(id).await?,
-            superadmin: None,
+            admin_bot: None,
         })
     }
 
@@ -60,18 +60,27 @@ impl Author {
 
     /// Кто правит и по чьей просьбе — для историй команды и проекта.
     pub fn editor(&self) -> Editor<'_> {
-        match &self.superadmin {
+        match &self.admin_bot {
             None => self.owner().into(),
-            Some((id, name)) => Editor {
-                actor: Actor { id: *id, name },
+            Some((pass, name)) => Editor {
+                actor: Actor {
+                    id: pass.admin_id,
+                    name,
+                },
                 asked_by: Some(self.owner()),
             },
         }
     }
 
-    /// Суперадмин, если правит он.
-    pub fn superadmin(&self) -> Option<i64> {
-        self.superadmin.as_ref().map(|(id, _)| *id)
+    /// Бот-админ, если правит он.
+    pub fn admin_bot(&self) -> Option<i64> {
+        self.admin_bot.as_ref().map(|(pass, _)| pass.admin_id)
+    }
+
+    /// Просят ли бота-админа в чате проекта, а не в чате настроек.
+    pub fn asked_in_project(&self) -> bool {
+        let pass = self.admin_bot.as_ref();
+        pass.is_some_and(|(pass, _)| pass.project_id.is_some())
     }
 }
 
@@ -92,7 +101,7 @@ impl Station {
     }
 }
 
-/// Пропуск суперадмина в запросе.
+/// Пропуск бота-админа в запросе.
 pub(super) async fn pass(
     headers: &axum::http::HeaderMap,
     state: &AppState,
@@ -157,8 +166,8 @@ impl FromRequestParts<AppState> for Author {
         let ActiveUser(id) = ActiveUser::from_request_parts(parts, state).await?;
         let mut author = Self::of(state, id).await?;
         if let Some(pass) = pass(&parts.headers, state).await? {
-            let name = state.chat_store.user_name(pass.superadmin_id).await?;
-            author.superadmin = Some((pass.superadmin_id, name));
+            let name = state.chat_store.user_name(pass.admin_id).await?;
+            author.admin_bot = Some((pass, name));
         }
         Ok(author)
     }

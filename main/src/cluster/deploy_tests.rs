@@ -16,7 +16,7 @@ case "$*" in
 esac
 "#;
 
-/// В кластере уже есть станция, созданная суперадмином: набор `ws-4`.
+/// В кластере уже есть станция, созданная ботом-админом: набор `ws-4`.
 const KUBECTL: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 printf '%s\n' "$*" >> "$dir/kubectl.log"
@@ -91,7 +91,7 @@ fn created_station_stays_after_make_up() {
     // Её набор манифесты не описывают и не убирают, а образ станции — обновляют.
     let sets = stand.kind("StatefulSet");
     assert_eq!(sets.len(), 1);
-    assert_eq!(sets[0]["metadata"]["name"], super::STAND_STATIONS);
+    assert_eq!(sets[0]["metadata"]["name"], "ws");
     let image = &sets[0]["spec"]["template"]["spec"]["containers"][0]["image"];
     let image = image.as_str().unwrap();
     let updated = format!("set image statefulset.apps/ws-4 workstation={image}");

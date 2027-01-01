@@ -1,22 +1,12 @@
-//! Суперадмин и проект кластера: доступ к репозиторию из оболочки и оригиналы
-//! любых проектов.
+//! Чат настроек: оригиналы (внешние репозитории) любых проектов.
 
 use super::external::{commit, give_original, head};
+use super::settings_chat::private;
 use super::stations::text;
-use super::superadmin::{calls, private, Private};
 use super::*;
 
-/// Шаги работы суперадмина в чате: что вывели его команды.
-async fn outputs(p: &Private) -> String {
-    let messages = p.stand.chat.list_messages(p.chat_id).await.unwrap();
-    let steps = messages.into_iter().filter(|m| m.kind == KIND_STEP);
-    steps.map(|m| m.hidden).collect::<Vec<_>>().join("\n")
-}
-
-// === Оригиналы ===
-
 #[tokio::test]
-async fn superadmin_sends_branch_of_any_project_to_original() {
+async fn admin_bot_sends_branch_of_any_project_to_original() {
     let p = private(vec!["Готово"]).await;
     let (core, original) = give_original(&p.stand).await;
     let args = json!({"project": "rt", "branch": "main"});
@@ -35,7 +25,7 @@ async fn superadmin_sends_branch_of_any_project_to_original() {
 }
 
 #[tokio::test]
-async fn superadmin_pulls_branch_from_original_of_any_unfrozen_project() {
+async fn admin_bot_pulls_branch_from_original_of_any_unfrozen_project() {
     let p = private(vec!["Готово"]).await;
     let (core, original) = give_original(&p.stand).await;
     commit(&original, "upstream.txt", Some(&core));
@@ -59,10 +49,10 @@ async fn superadmin_pulls_branch_from_original_of_any_unfrozen_project() {
 }
 
 #[tokio::test]
-async fn superadmin_sees_which_projects_have_original() {
+async fn admin_bot_sees_which_projects_have_original() {
     let p = private(vec!["Готово"]).await;
     let all = text(p.call("external_repo", Value::Null).await);
-    assert_eq!(all, "«rt» — git в ядре нет\n«cluster» — оригинала нет");
+    assert_eq!(all, "«rt» — git в ядре нет\n«settings» — git в ядре нет");
     let (_, original) = give_original(&p.stand).await;
     let all = text(p.call("external_repo", Value::Null).await);
     let line = format!("«rt» — оригинал {}", original.display());
@@ -76,14 +66,12 @@ async fn superadmin_sees_which_projects_have_original() {
 }
 
 #[tokio::test]
-async fn key_of_original_is_not_shown_to_superadmin() {
-    let leak = json!({"station": "cluster", "command": "print-secrets"});
-    let p = private(vec![calls("shell", leak), "Готово"]).await;
+async fn key_of_original_is_not_shown_to_admin_bot() {
+    let p = private(vec!["Готово"]).await;
     let (_, original) = give_original(&p.stand).await;
     let platform = &p.stand.platform;
     let url = original.to_string_lossy();
-    // Ключ из файла кончается переводом строки, в выводе его уже нет.
-    let key = Some("pa55-in-project\n");
+    let key = Some("pa55-in-project");
     let set = platform.set_project_external(p.stand.project, Some(&url), key);
     set.await.unwrap();
     for (tool, args) in [
@@ -95,26 +83,22 @@ async fn key_of_original_is_not_shown_to_superadmin() {
         let answer = text(p.call(tool, args).await);
         assert!(!answer.contains("pa55"), "{answer}");
     }
-    // И прочитанный командой — тоже.
-    assert!(p.ask("покажи ключ").await);
-    let out = outputs(&p).await;
-    assert!(out.contains("db=***"), "{out}");
 }
 
 #[tokio::test]
-async fn project_history_shows_that_superadmin_sent_or_pulled_branch() {
+async fn project_history_shows_that_admin_bot_sent_or_pulled_branch() {
     let p = private(vec!["Готово"]).await;
     let (core, original) = give_original(&p.stand).await;
     let args = json!({"project": "rt", "branch": "main"});
     p.call("push_external", args.clone()).await;
     commit(&original, "upstream.txt", Some(&core));
     p.call("pull_external", args).await;
-    let by_superadmin = |action| ("root-bot".to_string(), action, "main".to_string());
+    let by_admin_bot = |action| ("root-bot".to_string(), action, "main".to_string());
     assert_eq!(
         p.stand.history().await,
         [
-            by_superadmin(ProjectAction::Pulled),
-            by_superadmin(ProjectAction::Pushed)
+            by_admin_bot(ProjectAction::Pulled),
+            by_admin_bot(ProjectAction::Pushed)
         ]
     );
 }

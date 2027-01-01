@@ -43,8 +43,8 @@ CREATE TABLE IF NOT EXISTS chats (
 );
 CREATE INDEX IF NOT EXISTS idx_chats_root ON chats(root_id);
 
--- Сессия — корневой чат проекта (1:1). Чаты проекта кластера (`cluster_project`)
--- закрытые: их видят и пишут в них только суперпользователи и суперадмин.
+-- Сессия — корневой чат проекта (1:1). Чаты проекта настроек (`cluster_project`)
+-- закрытые: их видят и пишут в них только суперпользователи и бот-админ.
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL UNIQUE REFERENCES chats(id),
@@ -154,15 +154,15 @@ CREATE TABLE IF NOT EXISTS workstations (
 );
 
 -- Команда, которой станция выделена, — не больше одной. Строки нет — станция
--- ничья: на ней работает только суперадмин. Таблицей, а не колонкой станции: её
+-- ничья: на ней не работает никто. Таблицей, а не колонкой станции: её
 -- старая БД получит без сброса стенда.
 CREATE TABLE IF NOT EXISTS station_teams (
     workstation_id INTEGER PRIMARY KEY REFERENCES workstations(id) ON DELETE CASCADE,
     team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE
 );
 
--- Под станции, которую создал суперадмин. Строки нет — станция стенда: её под
--- называется `ws-<id>`.
+-- Под станции, как его назвал кластер: `ws-<id>` у набора стенда, `ws-<id>-0` у
+-- поднятой отдельно. Строки нет — `ws-<id>`.
 CREATE TABLE IF NOT EXISTS station_pods (
     workstation_id INTEGER PRIMARY KEY REFERENCES workstations(id) ON DELETE CASCADE,
     pod TEXT NOT NULL
@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS workstation_folders (
     PRIMARY KEY (workstation_id, user_id, folder)
 );
 
--- Окружение станции: переменные и секреты, переданные на неё агентом-админом.
+-- Окружение станции: переменные и секреты, переданные на неё ботом-админом.
 -- Значения секретов нужны ядру для окружения команд и закрытия `***` в выводе.
 CREATE TABLE IF NOT EXISTS workstation_env (
     workstation_id INTEGER NOT NULL REFERENCES workstations(id) ON DELETE CASCADE,
@@ -200,13 +200,16 @@ CREATE TABLE IF NOT EXISTS station_tokens (
     expires_at DATETIME NOT NULL
 );
 
--- Пропуск суперадмина в API ядра на время одного вызова инструмента
+-- Пропуск бота-админа в API ядра на время одного вызова инструмента
 -- (chat/passes.rs): правка идёт с правами того, кто попросил. Отдельно от доступа
--- команд: тот есть в оболочке кластера, и модель удаляла бы им без согласия.
-CREATE TABLE IF NOT EXISTS superadmin_passes (
+-- команд (`station_tokens`): тот модель видит на станции, и удаляла бы им без согласия.
+CREATE TABLE IF NOT EXISTS admin_passes (
     token TEXT PRIMARY KEY,
     asker_id INTEGER NOT NULL REFERENCES chat_users(id),
-    superadmin_id INTEGER NOT NULL REFERENCES chat_users(id),
+    admin_id INTEGER NOT NULL REFERENCES chat_users(id),
+    -- Проект чата, где попросили: пропуск годится только для его переменных и
+    -- секретов. NULL — чат настроек, годится для всего.
+    project_id INTEGER,
     expires_at DATETIME NOT NULL
 );
 
@@ -300,7 +303,7 @@ CREATE TABLE IF NOT EXISTS team_history (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- Кто попросил суперадмина о правке. Таблицами, а не колонками историй: их старая
+-- Кто попросил бота-админа о правке. Таблицами, а не колонками историй: их старая
 -- БД получит без сброса стенда.
 CREATE TABLE IF NOT EXISTS team_history_askers (
     entry_id INTEGER PRIMARY KEY REFERENCES team_history(id) ON DELETE CASCADE,
@@ -323,15 +326,16 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- Проект кластера — один на стенд, без команд: его видят только
--- суперпользователи и суперадмин. Таблицей, а не колонкой проекта: её старая БД
+-- Проект настроек — один на стенд, без команд. Имя таблицы — от прежнего
+-- проекта кластера: он им и стал. Видят его только
+-- суперпользователи и бот-админ. Таблицей, а не колонкой проекта: её старая БД
 -- получит без сброса стенда.
 CREATE TABLE IF NOT EXISTS cluster_project (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     project_id INTEGER NOT NULL REFERENCES projects(id)
 );
 
--- Команды проекта: у всех, кроме проекта кластера, хотя бы одна есть всегда.
+-- Команды проекта: у всех, кроме проекта настроек, хотя бы одна есть всегда.
 CREATE TABLE IF NOT EXISTS project_teams (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     team_id INTEGER NOT NULL REFERENCES teams(id),
@@ -485,19 +489,18 @@ CREATE TABLE IF NOT EXISTS agents (
     description TEXT NOT NULL DEFAULT '',
     max_iterations INTEGER NOT NULL DEFAULT 3,
     llm_id INTEGER REFERENCES llm_connections(id) ON DELETE SET NULL,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    -- Агент-админ: root на станциях своих команд и раздача доступа к папкам.
-    is_admin INTEGER NOT NULL DEFAULT 0
+    enabled INTEGER NOT NULL DEFAULT 1
 );
 
--- Суперадмин кластера — не больше одного на стенд. Таблицей, а не колонкой
+-- Бот-админ — не больше одного на стенд. Имя таблицы — от прежней роли
+-- (суперадмин кластера): он и стал ботом-админом. Таблицей, а не колонкой
 -- агента: её старая БД получит без сброса стенда.
 CREATE TABLE IF NOT EXISTS superadmin (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE
 );
 
--- Дежурные боты: отвечают на сообщения без обращения. Таблицей — как суперадмин.
+-- Дежурные боты: отвечают на сообщения без обращения. Таблицей — как бот-админ.
 CREATE TABLE IF NOT EXISTS duty_agents (
     agent_id INTEGER PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE
 );

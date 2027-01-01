@@ -6,7 +6,7 @@
 //! приглашения может только админ (`access::read_only`).
 //!
 //! Зовут кнопкой (`invite`) или `@именем` в сообщении — в обоих случаях только
-//! тех, кто в команде проекта, а в чат проекта кластера — админов
+//! тех, кто в команде проекта, и бота-админа, а в чат проекта настроек — админов
 //! (`callable`). `@имя` остальных остаётся обычным текстом: сначала человека
 //! добавляют в команду. `@team` человека зовёт всех людей из `callable`, но не
 //! ботов (`commands.rs`). Зовёт сама запись сообщения (`join_by_message`), а не
@@ -63,7 +63,7 @@ impl ChatStore {
     }
 
     /// Добавить участника чата (или чата, которому принадлежит нить), если его ещё
-    /// нет, — без приглашения: за дежурного и суперадмина их никто не зовёт.
+    /// нет, — без приглашения: за дежурного и бота-админа их никто не зовёт.
     pub async fn ensure_member(&self, chat_id: i64, user_id: i64) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT OR IGNORE INTO chat_members (chat_id, user_id) \
@@ -136,8 +136,8 @@ impl ChatStore {
     }
 }
 
-/// Кого вообще зовут в чат: активных членов команд его проекта, людей и ботов, а в
-/// закрытый — активных суперпользователей.
+/// Кого вообще зовут в чат: активных членов команд его проекта, людей и ботов, и
+/// бота-админа — он в командах не состоит; в закрытый — активных суперпользователей.
 async fn callable(db: &mut SqliteConnection, chat: &Chat) -> Result<Vec<ChatUser>, sqlx::Error> {
     if chat.is_private {
         return sqlx::query_as(
@@ -150,7 +150,8 @@ async fn callable(db: &mut SqliteConnection, chat: &Chat) -> Result<Vec<ChatUser
     sqlx::query_as(
         "SELECT * FROM chat_users WHERE active AND id IN ( \
              SELECT m.user_id FROM project_teams t JOIN team_members m ON m.team_id = t.team_id \
-             WHERE t.project_id = ?) \
+             WHERE t.project_id = ? \
+             UNION SELECT a.user_id FROM superadmin s JOIN agents a ON a.id = s.agent_id) \
          ORDER BY id",
     )
     .bind(chat.project_id)

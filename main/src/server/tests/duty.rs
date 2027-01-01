@@ -60,13 +60,13 @@ async fn agent_of_person_cannot_be_put_on_duty() {
 }
 
 #[tokio::test]
-async fn superadmin_is_never_on_duty() {
+async fn admin_bot_is_never_on_duty() {
     let state = test_state(true).await;
     let (_, agent) = bot_agent(&state, "root-bot").await;
     set_duty(&admin(&state), agent, true).await;
-    // Назначение суперадмином снимает с дежурства, обратно не назначить.
-    let uri = format!("/agents/{agent}/superadmin");
-    let (_, body) = admin(&state).post(uri, json!({"superadmin": true})).await;
+    // Назначение ботом-админом снимает с дежурства, обратно не назначить.
+    let uri = format!("/agents/{agent}/admin");
+    let (_, body) = admin(&state).post(uri, json!({"admin": true})).await;
     assert_eq!(parse(&body)["is_duty"], false, "{body}");
     let (status, _) = set_duty(&admin(&state), agent, true).await;
     assert_eq!(status, StatusCode::CONFLICT);

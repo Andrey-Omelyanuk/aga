@@ -1,4 +1,4 @@
-//! Публикация приложений: инструменты агента-админа и его ответ в чат.
+//! Публикация приложений: инструменты бота-админа и его ответ в чат.
 
 use super::stations::st;
 use super::*;
@@ -22,7 +22,7 @@ fn publish_args(ws: i64, port: u16, name: &str) -> Value {
 }
 
 #[tokio::test]
-async fn on_request_admin_agent_publishes_app_on_subdomain() {
+async fn on_request_admin_bot_publishes_app_on_subdomain() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     let args = publish_args(ws, 3001, "shop-new-cart");
@@ -67,24 +67,23 @@ async fn retelling_llm(call: Value) -> String {
     url
 }
 
-/// Просьба `body` агенту-админу alice; модель отвечает вызовом `call`.
+/// Просьба `body` боту-админу ops; модель отвечает вызовом `call`.
 /// Возвращает сообщения чата после ответа.
-async fn ask_admin_agent(s: &Stand, body: &str, call: Value) -> Vec<Message> {
+async fn ask_admin_bot(s: &Stand, body: &str, call: Value) -> Vec<Message> {
     use_llm(&s.platform, "retelling", retelling_llm(call).await).await;
-    let set = s.platform.set_agent_admin(s.agent().await, true).await;
-    set.unwrap();
+    s.admin_bot("ops").await;
     let msg = s.say(s.bob, body).await;
     assert!(s.handle(msg.id).await);
     s.messages().await
 }
 
 #[tokio::test]
-async fn after_publishing_admin_agent_sends_link_to_the_same_chat() {
+async fn after_publishing_admin_bot_sends_link_to_the_same_chat() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
-    let messages = ask_admin_agent(
+    let messages = ask_admin_bot(
         &s,
-        "@alice опубликуй магазин",
+        "@ops опубликуй магазин",
         json!({
             "name": "publish_app",
             "arguments": publish_args(ws, 3001, "shop")
@@ -92,7 +91,8 @@ async fn after_publishing_admin_agent_sends_link_to_the_same_chat() {
     )
     .await;
     let reply = messages.last().unwrap();
-    assert_eq!((reply.author_id, reply.chat_id), (s.alice, s.chat_id));
+    let ops = s.user("ops").await;
+    assert_eq!((reply.author_id, reply.chat_id), (ops, s.chat_id));
     assert!(
         reply.body.contains("http://shop.app.localhost"),
         "{}",
@@ -110,12 +110,12 @@ async fn after_publishing_admin_agent_sends_link_to_the_same_chat() {
 /// публиковать без просьбы велит инструкция
 /// (`common_prompt_tells_not_to_publish_what_was_asked_to_run`).
 #[tokio::test]
-async fn on_request_to_run_app_admin_agent_does_not_publish_it() {
+async fn on_request_to_run_app_admin_bot_does_not_publish_it() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
-    ask_admin_agent(
+    ask_admin_bot(
         &s,
-        "@alice запусти магазин",
+        "@ops запусти магазин",
         json!({
             "name": "shell",
             "arguments": {"station": st(ws), "command": "git status"}
@@ -155,7 +155,7 @@ async fn name_unfit_for_subdomain_is_refused_with_reason() {
 }
 
 #[tokio::test]
-async fn taken_name_is_refused_and_admin_agent_sees_what_takes_it() {
+async fn taken_name_is_refused_and_admin_bot_sees_what_takes_it() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     let first = publish_args(ws, 3001, "shop");
@@ -195,7 +195,7 @@ async fn on_request_name_moves_to_another_version_and_link_stays() {
 }
 
 #[tokio::test]
-async fn app_silent_on_its_port_is_not_published_and_admin_agent_sees_why() {
+async fn app_silent_on_its_port_is_not_published_and_admin_bot_sees_why() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     port_check_answers(&s.runtime, crate::scope::PORT_SILENT);
@@ -215,7 +215,7 @@ async fn app_silent_on_its_port_is_not_published_and_admin_agent_sees_why() {
 }
 
 #[tokio::test]
-async fn app_listening_only_on_loopback_is_not_published_and_admin_agent_sees_why() {
+async fn app_listening_only_on_loopback_is_not_published_and_admin_bot_sees_why() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
     port_check_answers(&s.runtime, crate::scope::PORT_LOOPBACK_ONLY);
@@ -231,7 +231,7 @@ async fn ordinary_agent_does_not_publish_app() {
     let ws = s.station("build").await;
     let args = publish_args(ws, 3001, "shop");
     let answer = s.ordinary(s.bob, "publish_app", args).await;
-    assert!(answer.contains("только агент-админ"), "{answer}");
+    assert!(answer.contains("только бот-админ"), "{answer}");
     assert_eq!(s.platform.publications().await.unwrap(), []);
 }
 
@@ -243,7 +243,7 @@ async fn ordinary_agent_does_not_unpublish_app() {
     s.admin("publish_app", args).await;
     let args = json!({"name": "shop"});
     let answer = s.ordinary(s.bob, "unpublish_app", args).await;
-    assert!(answer.contains("только агент-админ"), "{answer}");
+    assert!(answer.contains("только бот-админ"), "{answer}");
     assert!(s.platform.publication("shop").await.unwrap().is_some());
 }
 
@@ -342,7 +342,7 @@ async fn project_history_shows_who_and_when_published_app() {
     s.admin("publish_app", args).await;
     let published = |port: u16| {
         let detail = format!("shop (ws-{ws}:{port})");
-        ("alice".to_string(), ProjectAction::AppPublished, detail)
+        ("root-bot".to_string(), ProjectAction::AppPublished, detail)
     };
     assert_eq!(s.history().await, [published(3002), published(3001)]);
 }
@@ -356,13 +356,13 @@ async fn project_history_shows_who_and_when_removed_publication() {
     let args = json!({"name": "shop"});
     s.admin("unpublish_app", args).await;
     let last = s.history().await.remove(0);
-    assert_eq!(last.0, "alice");
+    assert_eq!(last.0, "root-bot");
     assert_eq!(last.1, ProjectAction::AppUnpublished);
     assert_eq!(last.2, format!("shop (ws-{ws}:3001)"));
 }
 
 #[tokio::test]
-async fn without_external_domain_admin_agent_warns_link_works_only_on_stand_machine() {
+async fn without_external_domain_admin_bot_warns_link_works_only_on_stand_machine() {
     let mut s = fixture("Готово").await;
     let ws = s.station("build").await;
     let args = publish_args(ws, 3001, "shop");

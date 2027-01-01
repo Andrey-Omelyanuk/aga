@@ -16,8 +16,8 @@
 //! в рантайме строка «В чате ты — @имя…» (имя пользователя, от которого пишет
 //! агент: иначе маленькие модели считают `@имя` в вопросе кем-то другим и
 //! пересылают вопрос людям) + `prompts/all-agents.md` + протокол режима
-//! (`prompts/tools-native.md` / `tools-text.md`); у суперадмина общая инструкция
-//! и протокол свои (`Instructions::SUPERADMIN`); файлы встраиваются в бинарь
+//! (`prompts/tools-native.md` / `tools-text.md`); в чате настроек общая инструкция
+//! и протокол свои (`Instructions::SETTINGS`); файлы встраиваются в бинарь
 //! (`include_str!`). Команду агента исполняет bash; какие команды ему можно,
 //! решает ОС станции (`scope.rs`), а не ядро. Провал команды (код выхода ≠ 0) и
 //! отказ в станции — не ошибка прогона: текст уходит модели результатом (код
@@ -75,12 +75,11 @@ impl Instructions {
         native: include_str!("../../prompts/tools-native.md"),
         text: include_str!("../../prompts/tools-text.md"),
     };
-    /// Суперадмин кластера: ни команд, ни CLI `aga` у него нет, а проект один —
-    /// проект кластера.
-    pub const SUPERADMIN: Self = Self {
-        common: include_str!("../../prompts/superadmin.md"),
-        native: include_str!("../../prompts/superadmin-tools.md"),
-        text: include_str!("../../prompts/tools-text.md"),
+    /// Бот-админ в чате настроек: команд bash там нет, настраивает он саму aga.
+    pub const SETTINGS: Self = Self {
+        common: include_str!("../../prompts/settings.md"),
+        native: include_str!("../../prompts/settings-tools.md"),
+        text: include_str!("../../prompts/settings-text.md"),
     };
 }
 

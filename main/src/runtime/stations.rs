@@ -1,37 +1,40 @@
 //! Станции агента: место его команд и инструменты станций.
 //!
-//! # Станции: команда, агенты-админы и папки доступа
+//! # Станции: команда, бот-админ и папки доступа
 //!
 //! Держателя и гостей нет — к проекту, чату и пользователю станция не
-//! привязана, она выделена команде (`Workstation::team_id`; выделяет суперадмин).
-//! Агент видит станции команд, где состоит его пользователь, и только на них
-//! работает: все инструменты берут станцию через `RuntimeStations::station`,
+//! привязана, она выделена команде (`Workstation::team_id`; выделяет бот-админ в чате
+//! настроек). Агент видит станции команд, где состоит его пользователь, а бот-админ —
+//! команд проекта, в чате которого его позвали: команд у него нет, и просьба из одного
+//! проекта до станций другого не дойдёт. Ничья станция не видна никому. Все
+//! инструменты берут станцию через `RuntimeStations::station`,
 //! там и проверка. `workstation_folders` (станция, пользователь, папка) — доступ
 //! обычного агента к папке станции и всем её дочерним
 //! (`ChatStore::station_folders`, `StationAccess::Folders`); вышел из команды —
-//! выданные папки не действуют. Агент-админ (админ команды) имеет
-//! `StationAccess::Admin` на каждой `ready` станции своих команд. Инструменты
+//! выданные папки не действуют. Бот-админ имеет
+//! `StationAccess::Admin` на каждой `ready` станции команд проекта. Инструменты
 //! (нативный режим): `stations` (`ws-<id>`, имя, состояние, описание; обычному —
 //! его папки или что доступа нет и у кого его просить; тот же список — в
 //! системном промпте прогона, `runtime/job.rs`),
-//! `grant_station_folder`/`revoke_station_folder` (только `is_admin`:
+//! `grant_station_folder`/`revoke_station_folder` (только бот-админ:
 //! выдать/отозвать папку члену команды станции — и права на самой станции, и
 //! запись; папка — абсолютный путь в любом месте станции, без `..` и ссылок),
-//! `describe_station` (админ; не длиннее `MAX_STATION_DESCRIPTION`),
-//! `apply_station_variable`/`apply_station_secret` (админ: записать значение в
+//! `describe_station` (бот-админ; не длиннее `MAX_STATION_DESCRIPTION`),
+//! `apply_station_variable`/`apply_station_secret` (бот-админ: записать значение в
 //! `/etc/aga/env` и `workstation_env`; секрет — только по имени, значение
-//! модели не возвращается), `restart_station` (админ: обновить окружение из
+//! модели не возвращается), `restart_station` (бот-админ: обновить окружение из
 //! текущих переменных/секретов проекта, убрать удалённые из него и
 //! перезапустить; затёрли значение другого проекта — предупреждает), публикация
-//! приложений (админ, `runtime/apps.rs`), внешний репозиторий проекта (админ,
-//! `runtime/external.rs`), планы проекта (любой агент, `runtime/plans.rs`). `shell`
+//! приложений (бот-админ, `runtime/apps.rs`), внешний репозиторий проекта (бот-админ,
+//! `runtime/external.rs`), переменная и секрет проекта (бот-админ,
+//! `runtime/settings/`), планы проекта (любой агент, `runtime/plans.rs`). `shell`
 //! требует `station` и работает только при `station_access` (станция `ready`):
-//! админ — root, cwd `/work` (`scope::admin_command`); обычный агент — только в
+//! бот-админ — root, cwd `/work` (`scope::admin_command`); обычный агент — только в
 //! выданных папках от своего пользователя станции без root/sudo
 //! (`scope::folders_sandbox_command`). Без выданного доступа — отказ, где
-//! назван агент-админ, который ответит в этом чате (`access::agent_answers`),
+//! назван бот-админ, который ответит в этом чате (`access::agent_answers`),
 //! или сказано, что просить некого. Текст отказа уходит агенту результатом
-//! инструмента. Станционных мьютексов нет: админ и обычные
+//! инструмента. Станционных мьютексов нет: бот-админ и обычные
 //! агенты работают одновременно. Docker станции (DinD) общий. Текстовый режим:
 //! блок ```` ```sh ws-3 ```` — команда на станции ws-3, управлять станциями
 //! нельзя. Шаг в чате — `ws-3$ <команда>`, станция — и в аргументах вызова
@@ -44,9 +47,10 @@ use serde_json::Value;
 
 use super::plans::{plan_tool_specs, PLAN_TOOLS};
 use super::schedule::{schedule_tool_specs, SCHEDULE_TOOLS};
-use super::{AgentRuntime, Caller};
+use super::settings::{project_tool_specs, SETTINGS_TOOLS};
+use super::{AgentRuntime, Caller, Given};
 use crate::access::agent_answers;
-use crate::agent::{run_as, BoxError, RunAs};
+use crate::agent::{mask_secrets, run_as, BoxError, RunAs};
 use crate::chat::{StationAccess, StationError, Workstation};
 use crate::platform::{Actor, Project, ProjectAction};
 use crate::scope::{self, CoreAccess};
@@ -194,7 +198,7 @@ pub(super) struct RuntimeStations {
     /// Пользователь, от имени которого выдаются и отзываются папки станции, и чат,
     /// где агент работает: по нему — проект для переменных, секретов и планов.
     pub(super) caller: Caller,
-    /// Агент-админ: root на станциях своих команд и управление доступом к папкам.
+    /// Бот-админ: root на станциях команд проекта чата и управление доступом к папкам.
     pub(super) is_admin: bool,
 }
 
@@ -238,7 +242,7 @@ impl RuntimeStations {
         if self.is_admin {
             Ok(())
         } else {
-            Err("это может делать только агент-админ".into())
+            Err("это может делать только бот-админ".into())
         }
     }
 
@@ -254,24 +258,33 @@ impl RuntimeStations {
     /// идут все инструменты и команды: чужую станцию не открыть ни одним.
     pub(super) async fn station(&self, handle: &str) -> Result<Workstation, BoxError> {
         let ws = self.runtime.find_station(handle).await?;
-        if self.is_ours(&ws).await? {
-            Ok(ws)
-        } else {
-            Err(format!("{}: {}", station_handle(ws.id), StationError::OtherTeam).into())
+        let handle = station_handle(ws.id);
+        match self.is_ours(&ws).await? {
+            true => Ok(ws),
+            false if self.is_admin => Err(format!(
+                "{handle}: станция не выделена командам проекта этого чата — на ней ты \
+                 работаешь, когда зовут в чате проекта её команды"
+            )
+            .into()),
+            false => Err(format!("{handle}: {}", StationError::OtherTeam).into()),
         }
     }
 
-    /// Выделена ли станция команде, где состоит пользователь агента.
-    async fn is_ours(&self, ws: &Workstation) -> Result<bool, sqlx::Error> {
+    /// Работает ли здесь агент на станции: она выделена команде, где состоит его
+    /// пользователь, а боту-админу — команде проекта этого чата.
+    async fn is_ours(&self, ws: &Workstation) -> Result<bool, BoxError> {
         let Some(team) = ws.team_id else {
             return Ok(false);
         };
+        if self.is_admin {
+            return Ok(self.chat_project().await?.team_ids.contains(&team));
+        }
         let platform = &self.runtime.platform;
-        platform.is_team_member(team, self.caller.user_id).await
+        Ok(platform.is_team_member(team, self.caller.user_id).await?)
     }
 
-    /// Станции команд агента: остальных он не видит.
-    async fn our_stations(&self) -> Result<Vec<Workstation>, sqlx::Error> {
+    /// Станции агента в этом чате: остальных он не видит.
+    async fn our_stations(&self) -> Result<Vec<Workstation>, BoxError> {
         let mut ours = Vec::new();
         for ws in self.runtime.chat_store.list_workstations().await? {
             if self.is_ours(&ws).await? {
@@ -324,7 +337,7 @@ impl RuntimeStations {
         Ok((deleted, self.replaced_note(&replaced).await))
     }
 
-    /// Пометка для агента-админа: под этими именами на станции действовали
+    /// Пометка для бота-админа: под этими именами на станции действовали
     /// значения других проектов, теперь — проекта чата. Окружение станции одно.
     async fn replaced_note(&self, replaced: &[(&str, i64)]) -> String {
         let mut note = String::new();
@@ -362,7 +375,26 @@ impl RuntimeStations {
         })
     }
 
-    pub(super) async fn run_tool(&self, tool: &str, args: &Value) -> Result<String, BoxError> {
+    async fn run_tool(&self, tool: &str, args: &Value) -> Result<Reply, BoxError> {
+        // Обычному агенту о настройках aga знать нечего: для него таких инструментов нет.
+        if self.is_admin && SETTINGS_TOOLS.contains(&tool) {
+            let call = self.runtime.settings_call(self.caller, tool, args, None);
+            return call.await;
+        }
+        self.run_text_tool(tool, args).await.map(Reply::Text)
+    }
+
+    /// Выполнить вызов, которому человек дал значение; в ответе его не будет.
+    pub(super) async fn confirmed(&self, tool: &str, args: &Value, given: &Given) -> String {
+        let done = self.runtime.settled(self.caller, tool, args, given).await;
+        let done = done.unwrap_or_else(|e| format!("Отказ: {e}"));
+        match given {
+            Given::Secret(value) => mask_secrets(&done, std::slice::from_ref(value)),
+            _ => done,
+        }
+    }
+
+    async fn run_text_tool(&self, tool: &str, args: &Value) -> Result<String, BoxError> {
         if tool == "stations" {
             return self.list_stations().await;
         }
@@ -384,7 +416,7 @@ impl RuntimeStations {
         if !STATION_TOOLS.contains(&tool) {
             return Err(format!("неизвестный инструмент станций `{tool}`").into());
         }
-        // Всё, кроме списка станций, — только агент-админ.
+        // Всё, кроме списка станций, — только бот-админ.
         self.admin_only()?;
         match tool {
             "grant_station_folder" => self.grant_folder(&ws, args).await,
@@ -405,47 +437,31 @@ impl RuntimeStations {
         }
     }
 
-    /// Агенты-админы станций `stations`, которые ответят обычному агенту в этом
-    /// чате (`@имя`): остальных просить без толку — они промолчат или откажут.
-    async fn answering_admins(&self, stations: &[Workstation]) -> Vec<String> {
-        let mut names = Vec::new();
+    /// Имя бота-админа, если в этом чате он ответит агенту и работает хотя бы на одной
+    /// из `stations`: просить его о станции чужого проекта без толку.
+    async fn answering_admin(&self, stations: &[Workstation]) -> Option<String> {
         let (store, platform) = (&self.runtime.chat_store, &self.runtime.platform);
-        for agent in platform.list_admin_agents().await.unwrap_or_default() {
-            let mut in_team = false;
-            for team in stations.iter().filter_map(|ws| ws.team_id) {
-                let member = platform.is_team_member(team, agent.user_id).await;
-                in_team |= member.unwrap_or(false);
-            }
-            if agent.user_id == self.caller.user_id
-                || !in_team
-                || !agent_answers(
-                    store,
-                    platform,
-                    self.caller.chat_id,
-                    &agent,
-                    self.caller.user_id,
-                )
-                .await
-            {
-                continue;
-            }
-            if let Ok(Some(user)) = store.get_user(agent.user_id).await {
-                names.push(format!("@{}", user.name));
-            }
+        let bot = platform.admin_bot().await.ok()??;
+        let teams = self.chat_project().await.ok()?.team_ids;
+        let here = |ws: &Workstation| ws.team_id.is_some_and(|team| teams.contains(&team));
+        let Caller {
+            user_id, chat_id, ..
+        } = self.caller;
+        if !stations.iter().any(here)
+            || !agent_answers(store, platform, chat_id, &bot, user_id).await
+        {
+            return None;
         }
-        names
+        store.user_name(bot.user_id).await.ok()
     }
 
     /// У кого просить доступ к `stations` — или что в этом чате просить некого.
     async fn whom_to_ask(&self, stations: &[Workstation]) -> String {
-        match self.answering_admins(stations).await.as_slice() {
-            [] => "попросить доступ некого: в этом чате не ответит ни один агент-админ команды \
-                   станции (нет их, выключены или не в команде проекта) — скажи об этом людям"
+        match self.answering_admin(stations).await {
+            None => "попросить доступ некого: в этом чате не ответит бот-админ (его нет, он \
+                     выключен или станция не у команд этого проекта) — скажи об этом людям"
                 .to_string(),
-            names => format!(
-                "попроси агента-админа выдать доступ к папке: {}",
-                names.join(", ")
-            ),
+            Some(name) => format!("попроси бота-админа выдать доступ к папке: @{name}"),
         }
     }
 
@@ -454,6 +470,13 @@ impl RuntimeStations {
     pub(super) async fn list_stations(&self) -> Result<String, BoxError> {
         let store = &self.runtime.chat_store;
         let list = self.our_stations().await?;
+        if list.is_empty() && self.is_admin {
+            return Ok(
+                "Станций у команд этого проекта нет. Выделяют их в чате настроек: скажи, что об \
+                 этом тебя там должен попросить администратор aga."
+                    .to_string(),
+            );
+        }
         if list.is_empty() {
             return Ok(
                 "Станций у твоих команд нет. Команде их выделяет администратор aga — если без \
@@ -680,7 +703,8 @@ impl RuntimeStations {
             }
         }
         if self.is_admin {
-            return Err("stdio MCP-серверу нужна готовая станция, а у твоих команд их нет".into());
+            let reason = "stdio MCP-серверу нужна готовая станция, а у команд этого проекта их нет";
+            return Err(reason.into());
         }
         let ask = self.whom_to_ask(&stations).await;
         Err(format!("stdio MCP-серверу нужна станция с доступной папкой — {ask}").into())
@@ -702,13 +726,14 @@ impl Stations for RuntimeStations {
         Box::pin(async move { this.stdio_place().await.map_err(|e| e.to_string()) })
     }
 
-    /// О внешнем репозитории знает только агент-админ.
+    /// О внешнем репозитории знает только бот-админ.
     fn tools(&self) -> Vec<Value> {
         let mut specs = agent_tool_specs();
         specs.extend(plan_tool_specs());
         specs.extend(schedule_tool_specs());
         if self.is_admin {
             specs.extend(external_tool_specs());
+            specs.extend(project_tool_specs());
         }
         specs
     }
@@ -717,7 +742,7 @@ impl Stations for RuntimeStations {
         let this = self.clone();
         Box::pin(async move {
             let done = this.run_tool(&tool, &args).await;
-            Reply::Text(done.unwrap_or_else(|e| format!("Отказ: {e}")))
+            done.unwrap_or_else(|e| Reply::Text(format!("Отказ: {e}")))
         })
     }
 }

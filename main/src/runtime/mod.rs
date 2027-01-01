@@ -2,8 +2,8 @@
 //!
 //! HTTP-сервер (`aga`) про агентов ничего не знает: он пишет сообщения в БД и
 //! публикует события в Centrifugo. Этот процесс подписан на общий канал
-//! (`common`: туда попадает каждое сообщение любого чата и нити; серверная
-//! подписка — из `subscriber_jwt`) и обслуживает пользователей, к которым
+//! (`common`: туда попадает каждое сообщение любого чата и нити) и на канал чатов
+//! настроек (`common-private`) — серверная подписка из `subscriber_jwt` — и обслуживает пользователей, к которым
 //! привязаны агенты (`agents.user_id`, у пользователя не больше одного агента):
 //! агент отвечает от имени своего пользователя X (`messages.origin='agent'` —
 //! служебная пометка, агентам не видна).
@@ -16,7 +16,8 @@
 //!
 //! В любом чате, где X участник и может писать (`access::can_write`: агент
 //! наследует права пользователя), и только если агент включён; бот отвечает лишь
-//! тем, с кем состоит в одной команде (`access::agent_answers`):
+//! тем, с кем состоит в одной команде, бот-админ — всем, кто пишет в чате проекта
+//! (`access::agent_answers`):
 //!
 //! - чужое сообщение упоминает `@X` (`chat::mentioned_names`; имя агента
 //!   триггером не является — только имя пользователя). В чат X позвало само
@@ -45,18 +46,18 @@
 //! на файл, ни дежурство, ни место сразу после вопроса агента не вызывают; агент
 //! человека молчит, даже если этого человека назвали.
 //!
-//! # Суперадмин — отдельный процесс
+//! # Бот-админ
 //!
-//! Суперадмин кластера работает в своём процессе (`aga superadmin`, `Serves`):
-//! учётка Kubernetes с полными правами есть только у его пода, и рантайм обычных
-//! агентов до неё не достаёт. Код один, делят они чаты: закрытые
-//! (`Chat::is_private`) — суперадмину, остальные — `aga agent`; каждый слушает
-//! свой канал, при старте убирает следы только своего прошлого процесса.
-//! В закрытом чате суперадмина звать по имени не нужно: на каждое сообщение
-//! суперпользователя, и в нити тоже, отвечает он; сообщение сразу после его
-//! вопроса — ответ на вопрос, даже если это не «ответ на сообщение».
-//! Скиллы каталога он не читает: их правит любой участник, и это был бы путь к
-//! кластеру. Его инструменты и удаление данных — `runtime/superadmin.rs`.
+//! Он один на стенд, и что ему можно, решает чат. В чате проекта его зовут по имени,
+//! и он ведёт станции команд этого проекта (`runtime/stations.rs`). В чате настроек
+//! (`Chat::is_private`) он настраивает саму aga (`runtime/settings_chat.rs`): звать его
+//! там не нужно — на каждое сообщение суперпользователя, и в нити тоже, отвечает он;
+//! сообщение сразу после его вопроса — ответ на вопрос, даже если это не «ответ на
+//! сообщение».
+//!
+//! В чате настроек он работает без скиллов и MCP-серверов (`resolve_agent`): их
+//! каталоги правят участники и посторонние программы, а прав там больше, чем у любого
+//! из них.
 //!
 //! Своё сообщение X своего агента не вызывает, шаги (`kind='step'`) — никого;
 //! одно сообщение может вызвать нескольких агентов. Сообщения агентов вызывают
@@ -80,6 +81,10 @@
 //! станции: ни мьютексов станции, ни worktree-изоляции нет намеренно — другая
 //! работа идёт на другой станции или в другой выданной папке. Повторная доставка
 //! того же `message_id` агента не запускает (`RuntimeState::seen`).
+//!
+//! У бота-админа очередь своя на каждый проект (`AgentRuntime::queue`): он один на всех, и
+//! долгая работа в одном проекте не должна запирать остальные. Станцию он делит с
+//! собой же так, как её и без того делят разные агенты.
 //!
 //! Живость процесса — heartbeat-файл (env `AGA_HEARTBEAT_FILE`,
 //! `/tmp/aga-agent.alive`): liveness-проба k8s смотрит на его mtime. У
@@ -110,8 +115,8 @@ mod job;
 mod plans;
 mod schedule;
 mod settings;
+mod settings_chat;
 mod stations;
-mod superadmin;
 #[cfg(test)]
 mod tests;
 
@@ -135,36 +140,43 @@ const HEARTBEAT_SECS: u64 = 10;
 
 /// Собрать конфиг агента: промпт = правила + данные агенту скиллы
 /// (единственное содержимое каталога); MCP-серверы — из каталога по именам;
-/// LLM — выбранное подключение (url и ключ), без подключения — дефолтная LLM. От проекта и
-/// чата конфиг не зависит: агент одинаков всюду, где отвечает. Суперадмину — без
-/// скиллов: каталог правит любой участник.
+/// LLM — выбранное подключение (url и ключ), без подключения — дефолтная LLM. Агент
+/// одинаков всюду, где отвечает, кроме чата настроек (`private`): там он без скиллов и
+/// без MCP-серверов — скиллы правит любой участник, а сервер присылает чужой текст.
 pub async fn resolve_agent(
     store: &PlatformStore,
     agent: &AgentDef,
+    private: bool,
 ) -> Result<RoleConfig, sqlx::Error> {
-    let prompt = if agent.is_superadmin {
-        agent.description.clone()
+    let (prompt, mcp_servers) = if private {
+        (agent.description.clone(), Vec::new())
     } else {
-        store.agent_prompt(agent).await?
+        (
+            store.agent_prompt(agent).await?,
+            store.mcp_servers_by_names(&agent.mcp).await?,
+        )
     };
     Ok(RoleConfig {
         prompt,
         max_iterations: agent.max_iterations,
         llm: store.llm_config_for(agent).await?,
-        mcp_servers: store.mcp_servers_by_names(&agent.mcp).await?,
+        mcp_servers,
     })
 }
 
 /// Сериализующий мьютекс запуска/станции, доступный из нескольких задач.
 type RunLock = Arc<AsyncMutex<()>>;
 
+/// Очередь запусков агента: его пользователь, а у бота-админа — ещё и проект чата.
+type Queue = (i64, Option<i64>);
+
 /// Общие структуры диспетчера: локи сериализации и множество уже принятых
 /// сообщений (защита от redelivery Centrifugo).
 #[derive(Default)]
 struct RuntimeState {
-    /// FIFO на пользователя агента (агент у пользователя один): один агент
-    /// никогда не работает в двух экземплярах, сколько бы раз его ни позвали.
-    agent_locks: StdMutex<HashMap<i64, RunLock>>,
+    /// FIFO на агента (`AgentRuntime::queue`): сколько бы раз его ни позвали, вызовы
+    /// одной очереди идут по одному.
+    agent_locks: StdMutex<HashMap<Queue, RunLock>>,
     /// Сообщения без обращения, которые ждут дежурного, по (дежурный, чат): все
     /// сразу забирает первый прогон, дождавшийся очереди.
     duty_waiting: StdMutex<HashMap<(i64, i64), Vec<i64>>>,
@@ -178,7 +190,7 @@ struct RuntimeState {
 }
 
 impl RuntimeState {
-    fn agent_lock(&self, key: i64) -> RunLock {
+    fn agent_lock(&self, key: Queue) -> RunLock {
         let mut map = self.agent_locks.lock().unwrap();
         Arc::clone(
             map.entry(key)
@@ -302,21 +314,8 @@ pub struct Stores {
     pub git: crate::git_host::GitHost,
 }
 
-/// Чьи чаты обслуживает процесс.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Serves {
-    /// `aga agent`: чаты проектов.
-    Projects,
-    /// `aga superadmin`: закрытые чаты.
-    Superadmin,
-}
-
 #[derive(Clone)]
 pub struct AgentRuntime {
-    serves: Serves,
-    /// Открыт ли суперадмину весь кластер (`AGA_SUPERADMIN_CLUSTER`), а не только
-    /// свой стенд. Держат границу права его учётки, это — подсказка модели.
-    whole_cluster: bool,
     llm_client: LlmClient,
     platform: PlatformStore,
     trace_store: TraceStore,
@@ -342,8 +341,6 @@ impl AgentRuntime {
         apps_zone: crate::apps::Zone,
     ) -> Self {
         Self {
-            serves: Serves::Projects,
-            whole_cluster: false,
             llm_client,
             platform: stores.platform,
             trace_store: stores.trace,
@@ -365,32 +362,17 @@ impl AgentRuntime {
         self
     }
 
-    /// Рантайм суперадмина: чаты проекта кластера вместо остальных.
-    pub fn for_superadmin(mut self, whole_cluster: bool) -> Self {
-        self.serves = Serves::Superadmin;
-        self.whole_cluster = whole_cluster;
-        self
-    }
-
-    /// Обслуживает ли процесс закрытые чаты — и только их.
-    fn serves_private(&self) -> bool {
-        self.serves == Serves::Superadmin
-    }
-
     /// Каналы для подписки: общий канал (туда публикуется каждое сообщение
-    /// любого чата проекта и нити — упоминание `@X` может прийти откуда угодно),
-    /// у суперадмина — канал закрытых чатов. Нет ни
+    /// любого чата проекта и нити — упоминание `@X` может прийти откуда угодно) и
+    /// канал чатов настроек. Нет ни
     /// одного агента — слушать нечего. Выключенные агенты считаются: иначе
     /// после включения догрузка подняла бы всё, что накопилось с простоя.
     pub async fn listen_channels(&self) -> Result<Vec<String>, sqlx::Error> {
         if !self.platform.has_agents().await? {
             return Ok(Vec::new());
         }
-        Ok(vec![if self.serves_private() {
-            self.centrifuge.private_channel()
-        } else {
-            self.centrifuge.channel()
-        }])
+        let events = &self.centrifuge;
+        Ok(vec![events.channel(), events.private_channel()])
     }
 
     /// Главный цикл процесса: подписка на Centrifugo, разбор событий,
@@ -400,11 +382,7 @@ impl AgentRuntime {
         // Сначала отметка: сообщения по расписанию приходят после неё.
         self.mark_start().await;
         // Прогоны прошлого процесса оборвались вместе с ним.
-        if let Err(e) = self
-            .trace_store
-            .clear_agent_runs(self.serves_private())
-            .await
-        {
+        if let Err(e) = self.trace_store.clear_agent_runs().await {
             tracing::warn!("agent runtime: старые отметки о прогонах не сняты: {e}");
         }
         tokio::join!(self.listen(), self.keep_schedule());
@@ -521,8 +499,8 @@ impl AgentRuntime {
     }
 
     /// Обработка события сообщения: найти агентов, которых оно вызывает, и
-    /// запустить их параллельно; один агент сериализуется мьютексом своего
-    /// пользователя, общий параллелизм — семафором.
+    /// запустить их параллельно; один агент сериализуется мьютексом своей
+    /// очереди, общий параллелизм — семафором.
     /// Порядок важен: сначала очередь агента, потом слот семафора — запуск,
     /// ждущий занятого агента, слот не держит (иначе несколько сообщений
     /// одному занятому агенту заняли бы все слоты и остановили остальных).
@@ -533,7 +511,7 @@ impl AgentRuntime {
             self.state.wait_for_duty(job);
         }
         let runs = jobs.into_iter().map(|mut job| async move {
-            let lock = self.state.agent_lock(job.author_id);
+            let lock = self.state.agent_lock(self.queue(&job).await);
             let _serial = lock.lock().await;
             let Ok(_permit) = self.permits.acquire().await else {
                 return false;
@@ -549,6 +527,16 @@ impl AgentRuntime {
             .any(|ok| ok)
     }
 
+    /// В какой очереди ждёт задача: у бота-админа своя на каждый проект, остальные
+    /// агенты — по одной на всё.
+    async fn queue(&self, job: &Job) -> Queue {
+        if !job.agent.is_admin {
+            return (job.author_id, None);
+        }
+        let chat = self.chat_store.get_chat(job.chat_id).await.ok().flatten();
+        (job.author_id, chat.and_then(|chat| chat.project_id))
+    }
+
     /// Разметка сообщения: каких агентов оно вызывает (см. триггеры в шапке
     /// модуля). Пусто — сообщение не для агентов.
     async fn route(&self, message_id: i64) -> Vec<Job> {
@@ -562,10 +550,6 @@ impl AgentRuntime {
         };
         if msg.kind == KIND_STEP {
             return Vec::new(); // шаги работы — лог, а не реплики
-        }
-        // Догрузка (`catch_up`) приносит сообщения всех чатов, не только своего канала.
-        if self.chat_store.is_private(msg.chat_id).await != self.serves_private() {
-            return Vec::new();
         }
         if msg.scheduled {
             return self.scheduled_job(&msg).await.into_iter().collect();
@@ -641,8 +625,8 @@ impl AgentRuntime {
             let Ok(Some(user)) = self.chat_store.find_user_by_name(&name).await else {
                 continue;
             };
-            // Суперадмина в закрытый чат звать не нужно (`access::answering_agent`).
-            let here = self.serves_private()
+            // Бота-админа в закрытый чат звать не нужно (`access::answering_agent`).
+            let here = self.chat_store.is_private(msg.chat_id).await
                 || matches!(
                     self.chat_store.is_member(msg.chat_id, user.id).await,
                     Ok(true)
@@ -657,9 +641,9 @@ impl AgentRuntime {
     /// Кого сообщение спрашивает, даже не называя по имени.
     async fn asked_without_name(&self, msg: &crate::chat::Message) -> Vec<i64> {
         let mut users = Vec::new();
-        // В закрытом чате, кроме суперадмина, спрашивать некого.
-        if self.serves_private() {
-            if let Ok(Some(agent)) = self.platform.superadmin().await {
+        // В закрытом чате, кроме бота-админа, спрашивать некого.
+        if self.chat_store.is_private(msg.chat_id).await {
+            if let Ok(Some(agent)) = self.platform.admin_bot().await {
                 users.push(agent.user_id);
             }
         }
@@ -712,7 +696,8 @@ impl AgentRuntime {
     /// На какое сообщение отвечает `msg`: в закрытом чате собеседников двое, и
     /// реплика сразу после вопроса — ответ на него, если она не для людей.
     async fn answered_message(&self, msg: &crate::chat::Message) -> Option<i64> {
-        if msg.parent_id.is_some() || !self.serves_private() || msg.is_to_people() {
+        let private = self.chat_store.is_private(msg.chat_id).await;
+        if msg.parent_id.is_some() || !private || msg.is_to_people() {
             return msg.parent_id;
         }
         let previous = self.chat_store.previous_message(msg.chat_id, msg.id).await;
@@ -748,8 +733,10 @@ impl AgentRuntime {
             .answering_agent(question.author_id, msg.chat_id, msg.author_id)
             .await?;
         let call = self.trace_store.confirmation(&req.id).await.ok()?;
-        // Согласие даёт человек, а не агент, который пишет от его имени.
-        if call.is_some() && msg.origin == "agent" {
+        // Согласие и ключ даёт админ, а не агент, который пишет от его имени. Реплика
+        // участника в чате проекта защищённое поле не закрывает.
+        let admin = self.chat_store.is_super_user(msg.author_id).await;
+        if call.is_some() && (msg.origin == "agent" || !matches!(admin, Ok(true))) {
             return None;
         }
         let Ok(true) = self
@@ -791,7 +778,7 @@ impl AgentRuntime {
             // дают его только звёздочки.
             Ok(Some(Some(value))) if answer == HIDDEN_ANSWER => Given::Secret(value),
             Ok(Some(_)) => Given::NoSecret,
-            Ok(None) if superadmin::agrees(answer) => Given::Agreed,
+            Ok(None) if settings_chat::agrees(answer) => Given::Agreed,
             Ok(None) => Given::Refused,
             Err(e) => {
                 tracing::error!("runtime: ответ на вопрос о вызове не прочитан: {e}");
@@ -864,10 +851,9 @@ impl AgentRuntime {
     }
 }
 
-/// Точка входа режимов `aga agent` и `aga superadmin`: конфиг, БД, подписка.
+/// Точка входа режима `aga agent`: конфиг, БД, подписка.
 /// SSO/JWKS не нужны — процесс серверный, HTTP не раздаёт.
-pub async fn agent_main(db_path: &str, serves: Serves) -> Result<(), Box<dyn std::error::Error>> {
-    let private = serves == Serves::Superadmin;
+pub async fn agent_main(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config_path =
         std::env::var("AGA_CONFIG_PATH").unwrap_or_else(|_| "./config/roles.yaml".to_string());
     let config = Config::load(&config_path)?;
@@ -885,20 +871,18 @@ pub async fn agent_main(db_path: &str, serves: Serves) -> Result<(), Box<dyn std
     let cluster = Cluster::from_env();
     // Прогоны прошлого процесса (падение, рестарт пода) не продолжатся —
     // отмечаем их прерванными, а не `running` навсегда.
-    match trace_store.interrupt_running_tasks(private).await {
+    match trace_store.interrupt_running_tasks().await {
         Ok(0) => {}
         Ok(n) => tracing::warn!("aga agent: {n} задач прошлого запуска отмечены interrupted"),
         Err(e) => tracing::warn!("aga agent: не удалось отметить прерванные задачи: {e}"),
     }
     // Доступы команд прошлого процесса к ядру отзываются: эти команды уже
     // не идут.
-    if let Err(e) = chat_store.revoke_station_tokens(private).await {
+    if let Err(e) = chat_store.revoke_station_tokens().await {
         tracing::warn!("aga agent: доступы прошлых команд не отозваны: {e}");
     }
-    if private {
-        if let Err(e) = chat_store.revoke_passes().await {
-            tracing::warn!("aga superadmin: прошлые пропуска в API не отозваны: {e}");
-        }
+    if let Err(e) = chat_store.revoke_passes().await {
+        tracing::warn!("aga agent: прошлые пропуска в API не отозваны: {e}");
     }
     tokio::spawn(heartbeat_loop(heartbeat_path()));
     let runtime = AgentRuntime::new(
@@ -914,14 +898,7 @@ pub async fn agent_main(db_path: &str, serves: Serves) -> Result<(), Box<dyn std
         crate::apps::Zone::from_env()?,
     )
     .with_station_core_url(std::env::var("AGA_STATION_CORE_URL").ok());
-    let runtime = match serves {
-        Serves::Projects => runtime,
-        Serves::Superadmin => {
-            let whole = std::env::var("AGA_SUPERADMIN_CLUSTER");
-            runtime.for_superadmin(whole.is_ok_and(|v| v.trim() == "1"))
-        }
-    };
-    tracing::info!("aga agent: рантайм запущен ({serves:?}), HTTP-сервер не поднят");
+    tracing::info!("aga agent: рантайм запущен, HTTP-сервер не поднят");
     runtime.run().await;
     Ok(())
 }
