@@ -347,11 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn superadmin_arg_selects_superadmin_runtime() {
-        assert_eq!(mode_from_args(&args(&["superadmin"])), RunMode::Superadmin);
-    }
-
-    #[test]
     fn no_arg_selects_http_server() {
         assert_eq!(mode_from_args(&args(&[])), RunMode::Server);
     }

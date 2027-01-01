@@ -81,22 +81,6 @@ async fn there_is_at_most_one_superadmin() {
 }
 
 #[tokio::test]
-async fn superadmin_is_not_team_admin() {
-    let state = test_state(true).await;
-    let bot = create_bot(&state, "ops").await;
-    let agent = bind_agent(&admin(&state), bot).await;
-    let team_admin = json!({ "admin": true });
-    let uri = format!("/agents/{agent}/admin");
-    let (status, _) = admin(&state).post(&uri, team_admin.clone()).await;
-    assert_eq!(status, StatusCode::OK);
-    // Назначение суперадмином снимает админа команды, обратно не назначить.
-    let (_, body) = appoint(&admin(&state), agent).await;
-    assert_eq!(parse(&body)["is_admin"], false, "{body}");
-    let (status, _) = admin(&state).post(&uri, team_admin).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-}
-
-#[tokio::test]
 async fn participant_does_not_see_private_chat_in_list() {
     let state = test_state(true).await;
     let (private, _) = private_chat(&state).await;

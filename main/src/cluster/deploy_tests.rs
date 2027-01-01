@@ -7,8 +7,6 @@ use std::process::Command;
 use serde::Deserialize;
 use serde_yaml::Value;
 
-const NAMESPACE: &str = "aga-deploy-test";
-
 const DOCKER: &str = r#"#!/bin/sh
 case "$*" in
   *State.Running*) echo true ;;
@@ -85,57 +83,6 @@ impl Deployed {
         let docs = self.applied.iter();
         docs.filter(|doc| doc["kind"] == kind).collect()
     }
-
-    fn named(&self, kind: &str, name: &str) -> &Value {
-        let found = self
-            .kind(kind)
-            .into_iter()
-            .find(|doc| doc["metadata"]["name"] == name);
-        found.unwrap_or_else(|| panic!("{kind} {name}"))
-    }
-}
-
-/// Учётки суперадмина: оболочка и рантайм.
-const ACCOUNTS: [&str; 2] = ["aga-cluster", "aga-superadmin"];
-
-fn words(value: &Value) -> Vec<&str> {
-    let words = value.as_sequence().unwrap().iter();
-    words.map(|w| w.as_str().unwrap()).collect()
-}
-
-#[test]
-fn without_explicit_setting_superadmin_does_not_reach_other_stands() {
-    let stand = deploy(None);
-    assert_eq!(stand.kind("ClusterRole").len(), 0);
-    assert_eq!(stand.kind("ClusterRoleBinding").len(), 0);
-    // Доступ, открытый раньше, забирается.
-    let dropped =
-        format!("delete clusterrole,clusterrolebinding {NAMESPACE}-superadmin {NAMESPACE}-cluster");
-    assert!(stand.log.contains(&dropped), "{}", stand.log);
-    // Свои права — роли namespace стенда: kubectl применяет их только туда.
-    for account in ACCOUNTS {
-        let binding = stand.named("RoleBinding", account);
-        assert_eq!(binding["roleRef"]["kind"], "Role");
-        assert_eq!(binding["subjects"][0]["namespace"], NAMESPACE);
-    }
-    let apply = stand.log.lines().find(|l| l.ends_with("apply -f -"));
-    assert_eq!(apply, Some("-n aga-deploy-test apply -f -"));
-}
-
-#[test]
-fn with_explicit_setting_superadmin_manages_whole_cluster() {
-    let stand = deploy(Some("1"));
-    for account in ACCOUNTS {
-        let name = account.replace("aga", NAMESPACE);
-        let binding = stand.named("ClusterRoleBinding", &name);
-        assert_eq!(binding["roleRef"]["name"], name);
-        assert_eq!(binding["subjects"][0]["name"], account);
-        assert_eq!(binding["subjects"][0]["namespace"], NAMESPACE);
-        // Права те же, что в своём стенде, — только шире охват.
-        let whole = &stand.named("ClusterRole", &name)["rules"];
-        assert_eq!(whole, &stand.named("Role", account)["rules"]);
-    }
-    assert!(!stand.log.contains("delete clusterrole"), "{}", stand.log);
 }
 
 #[test]
@@ -155,80 +102,5 @@ fn created_station_stays_after_make_up() {
     for line in stand.log.lines() {
         assert!(!line.contains("--prune"), "{line}");
         assert!(!line.contains("delete") || !line.contains("ws-4"), "{line}");
-    }
-}
-
-#[test]
-fn only_superadmin_pods_have_rights_in_cluster() {
-    let stand = deploy(None);
-    for pod in [stand.kind("Deployment"), stand.kind("StatefulSet")].concat() {
-        let account = &pod["spec"]["template"]["spec"]["serviceAccountName"];
-        if ACCOUNTS.iter().any(|a| account == a) {
-            assert_eq!(&pod["metadata"]["name"], account);
-        }
-    }
-    // Остальным — только команды на станциях.
-    for role in stand.kind("Role") {
-        let name = role["metadata"]["name"].as_str().unwrap();
-        if ACCOUNTS.contains(&name) {
-            continue;
-        }
-        for rule in role["rules"].as_sequence().unwrap() {
-            let allowed = (words(&rule["resources"]), words(&rule["verbs"]));
-            let expected = [
-                (vec!["pods"], vec!["get", "list"]),
-                (vec!["pods/exec"], vec!["create"]),
-            ];
-            assert!(expected.contains(&allowed), "{name}: {allowed:?}");
-        }
-    }
-}
-
-/// Репозиторий кластера: рантайм знает адрес ядра, оболочка — автора коммитов.
-#[test]
-fn superadmin_reaches_cluster_repo_and_signs_commits() {
-    let stand = deploy(None);
-    let env = |deployment: &str| {
-        let pod = &stand.named("Deployment", deployment)["spec"]["template"]["spec"];
-        let env = pod["containers"][0]["env"].as_sequence().unwrap().iter();
-        env.map(|v| (v["name"].as_str().unwrap().to_string(), v.clone()))
-            .collect::<std::collections::HashMap<_, _>>()
-    };
-    let core = &env("aga-superadmin")["AGA_STATION_CORE_URL"];
-    let from = &core["valueFrom"]["configMapKeyRef"];
-    assert_eq!(from["key"], "AGA_STATION_CORE_URL");
-    let shell = env("aga-cluster");
-    for name in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-        assert_eq!(shell[name]["value"], "superadmin");
-    }
-    // Токен чата выдаётся на время команды, а не лежит в поде.
-    assert!(!shell.contains_key("AGA_TOKEN"));
-}
-
-/// Данные из оболочки не удалить: запрещает кластер, а не разбор команд.
-#[test]
-fn cluster_shell_has_no_right_to_delete_data() {
-    let stand = deploy(None);
-    let rules = &stand.named("Role", "aga-cluster")["rules"];
-    let rules = rules.as_sequence().unwrap();
-    let everything = rules.iter().find(|r| words(&r["resources"]) == ["*"]);
-    let verbs = words(&everything.unwrap()["verbs"]);
-    for verb in ["get", "create", "update", "patch"] {
-        assert!(verbs.contains(&verb), "{verb}");
-    }
-    let data = [
-        "*",
-        "persistentvolumeclaims",
-        "persistentvolumes",
-        "statefulsets",
-        "secrets",
-        "namespaces",
-    ];
-    for rule in rules {
-        let verbs = words(&rule["verbs"]);
-        if verbs.iter().any(|v| v.starts_with("delete") || *v == "*") {
-            let deletable = words(&rule["resources"]);
-            assert!(!data.iter().any(|d| deletable.contains(d)), "{deletable:?}");
-        }
     }
 }

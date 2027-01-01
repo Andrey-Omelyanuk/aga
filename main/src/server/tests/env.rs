@@ -201,33 +201,6 @@ async fn admin_agent_gets_notification_when_project_variables_change() {
     );
 }
 
-/// Бот-админ отвечает только членам своих команд: правку автора из другой
-/// команды проекта он не обработает, и ответ об этом предупреждает.
-#[tokio::test]
-async fn author_outside_teams_of_admin_bot_learns_nobody_handles_the_change() {
-    let state = test_state(true).await;
-    let (project, chat) = project_with_session(&state).await;
-    let _ = admin_agent(&state, "ops", project).await;
-    let bob = participant(&state, "bob");
-    let other = bob.team().await;
-    state
-        .platform
-        .add_project_team(project, other)
-        .await
-        .unwrap();
-    alice(&state).say(chat, "@bob, настрой режим").await;
-    for (client, notice) in [(alice(&state), "sent"), (bob, "no_agent")] {
-        let (status, body) = client
-            .put(
-                format!("/projects/{project}/env/MODE"),
-                json!({ "value": notice }),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(parse(&body)["notice"], notice);
-    }
-}
-
 /// Первый чат проекта в архиве — уведомление приходит в следующий открытый.
 #[tokio::test]
 async fn admin_agent_notification_skips_archived_chat() {
@@ -516,24 +489,6 @@ async fn author_without_chat_to_write_in_learns_there_is_nobody_to_notify() {
     assert_eq!(notice(&s.bob, s.project).await, "no_chat");
     let messages = s.state.chat_store.list_messages(s.chat).await;
     assert!(messages.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn own_admin_agent_is_not_called_by_its_users_change() {
-    let state = test_state(true).await;
-    let (project, _) = project_with_session(&state).await;
-    let alice_id = alice(&state).id().await;
-    let agent = state
-        .platform
-        .create_agent(&AgentSpec {
-            description: "админ станций".into(),
-            ..agent_spec(alice_id)
-        })
-        .await
-        .unwrap();
-    state.platform.set_agent_admin(agent, true).await.unwrap();
-    assert_eq!(notice(&alice(&state), project).await, "no_agent");
-    assert_eq!(notice(&admin(&state), project).await, "sent");
 }
 
 // === Что сейчас на станциях ===

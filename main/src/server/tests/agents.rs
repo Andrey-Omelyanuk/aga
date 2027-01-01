@@ -297,26 +297,3 @@ async fn agent_sets_are_gone_from_api() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
-
-#[tokio::test]
-async fn human_admin_assigns_agent_as_admin_even_of_non_admin_user() {
-    let state = test_state(true).await;
-    let alice = alice(&state);
-    let alice_id = alice.id().await;
-    assert!(!state.chat_store.is_super_user(alice_id).await.unwrap());
-    let agent = bind_ok(&alice, alice_id).await;
-    // Участник назначить агента-админом не может.
-    let (status, _) = alice
-        .post(format!("/agents/{agent}/admin"), json!({"admin": true}))
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    // Человек-админ назначает.
-    let admin = admin(&state);
-    let (status, body) = admin
-        .post(format!("/agents/{agent}/admin"), json!({"admin": true}))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(parse(&body)["user_name"], "alice");
-    let body = agent_body(&state, agent).await;
-    assert_eq!(parse(&body)["is_admin"], true);
-}

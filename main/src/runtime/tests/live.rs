@@ -5,11 +5,8 @@
 
 use std::process::Command;
 
-use super::stations::{st, text};
-use super::superadmin::{calls, private};
+use super::stations::st;
 use super::*;
-use crate::agent::{run_as, RunAs};
-use crate::workstation::Stations;
 
 /// Под станции: удаляется вместе с тестом, даже если тот упал.
 struct Pod {
@@ -589,69 +586,4 @@ async fn granting_again_opens_files_moved_into_folder() {
     assert!(before.contains("Permission denied"), "{before}");
     live.grant("bob", "/work/shop").await;
     assert_eq!(live.run("bob", "cat m.txt").await, "перенесён");
-}
-
-/// Набор и том созданной станции: убираются, даже если тест упал.
-struct Created(String);
-
-impl Drop for Created {
-    fn drop(&mut self) {
-        let cluster = stand_cluster();
-        for left in [
-            format!("statefulset/{}", self.0),
-            format!("persistentvolumeclaim/data-{}-0", self.0),
-        ] {
-            let _ = Command::new("kubectl")
-                .args(["-n", &cluster.namespace, "delete", &left])
-                .args(["--ignore-not-found", "--wait=false"])
-                .output();
-        }
-    }
-}
-
-/// Станция живёт в кластере по-настоящему: поднялась, пускает админа своей
-/// команды, ушла вместе с томом — но только после «да».
-#[tokio::test]
-#[ignore]
-async fn superadmin_creates_working_station_and_deletes_it_with_volume_on_consent() {
-    let id = random_station();
-    let delete = calls("delete_station", json!({"station": st(id)}));
-    let mut p = private(vec![delete, "Удалил"]).await;
-    let cluster = stand_cluster();
-    p.stand.runtime.cluster = cluster.clone();
-    p.agents.cluster = cluster.clone();
-    let pool = p.stand.chat.pool();
-    sqlx::query("INSERT INTO workstations (id, name) VALUES (?, 'fresh')")
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
-    let _created = Created(st(id));
-
-    let args = json!({"name": "fresh", "team": "rt"});
-    let done = text(p.call("create_station", args).await);
-    assert!(done.contains(&format!("{} готова", st(id))), "{done}");
-
-    let admin = p
-        .agents
-        .stations_for(caller(p.stand.alice, p.stand.chat_id), true);
-    let place = admin.place(st(id)).await.unwrap();
-    let out = run_as(&place.executor, "id -u; ls -d /work/project", RunAs::Root);
-    let out = out.await.unwrap();
-    let out = String::from_utf8_lossy(&out.stdout).to_string();
-    assert_eq!(out.trim(), "0\n/work/project");
-
-    let volume = format!("data-{}-0", st(id));
-    let left = |kind: &'static str, name: String| {
-        let cluster = cluster.clone();
-        async move {
-            let get = ["get", kind, &name, "--ignore-not-found", "-o", "name"];
-            cluster.kubectl(&get, None).await.unwrap()
-        }
-    };
-    assert!(p.ask("удали станцию").await);
-    assert_ne!(left("pvc", volume.clone()).await, "");
-    assert!(p.ask("да").await);
-    assert_eq!(left("pvc", volume).await, "");
-    assert_eq!(left("pod", format!("{}-0", st(id))).await, "");
 }

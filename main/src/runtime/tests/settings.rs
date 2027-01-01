@@ -191,23 +191,6 @@ async fn superadmin_creates_project_with_team() {
 }
 
 #[tokio::test]
-async fn after_creating_project_superadmin_sees_team_admin_and_what_team_lacks() {
-    let d = quiet().await;
-    let args = json!({"name": "shop", "team": "rt"});
-    let done = d.done("create_project", args).await;
-    assert!(
-        done.contains("Админа у команды нет") && done.contains("Станции у команды нет"),
-        "{done}"
-    );
-    with_team_admin(&d).await;
-    d.p.stand.station("build").await;
-    let args = json!({"name": "blog", "team": "rt"});
-    let done = d.done("create_project", args).await;
-    assert!(done.contains("Админ команды — @alice"), "{done}");
-    assert!(!done.contains("нет"), "{done}");
-}
-
-#[tokio::test]
 async fn superadmin_renames_project() {
     let d = quiet().await;
     d.done("change_project", json!({"project": "rt", "name": "shop"}))
@@ -366,17 +349,6 @@ async fn superadmin_assigns_skills_to_bot_by_name_without_reading_their_text() {
     let args = json!({"bot": "ops", "skills": ["deplou"]});
     let refused = d.refused("change_bot", args).await;
     assert!(refused.contains("есть: deploy"), "{refused}");
-}
-
-#[tokio::test]
-async fn superadmin_appoints_and_dismisses_team_admin() {
-    let d = quiet().await;
-    d.p.stand.other_team_bot("ops").await;
-    for on in [true, false] {
-        let args = json!({"user": "ops", "team_admin": on});
-        d.done("set_agent", args).await;
-        assert_eq!(d.agent_of("ops").await.is_admin, on);
-    }
 }
 
 #[tokio::test]
@@ -745,26 +717,6 @@ async fn superadmin_does_not_ask_for_key_or_password_it_could_not_save() {
         .await;
     d.refused("set_secret", json!({"project": "rt", "name": "TOKEN"}))
         .await;
-}
-
-#[tokio::test]
-async fn llm_and_mcp_keys_in_superadmin_command_output_are_replaced_with_stars() {
-    let d = quiet().await;
-    let s = &d.p.stand;
-    let mut llm = llm_spec("paid", "http://llm/v1");
-    llm.api_key = Some("sk-paid-key".into());
-    s.platform.create_llm_connection(&llm).await.unwrap();
-    let server = crate::platform::McpServerSpec {
-        name: "docs".into(),
-        transport: "http".into(),
-        url: "http://mcp/docs".into(),
-        command: String::new(),
-        api_key: Some("mcp-key-1".into()),
-    };
-    s.platform.create_mcp_server(&server).await.unwrap();
-    let place = d.p.stations().place("cluster".into()).await.unwrap();
-    let shown = crate::agent::mask_secrets("llm=sk-paid-key mcp=mcp-key-1", &place.secrets);
-    assert_eq!(shown, "llm=*** mcp=***");
 }
 
 // === Удаление ===

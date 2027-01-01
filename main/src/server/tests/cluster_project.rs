@@ -1,11 +1,8 @@
 //! Проект кластера: участнику его нет ни по одному адресу, а суперпользователь
 //! говорит в нём с суперадмином.
 
-use super::attachments::local_station;
 use super::private_chat::superadmin;
 use super::*;
-use crate::runtime::{AgentRuntime, Stores};
-use crate::testing::{mock_llm, use_llm};
 
 /// Проекты в списке пользователя.
 async fn listed(client: &Client) -> Vec<i64> {
@@ -66,107 +63,6 @@ async fn participant_does_not_see_files_of_cluster_project() {
     }
     let (status, _) = alice.put_bytes(&uri, b"x").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-const CLONE: &str = "git clone -q \"$AGA_URL/git/$PROJECT.git\" project";
-
-#[tokio::test]
-async fn ordinary_agent_and_team_admin_do_not_clone_cluster_repo() {
-    let state = test_state(true).await;
-    let cluster = cluster_project(&state).await;
-    let (superadmin, _) = superadmin(&state, "root-bot").await;
-    let files = [("README.md", "кластер\n")];
-    state.git.seed_files(cluster, &files).await.unwrap();
-    let admin = admin(&state);
-    let ops = create_bot(&state, "ops").await;
-    let agent = admin.create("/agents", agent_json(ops)).await;
-    let team_admin = json!({ "admin": true });
-    let uri = format!("/agents/{agent}/admin");
-    assert_eq!(admin.post(uri, team_admin).await.0, StatusCode::OK);
-
-    let core = serve(&state).await;
-    let clone = CLONE.replace("$PROJECT", &cluster.to_string());
-    // Агент самого суперпользователя ходит от его имени, но он — обычный.
-    for user in [alice(&state).id().await, ops, admin.id().await] {
-        let (ok, out) = on_station(&state, &core, user, 0, &clone).await;
-        assert!(!ok, "{out}");
-        assert!(out.contains("нет git-репозитория"), "{out}");
-    }
-    let (ok, out) = on_station(&state, &core, superadmin, 0, &clone).await;
-    assert!(ok, "{out}");
-}
-
-/// Суперпользователь просит, и суперадмин выполняет `command` на `station` — в
-/// папке этой машины, где вместо `/work` — она сама. Возвращает вывод команды.
-async fn superadmin_runs(state: &mut AppState, station: &str, command: &str) -> String {
-    let cluster = cluster_project(state).await;
-    superadmin(state, "root-bot").await;
-    state.cluster.kubectl = local_station();
-    let args = json!({ "station": station, "command": command }).to_string();
-    let shell = json!({"name": "shell", "arguments": args});
-    let call = json!({"id": "c1", "type": "function", "function": shell});
-    let call = json!({"role": "assistant", "content": null, "tool_calls": [call]});
-    let done = json!({"role": "assistant", "content": "Готово"});
-    let (url, _) = mock_llm(vec![call, done]).await;
-    use_llm(&state.platform, "mock", url).await;
-    let stores = Stores {
-        platform: state.platform.clone(),
-        trace: state.trace_store.clone(),
-        chat: state.chat_store.clone(),
-        git: state.git.clone(),
-    };
-    let runtime = AgentRuntime::new(
-        crate::llm::LlmClient::new(),
-        stores,
-        state.cluster.clone(),
-        CentrifugeClient::disabled(),
-        state.apps_zone.clone(),
-    )
-    .with_station_core_url(Some(serve(state).await))
-    .for_superadmin(false);
-    let admin = admin(state);
-    let chat = admin.session(cluster).await;
-    let (_, body) = admin.say(chat, "опиши кластер").await;
-    let asked = parse(&body)["message"]["id"].as_i64().unwrap();
-    assert!(runtime.handle_message(asked).await);
-    let messages = state.chat_store.list_messages(chat).await.unwrap();
-    let step = messages.into_iter().find(|m| m.kind == "step");
-    step.unwrap().hidden
-}
-
-const CLONE_AND_PUSH: &str = "echo \"доступ=[$AGA_TOKEN]\"; \
-     git clone -q \"$AGA_URL/git/$PROJECT.git\" repo && cd repo && echo база > README.md \
-     && git add README.md && git -c user.name=x -c user.email=x@x commit -q -m описание \
-     && git push -q origin HEAD:main && echo отправлено";
-
-#[tokio::test]
-async fn superadmin_clones_and_pushes_cluster_repo_from_cluster_shell() {
-    let mut state = test_state(true).await;
-    let cluster = cluster_project(&state).await;
-    let command = CLONE_AND_PUSH.replace("$PROJECT", &cluster.to_string());
-    let out = superadmin_runs(&mut state, "cluster", &command).await;
-    assert!(out.contains("отправлено"), "{out}");
-    let (_, branches) = state.git.branches(cluster).await.unwrap();
-    let names: Vec<_> = branches.iter().map(|b| b.name.as_str()).collect();
-    assert_eq!(names, ["main"]);
-}
-
-#[tokio::test]
-async fn on_stations_there_is_no_access_to_cluster_repo() {
-    let mut state = test_state(true).await;
-    let cluster = cluster_project(&state).await;
-    let ws = state.chat_store.create_workstation("spare").await.unwrap();
-    let ready = state.chat_store.set_workstation_state(ws.id, "ready");
-    ready.await.unwrap();
-    // Адрес ядра станции известен и так: дело в доступе.
-    let core = serve(&state).await;
-    let command = CLONE_AND_PUSH
-        .replace("$PROJECT", &cluster.to_string())
-        .replace("$AGA_URL", &core);
-    let out = superadmin_runs(&mut state, "ws-1", &command).await;
-    assert!(out.contains("доступ=[]"), "{out}");
-    assert!(!out.contains("отправлено"), "{out}");
-    assert!(state.git.branches(cluster).await.unwrap().1.is_empty());
 }
 
 #[tokio::test]

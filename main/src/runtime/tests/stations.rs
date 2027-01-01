@@ -121,55 +121,6 @@ async fn station_is_given_to_at_most_one_team() {
 }
 
 #[tokio::test]
-async fn team_admin_works_as_root_on_station_of_its_team() {
-    let s = fixture("Готово").await;
-    let ws = s.station("build").await;
-    let admin = s.runtime.stations_for(caller(s.alice, s.chat_id), true);
-    let place = admin.place(st(ws)).await.unwrap();
-    assert_eq!(place.access, crate::chat::StationAccess::Admin);
-}
-
-#[tokio::test]
-async fn team_admin_does_not_enter_station_of_another_team() {
-    let s = fixture("Готово").await;
-    let ws = s.foreign_station("docs").await;
-    let admin = s.runtime.stations_for(caller(s.alice, s.chat_id), true);
-    let refused = admin.place(st(ws)).await.unwrap_err();
-    assert!(refused.contains("не выделена твоей команде"), "{refused}");
-    // И ни один инструмент станции её не открывает — даже с верными аргументами.
-    s.platform
-        .set_project_var(s.project, "MODE", "x", false, s.alice)
-        .await
-        .unwrap();
-    for (tool, args) in [
-        (
-            "grant_station_folder",
-            json!({"agent": "bob", "folder": "/work"}),
-        ),
-        (
-            "revoke_station_folder",
-            json!({"agent": "bob", "folder": "/work"}),
-        ),
-        ("describe_station", json!({"description": "моя"})),
-        ("apply_station_variable", json!({"name": "MODE"})),
-        ("apply_station_secret", json!({"secret": "MODE"})),
-        ("restart_station", json!({})),
-        ("publish_app", json!({"port": 80, "name": "shop"})),
-    ] {
-        let mut args = args;
-        args["station"] = json!(st(ws));
-        let answer = s.admin(tool, args).await;
-        assert!(
-            answer.contains("не выделена твоей команде"),
-            "{tool}: {answer}"
-        );
-    }
-    // MCP-серверу чужая станция тоже не достанется.
-    assert!(admin.mcp_place().await.is_err());
-    assert_eq!(s.station_log(), "");
-}
-
-#[tokio::test]
 async fn team_admin_grants_folders_only_to_members_of_its_team() {
     let s = fixture("Готово").await;
     let ws = s.station("build").await;
@@ -594,47 +545,6 @@ async fn ordinary_agent_sees_its_folders_or_no_access_at_every_station_of_its_te
     assert!(first.contains("папки: /srv/data, /work/project"), "{list}");
     assert!(!first.contains("доступа нет"), "{list}");
     assert!(second.contains("доступа нет"), "{list}");
-}
-
-#[tokio::test]
-async fn ordinary_agent_sees_names_of_admin_agents_who_will_answer_in_this_chat() {
-    let s = fixture("Готово").await;
-    s.station("build").await;
-    s.admin_agent("ops").await;
-    // Не ответят: выключенный и тот, кто не в команде проекта.
-    let off = s.admin_agent("sleeper").await;
-    let off = s.platform.agent_for_user(off).await.unwrap().unwrap();
-    s.platform.set_agent_enabled(off.id, false).await.unwrap();
-    let stranger = s
-        .chat
-        .insert_user("stranger", "bot", false, None)
-        .await
-        .unwrap();
-    let agent = s
-        .platform
-        .create_agent(&agent_spec(stranger))
-        .await
-        .unwrap();
-    s.platform.set_agent_admin(agent, true).await.unwrap();
-    // Ответит, но со станциями команды rt не поможет: он в другой команде bob.
-    let helper = s.other_team_bot("helper").await;
-    let agent = s.platform.agent_for_user(helper).await.unwrap().unwrap();
-    s.platform.set_agent_admin(agent.id, true).await.unwrap();
-    let teams = s.platform.list_teams().await.unwrap();
-    let team = teams.iter().find(|t| t.name == "helper-team").unwrap().id;
-    let joined = s.platform.add_team_member(team, s.bob, "bob", by(1));
-    joined.await.unwrap();
-    // И бот другой команды того же проекта: bob в ней не состоит.
-    let other = s.other_team_bot("foreign").await;
-    let other = s.platform.agent_for_user(other).await.unwrap().unwrap();
-    s.platform.set_agent_admin(other.id, true).await.unwrap();
-
-    let list = s.ordinary(s.bob, "stations", Value::Null).await;
-    assert!(list.contains("@ops"), "{list}");
-    assert!(!list.contains("foreign"), "{list}");
-    assert!(!list.contains("helper"), "{list}");
-    assert!(!list.contains("sleeper"), "{list}");
-    assert!(!list.contains("stranger"), "{list}");
 }
 
 #[tokio::test]

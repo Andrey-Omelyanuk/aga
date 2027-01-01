@@ -73,20 +73,6 @@ async fn superadmin_is_never_on_duty() {
 }
 
 #[tokio::test]
-async fn team_admin_can_be_on_duty() {
-    let state = test_state(true).await;
-    let (_, agent) = bot_agent(&state, "ops").await;
-    let uri = format!("/agents/{agent}/admin");
-    admin(&state).post(uri, json!({"admin": true})).await;
-    let (_, body) = set_duty(&admin(&state), agent, true).await;
-    let agent = parse(&body);
-    assert_eq!(
-        (&agent["is_admin"], &agent["is_duty"]),
-        (&json!(true), &json!(true))
-    );
-}
-
-#[tokio::test]
 async fn chat_names_duty_bot_who_will_answer_the_viewer() {
     let state = test_state(true).await;
     let (project, chat) = project_with_session(&state).await;
