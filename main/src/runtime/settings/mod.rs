@@ -36,7 +36,7 @@ use crate::chat::{is_common_address, Chat, ChatUser, Pass, USER_BOT, USER_HUMAN}
 use crate::git_host::public_url;
 use crate::platform::{
     valid_env_name, AgentDef, AgentSpec, CapabilityKind, LlmConnection, LlmConnectionSpec,
-    McpServer, McpServerSpec, Project,
+    McpServer, McpServerSpec, Project, Team,
 };
 use crate::workstation::{str_arg, Reply};
 
@@ -415,7 +415,32 @@ impl Call<'_> {
         if self.flag("git") == Some(true) {
             self.create_git(id).await?;
         }
+        let ready = self.readiness(&team).await?;
+        self.done.push(ready);
         Ok(())
+    }
+
+    /// С кем человек продолжит в проекте команды и чего ей для работы не хватает.
+    async fn readiness(&self, team: &Team) -> Result<String, BoxError> {
+        let runtime = &self.stations.runtime;
+        let mut admins = Vec::new();
+        for agent in runtime.platform.list_admin_agents().await? {
+            if team.members.contains(&agent.user_id) {
+                let name = runtime.chat_store.user_name(agent.user_id).await?;
+                admins.push(format!("@{name}"));
+            }
+        }
+        let stations = runtime.chat_store.list_workstations().await?;
+        let has_station = stations.iter().any(|ws| ws.team_id == Some(team.id));
+        let admins = match admins.is_empty() {
+            true => "Админа у команды нет: назначь его.".to_string(),
+            false => format!("Админ команды — {}.", admins.join(", ")),
+        };
+        let station = match has_station {
+            true => "",
+            false => " Станции у команды нет: выдели её.",
+        };
+        Ok(format!("{admins}{station}"))
     }
 
     async fn create_git(&mut self, project: i64) -> Result<(), BoxError> {
@@ -565,7 +590,13 @@ impl Call<'_> {
         let body = json!({ "value": value });
         let saved = self.core.send(Method::PUT, &path, body).await?;
         let notice = self.notice(&saved);
-        let saved = format!("{name} проекта «{}» задана. {notice}", project.name);
+        let saved = match kind {
+            "env" => format!(
+                "Переменная {name} проекта «{}» задана. {notice}",
+                project.name
+            ),
+            _ => format!("Секрет {name} проекта «{}» задан. {notice}", project.name),
+        };
         self.done.push(saved);
         Ok(())
     }

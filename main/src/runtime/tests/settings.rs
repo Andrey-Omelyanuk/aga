@@ -191,6 +191,23 @@ async fn superadmin_creates_project_with_team() {
 }
 
 #[tokio::test]
+async fn after_creating_project_superadmin_sees_team_admin_and_what_team_lacks() {
+    let d = quiet().await;
+    let args = json!({"name": "shop", "team": "rt"});
+    let done = d.done("create_project", args).await;
+    assert!(
+        done.contains("Админа у команды нет") && done.contains("Станции у команды нет"),
+        "{done}"
+    );
+    with_team_admin(&d).await;
+    d.p.stand.station("build").await;
+    let args = json!({"name": "blog", "team": "rt"});
+    let done = d.done("create_project", args).await;
+    assert!(done.contains("Админ команды — @alice"), "{done}");
+    assert!(!done.contains("нет"), "{done}");
+}
+
+#[tokio::test]
 async fn superadmin_renames_project() {
     let d = quiet().await;
     d.done("change_project", json!({"project": "rt", "name": "shop"}))
