@@ -654,7 +654,7 @@ async fn value_from_protected_field_is_stars_in_chat_and_trace() {
     d.give("sk-paid-key").await;
     let messages = d.p.stand.chat.list_messages(d.p.chat_id).await.unwrap();
     let answer = messages.iter().find(|m| m.parent_id == Some(question.id));
-    assert_eq!(answer.unwrap().body, "***");
+    assert_eq!(answer.unwrap().body, "`***`");
     // Ни в одной таблице, кроме самого подключения.
     assert_eq!(tables_with(&d, "sk-paid-key").await, ["llm_connections"]);
 }

@@ -70,7 +70,8 @@ pub const KIND_TEXT: &str = "text";
 pub const KIND_STEP: &str = "step";
 
 /// Что видно в чате вместо ключа или пароля, который человек ввёл в защищённое поле.
-pub const HIDDEN_ANSWER: &str = "***";
+/// Звёздочки — кодом: одни они в Markdown — горизонтальная черта.
+pub const HIDDEN_ANSWER: &str = "`***`";
 
 /// Вид пользователя: человек из Keycloak, бот (заведён админом прямо в aga,
 /// без своей учётки в Keycloak) или аноним-суперпользователь (без SSO).

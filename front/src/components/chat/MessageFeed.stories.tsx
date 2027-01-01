@@ -40,7 +40,7 @@ export const WantsSecret: Story = {
     messages: [
       msg(bob, 12, 'Подключи OpenRouter и задай секрет TOKEN проекта shop'),
       msg(coder, 11, 'Нужно значение секрета TOKEN проекта «shop». Введите его в поле под этим сообщением, а не в чат.'),
-      msg(bob, 10, '***'),
+      msg(bob, 10, '`***`'),
       msg(coder, 9, 'Нужен ключ к подключению «OpenRouter». Введите его в поле под этим сообщением, а не в чат.', {
         pending_question: true,
         wants_secret: true,

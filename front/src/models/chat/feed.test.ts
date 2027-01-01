@@ -109,4 +109,8 @@ describe('plainPreview', () => {
     expect(plainPreview('---\n```rust\nlet x = 1;\n```')).toBe('let x = 1;');
     expect(plainPreview('snake_case и 2 * 2')).toBe('snake_case и 2 * 2');
   });
+
+  it('звёздочки вместо ключа видны и в превью', () => {
+    expect(plainPreview('`***`')).toBe('***');
+  });
 });

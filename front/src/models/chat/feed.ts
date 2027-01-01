@@ -147,6 +147,7 @@ export function plainPreview(body: string): string {
   return line
     .replace(/^(#{1,6}|>|[-*+]|\d+\.)\s+/, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/(\*\*|__|~~|`)/g, '')
+    // Внутри кавычек кода разметки нет: `***` — это звёздочки.
+    .replace(/`([^`]*)`|\*\*|__|~~|`/g, '$1')
     .trim();
 }
