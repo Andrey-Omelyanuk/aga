@@ -86,8 +86,8 @@ pub(super) async fn cancel_plan(
     State(state): State<AppState>,
 ) -> Result<StatusCode, AppError> {
     let plan = state.platform.plan(id).await.found()?;
-    let project = visible_project(&state, plan.row.project_id, author.0).await?;
-    if !can_write_project(&state, project.id, author.0).await {
+    let project = visible_project(&state, plan.row.project_id, author.id).await?;
+    if !can_write_project(&state, project.id, author.id).await {
         return Err(StatusCode::FORBIDDEN.into());
     }
     refuse_frozen(&project)?;

@@ -36,6 +36,17 @@ impl ChatStore {
         .await
     }
 
+    /// Корневые чаты проекта, и архивные тоже: свежие — первыми.
+    pub async fn project_chats(&self, project_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
+        sqlx::query_as(&format!(
+            "{SELECT_CHAT} WHERE s.project_id = ? AND c.parent_id IS NULL \
+             ORDER BY c.updated_at DESC"
+        ))
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
     /// Дочерние чаты-нити, начатые в этом чате (прямые наследники).
     pub async fn list_threads(&self, parent_chat_id: i64) -> Result<Vec<Chat>, sqlx::Error> {
         sqlx::query_as(&format!(

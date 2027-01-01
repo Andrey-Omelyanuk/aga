@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::stations::RuntimeStations;
-use super::{resolve_agent, AgentRuntime, Consent, Job};
+use super::{resolve_agent, AgentRuntime, Consent, Given, Job};
 use crate::access::{agent_answers, duty_agent};
 use crate::agent::{Agent, AgentOutcome, Instructions, Step, StepSender, ThreadStarter};
 use crate::chat::{Message, NewMessage, USER_BOT};
@@ -104,12 +104,12 @@ impl AgentRuntime {
                 request_id,
                 question,
                 call,
+                secret,
             }) => {
                 let _ = poster.await;
                 // До вопроса в чате: ответ «да» не должен опередить запись.
                 if let Some(call) = call {
-                    let saved = self.trace_store.await_confirmation(&request_id, &call);
-                    if let Err(e) = saved.await {
+                    if let Err(e) = self.suspend(&request_id, &call, secret).await {
                         tracing::error!("runtime: вызов на согласование не записан: {e}");
                         return Err(format!("вопрос не записан: {e}"));
                     }
@@ -151,17 +151,38 @@ impl AgentRuntime {
         Ok(Some(text))
     }
 
-    /// Выполнить вызов, на который человек ответил согласием, — или не
-    /// выполнять. Итог — шагом в чате (его увидит и агент) и в трассе задачи,
+    /// Отложить вызов до ответа человека: согласия или (`secret`) значения.
+    async fn suspend(
+        &self,
+        request_id: &str,
+        call: &serde_json::Value,
+        secret: bool,
+    ) -> Result<(), sqlx::Error> {
+        let trace = &self.trace_store;
+        trace.await_confirmation(request_id, call).await?;
+        if secret {
+            trace.await_secret(request_id).await?;
+        }
+        Ok(())
+    }
+
+    /// Выполнить вызов, на который человек ответил согласием или дал ему
+    /// значение, — или не выполнять. Итог — шагом в чате (его увидит и агент) и в трассе задачи,
     /// которая спрашивала. Возвращает id шага.
     async fn settle(&self, job: &Job, consent: &Consent) -> Option<i64> {
         let name = consent.call["name"].as_str().unwrap_or_default();
         let arguments = &consent.call["arguments"];
-        let output = if consent.agreed {
-            let stations = self.superadmin_stations(job.caller());
-            stations.confirmed(name, arguments).await
-        } else {
-            "Не выполнено: суперпользователь не согласился, всё осталось на месте.".to_string()
+        let output = match &consent.given {
+            Given::Refused => {
+                "Не выполнено: суперпользователь не согласился, всё осталось на месте.".to_string()
+            }
+            Given::NoSecret => "Не выполнено: защищённое поле закрыли без значения, ничего не \
+                                изменилось."
+                .to_string(),
+            given => {
+                let stations = self.superadmin_stations(job.caller());
+                stations.confirmed(name, arguments, given).await
+            }
         };
         let trace =
             self.trace_store

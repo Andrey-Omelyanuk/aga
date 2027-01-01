@@ -8,6 +8,7 @@
 //! - `messages` — сообщения и нити;
 //! - `schedule` — задачи по расписанию: когда запускать, прогоны, отчёты;
 //! - `overview` — сводка списка чатов: последняя реплика, непрочитанное;
+//! - `passes` — пропуск суперадмина в API ядра;
 //! - `sessions` — сессии (чат проекта);
 //! - `stations` — станции: папки доступа, описание;
 //! - `commands` — команда чата (`#end`) и `@упоминания`;
@@ -27,6 +28,7 @@ pub mod files;
 mod members;
 mod messages;
 mod overview;
+mod passes;
 mod schedule;
 mod sessions;
 mod stations;
@@ -37,6 +39,7 @@ mod users;
 pub use commands::*;
 pub use files::{FileArea, FileEntry, Resolved, Upload};
 pub use overview::*;
+pub use passes::Pass;
 pub use schedule::*;
 pub use types::*;
 

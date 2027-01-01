@@ -51,7 +51,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::projects::{log, refuse_frozen, visible_project};
-use super::{can_write_project, Admin, AppError, AppState, Station, User};
+use super::{can_write_project, Admin, AppError, AppState, Author, Station, User};
 use crate::chat::NewMessage;
 use crate::platform::{Project, ProjectAction};
 
@@ -260,18 +260,18 @@ async fn change(
     name: &str,
     value: Option<&str>,
     is_secret: bool,
-    actor: i64,
+    author: &Author,
     by_agent: bool,
 ) -> Result<EnvChanged, AppError> {
     refuse_frozen(project)?;
-    if !is_secret && !can_write_project(state, project.id, actor).await {
+    if !is_secret && !can_write_project(state, project.id, author.id).await {
         let reason = "менять переменные проекта может только член его команды";
         return Err(AppError::Text(StatusCode::FORBIDDEN, reason.into()));
     }
     let store = &state.platform;
     if let Some(value) = value {
         store
-            .set_project_var(project.id, name, value, is_secret, actor)
+            .set_project_var(project.id, name, value, is_secret, author.actor().id)
             .await?;
     } else if !store
         .delete_project_var(project.id, name, is_secret)
@@ -286,9 +286,10 @@ async fn change(
         (true, false) => (ProjectAction::VariableSet, "переменные"),
         (false, false) => (ProjectAction::VariableDeleted, "переменные"),
     };
-    log(state, project.id, actor, action, name).await?;
+    log(state, project.id, author, action, name).await?;
     // Значение уже изменено: сбой оповещения правку не отменяет.
-    let notice = notify_admin_agents(state, project, actor, what, by_agent)
+    // Пишет в чат тот, чьи права: суперадмина в чатах проектов нет.
+    let notice = notify_admin_agents(state, project, author.id, what, by_agent)
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("оповещение агентов-админов: {e:?}");
@@ -300,53 +301,55 @@ async fn change(
 /// Правка из интерфейса.
 async fn change_from_web(
     state: &AppState,
-    user_id: i64,
+    author: &Author,
     project_id: i64,
     name: &str,
     value: Option<&str>,
     is_secret: bool,
 ) -> Result<Json<EnvChanged>, AppError> {
-    let project = visible_project(state, project_id, user_id).await?;
-    let changed = change(state, &project, name, value, is_secret, user_id, false);
+    let project = visible_project(state, project_id, author.id).await?;
+    let changed = change(state, &project, name, value, is_secret, author, false);
     Ok(Json(changed.await?))
 }
 
 /// Задать переменную проекта: член команды проекта.
 pub(super) async fn set_variable(
-    User(user): User,
+    author: Author,
     State(state): State<AppState>,
     Path((project, name)): Path<(i64, String)>,
     Json(payload): Json<ValueRequest>,
 ) -> Result<Json<EnvChanged>, AppError> {
-    change_from_web(&state, user, project, &name, Some(&payload.value), false).await
+    change_from_web(&state, &author, project, &name, Some(&payload.value), false).await
 }
 
 /// Удалить переменную проекта: член команды проекта.
 pub(super) async fn delete_variable(
-    User(user): User,
+    author: Author,
     State(state): State<AppState>,
     Path((project, name)): Path<(i64, String)>,
 ) -> Result<Json<EnvChanged>, AppError> {
-    change_from_web(&state, user, project, &name, None, false).await
+    change_from_web(&state, &author, project, &name, None, false).await
 }
 
 /// Задать секрет проекта: только админ, даже член команды — нет.
 pub(super) async fn set_secret(
-    Admin(admin): Admin,
+    _: Admin,
+    author: Author,
     State(state): State<AppState>,
     Path((project, name)): Path<(i64, String)>,
     Json(payload): Json<ValueRequest>,
 ) -> Result<Json<EnvChanged>, AppError> {
-    change_from_web(&state, admin, project, &name, Some(&payload.value), true).await
+    change_from_web(&state, &author, project, &name, Some(&payload.value), true).await
 }
 
 /// Удалить секрет проекта: только админ.
 pub(super) async fn delete_secret(
-    Admin(admin): Admin,
+    _: Admin,
+    author: Author,
     State(state): State<AppState>,
     Path((project, name)): Path<(i64, String)>,
 ) -> Result<Json<EnvChanged>, AppError> {
-    change_from_web(&state, admin, project, &name, None, true).await
+    change_from_web(&state, &author, project, &name, None, true).await
 }
 
 // === Станция: CLI `aga env` ===
@@ -375,7 +378,8 @@ pub(super) async fn station_set(
 ) -> Result<String, AppError> {
     let project = station.project(&state).await?;
     let value = Some(body.trim_end_matches('\n'));
-    change(&state, &project, &name, value, false, station.user_id, true).await?;
+    let author = Author::of(&state, station.user_id).await?;
+    change(&state, &project, &name, value, false, &author, true).await?;
     Ok(format!(
         "{name} задана; на станциях проекта она будет после перезапуска (restart_station)\n"
     ))
@@ -388,7 +392,8 @@ pub(super) async fn station_delete(
     Path(name): Path<String>,
 ) -> Result<String, AppError> {
     let project = station.project(&state).await?;
-    change(&state, &project, &name, None, false, station.user_id, true).await?;
+    let author = Author::of(&state, station.user_id).await?;
+    change(&state, &project, &name, None, false, &author, true).await?;
     Ok(format!(
         "{name} удалена; со станций проекта она уйдёт после перезапуска (restart_station)\n"
     ))

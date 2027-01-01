@@ -64,13 +64,15 @@ async fn check_mcp_spec(
     spec: &crate::platform::McpServerSpec,
     exclude_id: i64,
 ) -> Result<(), AppError> {
-    spec.validate().map_err(|_| StatusCode::BAD_REQUEST)?;
+    spec.validate()
+        .map_err(|reason| AppError::refuse(StatusCode::BAD_REQUEST, reason))?;
     if state
         .platform
         .mcp_server_name_taken(spec.name.trim(), exclude_id)
         .await?
     {
-        return Err(StatusCode::CONFLICT.into());
+        let reason = format!("имя «{}» уже занято другим MCP-сервером", spec.name.trim());
+        return Err(AppError::refuse(StatusCode::CONFLICT, reason));
     }
     Ok(())
 }

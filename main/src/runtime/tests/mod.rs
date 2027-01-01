@@ -18,6 +18,7 @@ mod external;
 mod live;
 mod plans;
 mod schedule;
+mod settings;
 mod stations;
 mod superadmin;
 mod talk;

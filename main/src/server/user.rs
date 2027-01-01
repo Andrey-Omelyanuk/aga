@@ -1,11 +1,17 @@
 //! Кто пришёл с запросом — параметром хендлера: тип параметра и есть проверка
 //! прав, без него пользователя не получить. Ставь его первым: отказ раньше
 //! разбора тела.
+//!
+//! Просьбу человека-админа может выполнять суперадмин кластера — с пропуском на один
+//! вызов (`chat/passes.rs`). Права проверяются у того, кто попросил: для `User`,
+//! `ActiveUser` и `Admin` пришёл он. Где важно, кто правит на самом деле, — в
+//! историях и отказах, которые касаются одного суперадмина, — хендлер берёт `Author`.
 
 use axum::{async_trait, extract::FromRequestParts, http::request::Parts, http::StatusCode};
 
 use super::{AppError, AppState, Found};
-use crate::platform::{Actor, Project};
+use crate::chat::Pass;
+use crate::platform::{Actor, Editor, Project};
 
 /// Вошедший пользователь (id): без SSO — аноним-суперпользователь, иначе —
 /// участник из токена. Недействительный токен — 401.
@@ -17,18 +23,55 @@ pub(super) struct ActiveUser(pub i64);
 /// Глобальный админ (суперпользователь чата: realm-роль `admin`, без SSO —
 /// аноним); не админ или деактивирован — 403. Настройки платформы меняет только
 /// он: подменой url LLM участник мог бы уводить контекст всех агентов.
-pub(super) struct Admin(pub i64);
+pub(super) struct Admin;
 
 /// Активный пользователь с именем для истории: имя фиксируется в момент правки,
 /// чтобы историю не исказили переименования.
-pub(super) struct Author(pub i64, pub String);
+pub(super) struct Author {
+    /// Чьи права: сам автор правки или тот, кто попросил о ней суперадмина.
+    pub id: i64,
+    name: String,
+    /// Суперадмин, который выполняет просьбу.
+    superadmin: Option<(i64, String)>,
+}
 
 impl Author {
-    pub fn actor(&self) -> Actor<'_> {
+    /// Пользователь `id`, который правит сам.
+    pub async fn of(state: &AppState, id: i64) -> Result<Self, AppError> {
+        Ok(Self {
+            id,
+            name: state.chat_store.user_name(id).await?,
+            superadmin: None,
+        })
+    }
+
+    /// Чьи права.
+    fn owner(&self) -> Actor<'_> {
         Actor {
-            id: self.0,
-            name: &self.1,
+            id: self.id,
+            name: &self.name,
         }
+    }
+
+    /// Кто правит.
+    pub fn actor(&self) -> Actor<'_> {
+        self.editor().actor
+    }
+
+    /// Кто правит и по чьей просьбе — для историй команды и проекта.
+    pub fn editor(&self) -> Editor<'_> {
+        match &self.superadmin {
+            None => self.owner().into(),
+            Some((id, name)) => Editor {
+                actor: Actor { id: *id, name },
+                asked_by: Some(self.owner()),
+            },
+        }
+    }
+
+    /// Суперадмин, если правит он.
+    pub fn superadmin(&self) -> Option<i64> {
+        self.superadmin.as_ref().map(|(id, _)| *id)
     }
 }
 
@@ -49,11 +92,25 @@ impl Station {
     }
 }
 
+/// Пропуск суперадмина в запросе.
+pub(super) async fn pass(
+    headers: &axum::http::HeaderMap,
+    state: &AppState,
+) -> Result<Option<Pass>, AppError> {
+    match crate::auth::bearer_token(headers) {
+        Some(token) => Ok(state.chat_store.pass(token.trim()).await?),
+        None => Ok(None),
+    }
+}
+
 #[async_trait]
 impl FromRequestParts<AppState> for User {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        if let Some(pass) = pass(&parts.headers, state).await? {
+            return Ok(Self(pass.asker_id));
+        }
         let verifier = state.sso_verifier.read().await;
         let id = crate::auth::resolve_user(
             &parts.headers,
@@ -88,7 +145,7 @@ impl FromRequestParts<AppState> for Admin {
         if !state.chat_store.is_super_user(id).await? {
             return Err(StatusCode::FORBIDDEN.into());
         }
-        Ok(Self(id))
+        Ok(Self)
     }
 }
 
@@ -98,7 +155,12 @@ impl FromRequestParts<AppState> for Author {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let ActiveUser(id) = ActiveUser::from_request_parts(parts, state).await?;
-        Ok(Self(id, state.chat_store.user_name(id).await?))
+        let mut author = Self::of(state, id).await?;
+        if let Some(pass) = pass(&parts.headers, state).await? {
+            let name = state.chat_store.user_name(pass.superadmin_id).await?;
+            author.superadmin = Some((pass.superadmin_id, name));
+        }
+        Ok(author)
     }
 }
 

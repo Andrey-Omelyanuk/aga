@@ -18,6 +18,7 @@ pub(super) fn text(reply: Reply) -> String {
     match reply {
         Reply::Text(text) => text,
         Reply::Confirm(question) => panic!("ждёт согласия: {question}"),
+        Reply::Secret(question) => panic!("ждёт ключа: {question}"),
     }
 }
 

@@ -25,14 +25,17 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+use super::agents::OWN_ROLE;
 use super::projects::{refuse_frozen, visible_project};
 use super::schedule::{scheduled_tasks, TaskView};
-use super::{can_write, can_write_project, ActiveUser, Admin, AppError, AppState, Found, User};
+use super::{
+    can_write, can_write_project, ActiveUser, Admin, AppError, AppState, Author, Found, User,
+};
 use crate::access::{can_read, read_only, ReadOnly};
 use crate::auth::hash_password;
 use crate::chat::{
     parse_command, Chat, ChatCommand, ChatUser, LastMessage, Message, NewMessage, SessionError,
-    USER_HUMAN,
+    HIDDEN_ANSWER, USER_HUMAN,
 };
 
 // === Модель чата ===
@@ -62,7 +65,8 @@ async fn sync_sso_users(state: &AppState) {
 pub(super) fn login_name(name: &str) -> Result<&str, AppError> {
     let name = name.trim();
     if name.is_empty() || name.contains(char::is_whitespace) {
-        return Err(StatusCode::BAD_REQUEST.into());
+        let reason = "имя пустое или с пробелами: `@имя` с ними не набрать";
+        return Err(AppError::refuse(StatusCode::BAD_REQUEST, reason));
     }
     Ok(name)
 }
@@ -103,7 +107,8 @@ pub(super) async fn create_local_user(
 ) -> Result<Json<ChatUser>, AppError> {
     let name = login_name(&payload.name)?;
     if payload.password.is_empty() {
-        return Err(StatusCode::BAD_REQUEST.into());
+        let reason = "пароль пустой";
+        return Err(AppError::refuse(StatusCode::BAD_REQUEST, reason));
     }
     sync_sso_users(&state).await;
     let hash = hash_password(&payload.password);
@@ -129,7 +134,8 @@ pub(super) async fn set_user_password(
 ) -> Result<Json<ChatUser>, AppError> {
     let user = state.chat_store.get_user(id).await.found()?;
     if user.kind != USER_HUMAN || payload.password.is_empty() {
-        return Err(StatusCode::BAD_REQUEST.into());
+        let reason = "пароль пустой или это не человек: у ботов входа нет";
+        return Err(AppError::refuse(StatusCode::BAD_REQUEST, reason));
     }
     let hash = hash_password(&payload.password);
     state.chat_store.set_user_password(id, &hash).await?;
@@ -146,16 +152,20 @@ pub struct SetActiveRequest {
 /// не пишет, и его агент молчит. Нет пользователя — 404. Себя админ не
 /// деактивирует (409): вернуть обратно он бы уже не смог.
 pub(super) async fn set_user_active(
-    Admin(me): Admin,
+    _: Admin,
+    author: Author,
     Path(id): Path<i64>,
     State(state): State<AppState>,
     Json(payload): Json<SetActiveRequest>,
 ) -> Result<Json<ChatUser>, AppError> {
-    if me == id && !payload.active {
+    if author.id == id && !payload.active {
         return Err(AppError::Text(
             StatusCode::CONFLICT,
             "себя деактивировать нельзя: это делает другой админ".into(),
         ));
+    }
+    if author.superadmin() == Some(id) {
+        return Err(AppError::refuse(StatusCode::CONFLICT, OWN_ROLE));
     }
     let changed = state.chat_store.set_user_active(id, payload.active);
     changed.await.found()?;
@@ -290,10 +300,11 @@ pub(super) async fn list_chats(
     ))
 }
 
-/// Что сейчас происходит в чатах: открытые вопросы агентов (чат, сообщение) и
-/// идущие прогоны (чат, пользователь агента).
+/// Что сейчас происходит в чатах: открытые вопросы агентов (чат, сообщение), из них
+/// — ждущие ключа или пароля, и идущие прогоны (чат, пользователь агента).
 struct Activity {
     pending: Vec<(i64, i64)>,
+    secrets: Vec<i64>,
     working: Vec<(i64, ChatUser)>,
 }
 
@@ -307,6 +318,7 @@ impl Activity {
         }
         Ok(Self {
             pending: state.trace_store.pending_questions().await?,
+            secrets: state.trace_store.questions_for_secret().await?,
             working,
         })
     }
@@ -367,6 +379,9 @@ struct MessageView {
     /// Вопрос агента, который ещё ждёт ответа.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pending_question: bool,
+    /// Ответ на него — ключ или пароль: его вводят в защищённое поле.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    wants_secret: bool,
 }
 
 pub(super) async fn get_chat(
@@ -408,6 +423,7 @@ async fn chat_detail(
             .into_iter()
             .map(|message| MessageView {
                 pending_question: activity.pending.iter().any(|(_, q)| *q == message.id),
+                wants_secret: activity.secrets.contains(&message.id),
                 message,
             })
             .collect(),
@@ -647,6 +663,46 @@ pub(super) async fn send_message(
             .publish_lifecycle(&state.chat_store, "session_archived", chat_id)
             .await;
     }
+    Ok(Json(SendMessageResponse { message }))
+}
+
+#[derive(Deserialize)]
+pub struct SecretRequest {
+    pub value: String,
+}
+
+/// Ответить на вопрос суперадмина ключом или паролем: значение ждёт рантайм, а в
+/// чате вместо него — `***` (`trace/human.rs`). Вопрос закрыт или спрашивал не
+/// ключ — 409.
+pub(super) async fn answer_with_secret(
+    User(user_id): User,
+    Path(question): Path<i64>,
+    State(state): State<AppState>,
+    Json(payload): Json<SecretRequest>,
+) -> Result<Json<SendMessageResponse>, AppError> {
+    let message = state.chat_store.get_message(question).await.found()?;
+    visible_chat(&state, message.chat_id, user_id).await?;
+    if !can_write(&state, message.chat_id, user_id).await {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    // Перевод строки в конце — след вставки, а пробел может быть частью пароля.
+    let value = payload.value.trim_matches(['\r', '\n']);
+    if value.trim().is_empty() {
+        let reason = "значение пустое";
+        return Err(AppError::refuse(StatusCode::BAD_REQUEST, reason));
+    }
+    if !state.trace_store.give_secret(question, value).await? {
+        let reason = "этот вопрос уже закрыт";
+        return Err(AppError::refuse(StatusCode::CONFLICT, reason));
+    }
+    let answer = NewMessage {
+        parent_id: Some(question),
+        ..HIDDEN_ANSWER.into()
+    };
+    let chats = &state.chat_store;
+    let sent = chats.send_message(message.chat_id, user_id, answer).await?;
+    let message = sent.ok_or(StatusCode::BAD_REQUEST)?;
+    state.centrifuge.publish_message(chats, &message).await;
     Ok(Json(SendMessageResponse { message }))
 }
 

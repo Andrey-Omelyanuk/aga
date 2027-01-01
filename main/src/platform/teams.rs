@@ -4,10 +4,12 @@
 //! несколько команд (`project_teams`), команда ведёт много проектов. Бот
 //! отвечает только членам своих команд (`access::agent_answers`). Создаёт команду только
 //! глобальный админ — он становится её членом (`POST /teams`, участник — 403,
-//! пустое имя — 400, занятое — 409). Состав (`POST /teams/:id/members`, `DELETE
+//! пустое имя — 400, занятое — 409); создаёт суперадмин по просьбе админа — членом
+//! становится попросивший. Состав (`POST /teams/:id/members`, `DELETE
 //! /teams/:id/members/:user_id`) тоже меняет только глобальный админ (403);
 //! смены роли нет. Каждое добавление и удаление (и создатель при создании)
-//! пишется в `team_history` — кто, когда, кого, имена снимком; `GET
+//! пишется в `team_history` — кто, когда, кого, имена снимком, а у правок
+//! суперадмина ещё и кто попросил (`team_history_askers`, `Editor`); `GET
 //! /teams/:id/history` видит любой участник; проекты команды в историю не
 //! пишутся. Проект создаётся сразу с командой (`POST /projects` с `team_id`;
 //! нет/неизвестная — 400), в которой состоит автор (глобальному админу — любая;
@@ -24,12 +26,36 @@ pub struct Actor<'a> {
     pub name: &'a str,
 }
 
+/// Правка команды или проекта: кто её сделал и, если это суперадмин кластера, по
+/// чьей просьбе.
+#[derive(Debug, Clone, Copy)]
+pub struct Editor<'a> {
+    pub actor: Actor<'a>,
+    pub asked_by: Option<Actor<'a>>,
+}
+
+impl<'a> From<Actor<'a>> for Editor<'a> {
+    fn from(actor: Actor<'a>) -> Self {
+        Self {
+            actor,
+            asked_by: None,
+        }
+    }
+}
+
 impl PlatformStore {
     // === Команды: члены без ролей, история состава ===
 
     /// Создать команду; создатель становится её членом (и первой записью
-    /// истории — «добавил себя»).
-    pub async fn create_team(&self, name: &str, creator: Actor<'_>) -> Result<i64, sqlx::Error> {
+    /// истории — «добавил себя»). Создал суперадмин — в ней тот, кто попросил:
+    /// суперадмин в командах не работает.
+    pub async fn create_team(
+        &self,
+        name: &str,
+        by: impl Into<Editor<'_>>,
+    ) -> Result<i64, sqlx::Error> {
+        let by = by.into();
+        let member = by.asked_by.unwrap_or(by.actor);
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query("INSERT INTO teams (name) VALUES (?)")
             .bind(name)
@@ -38,18 +64,10 @@ impl PlatformStore {
         let id = result.last_insert_rowid();
         sqlx::query("INSERT INTO team_members (team_id, user_id) VALUES (?, ?)")
             .bind(id)
-            .bind(creator.id)
+            .bind(member.id)
             .execute(&mut *tx)
             .await?;
-        log(
-            &mut tx,
-            id,
-            TeamAction::Added,
-            creator.id,
-            creator.name,
-            creator,
-        )
-        .await?;
+        log(&mut tx, id, TeamAction::Added, member, by).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -131,8 +149,12 @@ impl PlatformStore {
         team_id: i64,
         user_id: i64,
         user_name: &str,
-        actor: Actor<'_>,
+        by: impl Into<Editor<'_>>,
     ) -> Result<(), TeamError> {
+        let member = Actor {
+            id: user_id,
+            name: user_name,
+        };
         if self.get_team(team_id).await?.is_none() {
             return Err(TeamError::NotFound);
         }
@@ -146,15 +168,7 @@ impl PlatformStore {
         if result.rows_affected() == 0 {
             return Err(TeamError::AlreadyMember);
         }
-        log(
-            &mut tx,
-            team_id,
-            TeamAction::Added,
-            user_id,
-            user_name,
-            actor,
-        )
-        .await?;
+        log(&mut tx, team_id, TeamAction::Added, member, by.into()).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -165,8 +179,12 @@ impl PlatformStore {
         team_id: i64,
         user_id: i64,
         user_name: &str,
-        actor: Actor<'_>,
+        by: impl Into<Editor<'_>>,
     ) -> Result<(), TeamError> {
+        let member = Actor {
+            id: user_id,
+            name: user_name,
+        };
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query("DELETE FROM team_members WHERE team_id = ? AND user_id = ?")
             .bind(team_id)
@@ -176,25 +194,21 @@ impl PlatformStore {
         if result.rows_affected() == 0 {
             return Err(TeamError::NotFound);
         }
-        log(
-            &mut tx,
-            team_id,
-            TeamAction::Removed,
-            user_id,
-            user_name,
-            actor,
-        )
-        .await?;
+        log(&mut tx, team_id, TeamAction::Removed, member, by.into()).await?;
         tx.commit().await?;
         Ok(())
     }
 
     /// История состава команды по порядку: кто, когда и кого добавил или убрал.
     pub async fn team_history(&self, team_id: i64) -> Result<Vec<TeamHistoryEntry>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM team_history WHERE team_id = ? ORDER BY id")
-            .bind(team_id)
-            .fetch_all(&self.pool)
-            .await
+        sqlx::query_as(
+            "SELECT h.*, a.asked_by_name FROM team_history h \
+             LEFT JOIN team_history_askers a ON a.entry_id = h.id \
+             WHERE h.team_id = ? ORDER BY h.id",
+        )
+        .bind(team_id)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Проекты, которые ведёт команда.
@@ -212,21 +226,27 @@ async fn log(
     tx: &mut sqlx::SqliteConnection,
     team_id: i64,
     action: TeamAction,
-    user_id: i64,
-    user_name: &str,
-    actor: Actor<'_>,
+    member: Actor<'_>,
+    by: Editor<'_>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let entry = sqlx::query(
         "INSERT INTO team_history (team_id, action, user_id, user_name, actor_id, actor_name)
          VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(team_id)
     .bind(action)
-    .bind(user_id)
-    .bind(user_name)
-    .bind(actor.id)
-    .bind(actor.name)
-    .execute(tx)
+    .bind(member.id)
+    .bind(member.name)
+    .bind(by.actor.id)
+    .bind(by.actor.name)
+    .execute(&mut *tx)
     .await?;
+    if let Some(asker) = by.asked_by {
+        sqlx::query("INSERT INTO team_history_askers (entry_id, asked_by_name) VALUES (?, ?)")
+            .bind(entry.last_insert_rowid())
+            .bind(asker.name)
+            .execute(tx)
+            .await?;
+    }
     Ok(())
 }

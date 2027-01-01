@@ -108,7 +108,7 @@ pub(super) fn number(value: &Value) -> Option<i64> {
 }
 
 /// Список из вызова, где каждое значение разобрано `parse`; не передан — пустой.
-fn list<T>(
+pub(super) fn list<T>(
     args: &Value,
     name: &str,
     what: &str,
@@ -126,7 +126,7 @@ fn list<T>(
 }
 
 /// Непустой текст пункта.
-fn text(value: &Value) -> Option<String> {
+pub(super) fn text(value: &Value) -> Option<String> {
     let text = value.as_str()?.trim();
     (!text.is_empty()).then(|| text.to_string())
 }

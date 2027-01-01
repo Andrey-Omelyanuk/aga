@@ -117,9 +117,11 @@ pub enum AgentOutcome {
     Question {
         request_id: String,
         question: String,
-        /// Вызов инструмента, который ждёт согласия (`Reply::Confirm`):
-        /// `{"name", "arguments"}`. None — обычный вопрос.
+        /// Вызов инструмента, который ждёт ответа (`Reply::Confirm`,
+        /// `Reply::Secret`): `{"name", "arguments"}`. None — обычный вопрос.
         call: Option<serde_json::Value>,
+        /// Вызову нужно не согласие, а ключ или пароль.
+        secret: bool,
     },
     /// Прогон остановлен до следующего шага (`keep_going` ответил «нет»):
     /// текущий шаг доделан, нового нет, ответа в чат нет — задача `stopped`.
@@ -196,10 +198,15 @@ enum Acted {
     /// Результат — модели.
     Output(String),
     /// Вопрос человеку: он завершает прогон.
-    Ask {
-        question: String,
-        call: Option<serde_json::Value>,
-    },
+    Ask(Question),
+}
+
+/// Вопрос человеку и вызов инструмента, который ждёт ответа
+/// (`AgentOutcome::Question`).
+struct Question {
+    text: String,
+    call: Option<serde_json::Value>,
+    secret: bool,
 }
 
 impl Agent {
@@ -384,9 +391,7 @@ impl Agent {
                 let output = match call.action {
                     Ok(action) => match self.act(&turn, action, &mut mcp).await? {
                         Acted::Output(output) => output,
-                        Acted::Ask { question, call } => {
-                            return self.ask_human(&turn, question, call).await
-                        }
+                        Acted::Ask(question) => return self.ask_human(&turn, question).await,
                     },
                     Err(error) => {
                         turn.log("error", &error).await?;
@@ -476,26 +481,24 @@ impl Agent {
                 }
             }
             Action::Station { name, arguments } => {
-                match self.station_tool(turn, &name, &arguments).await? {
-                    Reply::Text(output) => output,
-                    Reply::Confirm(question) => {
-                        let call = serde_json::json!({"name": name, "arguments": arguments});
-                        return Ok(Acted::Ask {
-                            question,
-                            call: Some(call),
-                        });
-                    }
-                }
+                let (text, secret) = match self.station_tool(turn, &name, &arguments).await? {
+                    Reply::Text(output) => return Ok(Acted::Output(output)),
+                    Reply::Confirm(question) => (question, false),
+                    Reply::Secret(question) => (question, true),
+                };
+                let call = Some(serde_json::json!({"name": name, "arguments": arguments}));
+                return Ok(Acted::Ask(Question { text, call, secret }));
             }
             Action::Mcp { tool, arguments } => self.mcp_call(turn, mcp, tool, arguments).await?,
             Action::StartThread { title, message } => {
                 self.start_thread(turn, title, message).await?
             }
-            Action::AskHuman(question) => {
-                return Ok(Acted::Ask {
-                    question,
+            Action::AskHuman(text) => {
+                return Ok(Acted::Ask(Question {
+                    text,
                     call: None,
-                })
+                    secret: false,
+                }))
             }
         };
         Ok(Acted::Output(output))
@@ -550,14 +553,14 @@ impl Agent {
         (calls, note)
     }
 
-    /// Вопрос человеку: запрос в БД, задача — `waiting_human`. `call` — вызов
-    /// инструмента, который ждёт согласия.
+    /// Вопрос человеку: запрос в БД, задача — `waiting_human`.
     async fn ask_human(
         &self,
         turn: &Turn<'_>,
-        question: String,
-        call: Option<serde_json::Value>,
+        question: Question,
     ) -> Result<AgentOutcome, BoxError> {
+        let Question { text, call, secret } = question;
+        let question = text;
         let (trace, task_id) = (turn.trace, turn.task_id);
         let request_id = trace.create_human_request(task_id, &question).await?;
         trace
@@ -574,6 +577,7 @@ impl Agent {
             request_id,
             question,
             call,
+            secret,
         })
     }
 

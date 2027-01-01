@@ -47,15 +47,17 @@ impl From<crate::platform::LlmConnection> for LlmConnectionView {
 }
 
 /// Параметры генерации в допустимых пределах: ответ до 1 000 000 токенов,
-/// температура 0..=2 — иначе 400.
-fn check(spec: &LlmConnectionSpec) -> Result<(), StatusCode> {
-    let tokens_ok = spec.max_tokens.is_none_or(|t| (1..=1_000_000).contains(&t));
-    let temperature_ok = spec.temperature.is_none_or(|t| (0.0..=2.0).contains(&t));
-    if tokens_ok && temperature_ok {
-        Ok(())
-    } else {
-        Err(StatusCode::BAD_REQUEST)
+/// температура 0..=2 — иначе 400. Имя занято другим подключением (не `id`) — 409:
+/// по имени их выбирают и суперадмин, и человек в списке.
+async fn check(state: &AppState, spec: &LlmConnectionSpec, id: i64) -> Result<(), AppError> {
+    let filled = spec.validate();
+    filled.map_err(|reason| AppError::refuse(StatusCode::BAD_REQUEST, reason))?;
+    let all = state.platform.list_llm_connections().await?;
+    if all.iter().any(|c| c.name == spec.name && c.id != id) {
+        let reason = format!("имя «{}» уже занято другим подключением", spec.name);
+        return Err(AppError::refuse(StatusCode::CONFLICT, reason));
     }
+    Ok(())
 }
 
 /// Выбор подключения на странице «LLM» — дефолтного или для голоса: id или null
@@ -86,7 +88,7 @@ pub(super) async fn create_llm_connection(
     State(state): State<AppState>,
     Json(mut spec): Json<LlmConnectionSpec>,
 ) -> Result<Json<LlmConnectionView>, AppError> {
-    check(&spec)?;
+    check(&state, &spec, 0).await?;
     spec.api_key = new_secret(spec.api_key);
     let id = state.platform.create_llm_connection(&spec).await?;
     Ok(Json(view(&state, id).await?))
@@ -117,7 +119,7 @@ pub(super) async fn update_llm_connection(
     State(state): State<AppState>,
     Json(mut spec): Json<LlmConnectionSpec>,
 ) -> Result<Json<LlmConnectionView>, AppError> {
-    check(&spec)?;
+    check(&state, &spec, id).await?;
     let old = state.platform.get_llm_connection(id).await.found()?;
     spec.api_key = merge_secret(spec.api_key, old.api_key);
     state.platform.update_llm_connection(id, &spec).await?;

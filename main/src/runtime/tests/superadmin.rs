@@ -88,7 +88,7 @@ impl Private {
     }
 
     /// Команда `name` с одним членом — ботом-админом команды.
-    async fn team_of(&self, name: &str) -> (i64, i64) {
+    pub(super) async fn team_of(&self, name: &str) -> (i64, i64) {
         let admin = self.stand.chat.create_bot(&format!("{name}-ops")).await;
         let admin = admin.unwrap();
         let team = self.stand.platform.create_team(name, by(admin)).await;
@@ -102,7 +102,7 @@ impl Private {
         serde_json::from_str(&applied.unwrap()).unwrap()
     }
 
-    async fn last(&self) -> Message {
+    pub(super) async fn last(&self) -> Message {
         let messages = self.stand.chat.list_messages(self.chat_id).await;
         messages.unwrap().pop().unwrap()
     }

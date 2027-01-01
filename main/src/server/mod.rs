@@ -43,7 +43,7 @@ use axum::{
     extract::{DefaultBodyLimit, State},
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
-        HeaderValue, Method, StatusCode,
+        HeaderValue, Method,
     },
     response::Response,
     routing::{delete, get, patch, post, put},
@@ -81,7 +81,7 @@ mod user;
 mod workstations;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use error::{AppError, Found};
 use user::{ActiveUser, Admin, Author, Station, User};
@@ -356,6 +356,8 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/messages/:id/thread", post(chat::start_message_thread))
         .route("/messages/:id/voice", get(narration::message_voice))
+        // Ключ или пароль, который спросил суперадмин, — мимо текста чата.
+        .route("/messages/:id/secret", post(chat::answer_with_secret))
         .route(
             "/messages/:id/to-parent",
             post(chat::post_message_to_parent),
@@ -390,13 +392,14 @@ pub fn create_router(state: AppState) -> Router {
 /// Гейт аутентификации всех непубличных роутов: при включённом SSO запрос
 /// без действительного токена получает 401 ещё до хендлера. Хендлеры всё равно
 /// берут пользователя и его права параметром (`user`);
-/// гейт лишь не даёт новому роуту остаться открытым по забывчивости.
+/// гейт лишь не даёт новому роуту остаться открытым по забывчивости. Пропуск
+/// суперадмина (`user`) — тоже действительный токен.
 async fn require_token(
     State(state): State<AppState>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
-) -> Result<Response, StatusCode> {
-    {
+) -> Result<Response, AppError> {
+    if user::pass(request.headers(), &state).await?.is_none() {
         let verifier = state.sso_verifier.read().await;
         auth::check_token(
             request.headers(),

@@ -88,6 +88,25 @@ pub struct CreateTeamRequest {
     pub name: String,
 }
 
+/// Имя команды из запроса: пустое — 400, занятое — 409. `current` — прежнее имя
+/// этой же команды.
+async fn team_name<'a>(
+    state: &AppState,
+    name: &'a str,
+    current: Option<&str>,
+) -> Result<&'a str, AppError> {
+    let name = name.trim();
+    if name.is_empty() {
+        let reason = "имя команды пустое";
+        return Err(AppError::refuse(StatusCode::BAD_REQUEST, reason));
+    }
+    if current != Some(name) && state.platform.team_name_taken(name).await? {
+        let reason = format!("имя «{name}» уже занято другой командой");
+        return Err(AppError::refuse(StatusCode::CONFLICT, reason));
+    }
+    Ok(name)
+}
+
 /// Создать команду: только глобальный админ (участник — 403), он становится
 /// её членом. Пустое имя — 400, занятое — 409.
 pub(super) async fn create_team(
@@ -96,14 +115,8 @@ pub(super) async fn create_team(
     State(state): State<AppState>,
     Json(payload): Json<CreateTeamRequest>,
 ) -> Result<Json<TeamView>, AppError> {
-    let name = payload.name.trim();
-    if name.is_empty() {
-        return Err(StatusCode::BAD_REQUEST.into());
-    }
-    if state.platform.team_name_taken(name).await? {
-        return Err(StatusCode::CONFLICT.into());
-    }
-    let id = state.platform.create_team(name, admin.actor()).await?;
+    let name = team_name(&state, &payload.name, None).await?;
+    let id = state.platform.create_team(name, admin.editor()).await?;
     team_view(&state, id).await
 }
 
@@ -121,13 +134,7 @@ pub(super) async fn rename_team(
     Json(payload): Json<RenameTeamRequest>,
 ) -> Result<Json<TeamView>, AppError> {
     let team = state.platform.get_team(id).await.found()?;
-    let name = payload.name.trim();
-    if name.is_empty() {
-        return Err(StatusCode::BAD_REQUEST.into());
-    }
-    if name != team.name && state.platform.team_name_taken(name).await? {
-        return Err(StatusCode::CONFLICT.into());
-    }
+    let name = team_name(&state, &payload.name, Some(&team.name)).await?;
     state.platform.rename_team(id, name).await?;
     team_view(&state, id).await
 }
@@ -151,7 +158,7 @@ pub(super) async fn add_team_member(
     };
     state
         .platform
-        .add_team_member(id, user.id, &user.name, admin.actor())
+        .add_team_member(id, user.id, &user.name, admin.editor())
         .await?;
     team_view(&state, id).await
 }
@@ -167,7 +174,7 @@ pub(super) async fn remove_team_member(
     let removed_name = state.chat_store.user_name(user_id).await?;
     state
         .platform
-        .remove_team_member(id, user_id, &removed_name, admin.actor())
+        .remove_team_member(id, user_id, &removed_name, admin.editor())
         .await?;
     team_view(&state, id).await
 }

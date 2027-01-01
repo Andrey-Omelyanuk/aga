@@ -200,6 +200,16 @@ CREATE TABLE IF NOT EXISTS station_tokens (
     expires_at DATETIME NOT NULL
 );
 
+-- Пропуск суперадмина в API ядра на время одного вызова инструмента
+-- (chat/passes.rs): правка идёт с правами того, кто попросил. Отдельно от доступа
+-- команд: тот есть в оболочке кластера, и модель удаляла бы им без согласия.
+CREATE TABLE IF NOT EXISTS superadmin_passes (
+    token TEXT PRIMARY KEY,
+    asker_id INTEGER NOT NULL REFERENCES chat_users(id),
+    superadmin_id INTEGER NOT NULL REFERENCES chat_users(id),
+    expires_at DATETIME NOT NULL
+);
+
 -- === Файлы (chat/files.rs) ===
 -- Байты — в хранилище по ключу `<секрет области>/<секрет файла>`.
 
@@ -288,6 +298,17 @@ CREATE TABLE IF NOT EXISTS team_history (
     actor_id INTEGER NOT NULL,
     actor_name TEXT NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Кто попросил суперадмина о правке. Таблицами, а не колонками историй: их старая
+-- БД получит без сброса стенда.
+CREATE TABLE IF NOT EXISTS team_history_askers (
+    entry_id INTEGER PRIMARY KEY REFERENCES team_history(id) ON DELETE CASCADE,
+    asked_by_name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_history_askers (
+    entry_id INTEGER PRIMARY KEY REFERENCES project_history(id) ON DELETE CASCADE,
+    asked_by_name TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -540,6 +561,13 @@ CREATE TABLE IF NOT EXISTS human_requests (
 CREATE TABLE IF NOT EXISTS confirmations (
     request_id TEXT PRIMARY KEY REFERENCES human_requests(id) ON DELETE CASCADE,
     tool_call TEXT NOT NULL
+);
+
+-- Вызовы, которым нужен ключ или пароль: человек вводит его в защищённое поле под
+-- вопросом, а не в чат. Значение лежит здесь, пока рантайм его не заберёт.
+CREATE TABLE IF NOT EXISTS secret_requests (
+    request_id TEXT PRIMARY KEY REFERENCES human_requests(id) ON DELETE CASCADE,
+    value TEXT
 );
 
 -- Идущие прогоны: по ним чат показывает, кто сейчас работает.

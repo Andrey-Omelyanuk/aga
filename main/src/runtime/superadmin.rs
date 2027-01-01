@@ -1,5 +1,6 @@
 //! Инструменты суперадмина кластера: оболочка, станции, оригиналы проектов и
-//! удаление данных.
+//! удаление данных. Команды, проекты, ботов и прочие настройки aga он ведёт
+//! инструментами из `settings/`.
 //!
 //! Команды идут в `shell`: `cluster` — под-оболочка `aga-cluster` с kubectl и
 //! правами на кластер, `ws-<id>` — root на любой станции, в том числе ничьей.
@@ -30,8 +31,9 @@ use serde_json::{json, Value};
 use super::apps::place;
 use super::plans::{plan_tool_specs, PLAN_TOOLS};
 use super::schedule::{schedule_tool_specs, SCHEDULE_TOOLS};
+use super::settings::{settings_tool_specs, SETTINGS_TOOLS};
 use super::stations::{required, station_handle};
-use super::{AgentRuntime, Caller};
+use super::{AgentRuntime, Caller, Given};
 use crate::agent::{mask_secrets, BoxError};
 use crate::chat::{StationAccess, Workstation};
 use crate::cluster::{station_set, SHELL_POD, STAND_STATIONS};
@@ -47,7 +49,8 @@ use crate::workstation::{
 const CLUSTER: &str = "cluster";
 
 /// Чем кончается каждый вопрос об удалении.
-const HOW_TO_AGREE: &str = "Ответьте «да» — удалю; любой другой ответ оставит всё как есть.";
+pub(super) const HOW_TO_AGREE: &str =
+    "Ответьте «да» — удалю; любой другой ответ оставит всё как есть.";
 
 /// Согласие — только слово «да» целиком: «да, но сначала сделай копию» — ещё нет.
 pub(super) fn agrees(answer: &str) -> bool {
@@ -73,10 +76,10 @@ fn own_set(ws: &Workstation) -> Option<String> {
 
 #[derive(Clone)]
 pub(super) struct SuperadminStations {
-    runtime: AgentRuntime,
+    pub(super) runtime: AgentRuntime,
     /// Пользователь суперадмина, от имени которого пишутся истории проектов, и
     /// закрытый чат прогона: с ним выдаётся доступ команд к ядру.
-    caller: Caller,
+    pub(super) caller: Caller,
 }
 
 impl AgentRuntime {
@@ -170,7 +173,7 @@ impl SuperadminStations {
         Ok(lines.join("\n"))
     }
 
-    async fn team(&self, name: &str) -> Result<Team, BoxError> {
+    pub(super) async fn team(&self, name: &str) -> Result<Team, BoxError> {
         let teams = self.runtime.platform.list_teams().await?;
         let found = teams.iter().find(|t| t.name == name).cloned();
         found.ok_or_else(|| format!("команды «{name}» нет; есть: {}", names(&teams)).into())
@@ -234,19 +237,31 @@ impl SuperadminStations {
             name if SCHEDULE_TOOLS.contains(&name) => {
                 self.runtime.schedule_call(self.caller, name, args).await?
             }
+            name if SETTINGS_TOOLS.contains(&name) => {
+                return self.settings_call(name, args, None).await
+            }
             other => return Err(format!("неизвестный инструмент `{other}`").into()),
         };
         Ok(Reply::Text(text))
     }
 
-    /// Выполнить вызов, на который суперпользователь согласился.
-    pub(super) async fn confirmed(&self, tool: &str, args: &Value) -> String {
+    /// Выполнить вызов, на который суперпользователь согласился или дал ключ.
+    pub(super) async fn confirmed(&self, tool: &str, args: &Value, given: &Given) -> String {
         let done = match tool {
             "delete_station" => self.delete_station(args).await,
             "delete_resource" => self.delete_resource(args).await,
+            name if SETTINGS_TOOLS.contains(&name) => {
+                let done = self.settings_call(name, args, Some(given)).await;
+                done.map(|(Reply::Text(text) | Reply::Confirm(text) | Reply::Secret(text))| text)
+            }
             other => Err(format!("инструмент `{other}` согласия не ждёт").into()),
         };
-        self.for_model(done).await
+        let done = self.for_model(done).await;
+        match given {
+            // Пароль в БД хешем: среди секретов его нет.
+            Given::Secret(value) => mask_secrets(&done, std::slice::from_ref(value)),
+            _ => done,
+        }
     }
 
     /// Результат или отказ — текстом модели, без значений секретов.
@@ -560,7 +575,7 @@ impl Stations for SuperadminStations {
         let this = self.clone();
         Box::pin(async move {
             match this.run_tool(&tool, &args).await {
-                Ok(Reply::Confirm(question)) => Reply::Confirm(question),
+                Ok(question @ (Reply::Confirm(_) | Reply::Secret(_))) => question,
                 Ok(Reply::Text(text)) => Reply::Text(this.for_model(Ok(text)).await),
                 Err(e) => Reply::Text(this.for_model(Err(e)).await),
             }
@@ -631,6 +646,7 @@ fn tool_specs() -> Vec<Value> {
             &["kind", "name"],
         ),
     ];
+    specs.extend(settings_tool_specs());
     specs.extend(external_specs());
     specs.extend(plan_tool_specs());
     specs.extend(schedule_tool_specs());

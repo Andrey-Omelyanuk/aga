@@ -28,12 +28,12 @@ mod publications;
 mod teams;
 mod types;
 
-pub use env::EnvError;
+pub use env::{valid_env_name, EnvError};
 #[cfg(test)]
 pub use plans::PlanAction;
 pub use plans::{Plan, PlanChanges, PlanEntry, PlanError, PlanFilter, PlanState, Request};
 pub use publications::{Publication, PublishError, Published};
-pub use teams::Actor;
+pub use teams::{Actor, Editor};
 pub use types::*;
 
 #[cfg(test)]

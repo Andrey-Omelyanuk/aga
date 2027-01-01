@@ -40,6 +40,11 @@ pub enum AppError {
 }
 
 impl AppError {
+    /// Отказ с причиной: человеку её покажет интерфейс, модели — рантайм.
+    pub fn refuse(code: StatusCode, reason: impl Into<String>) -> Self {
+        Self::Text(code, reason.into())
+    }
+
     /// Внутренний сбой с причиной для лога. Место — вызов этой функции, а
     /// из `From` — оператор `?` в хендлере (`#[track_caller]`).
     #[track_caller]
@@ -102,7 +107,7 @@ impl From<UserError> for AppError {
     #[track_caller]
     fn from(e: UserError) -> Self {
         match e {
-            UserError::NameTaken => StatusCode::CONFLICT.into(),
+            UserError::NameTaken => Self::refuse(StatusCode::CONFLICT, e.to_string()),
             UserError::Db(e) => Self::internal(e),
         }
     }
@@ -125,7 +130,7 @@ impl From<AgentError> for AppError {
     #[track_caller]
     fn from(e: AgentError) -> Self {
         match e {
-            AgentError::UserTaken => StatusCode::CONFLICT.into(),
+            AgentError::UserTaken => Self::refuse(StatusCode::CONFLICT, e.to_string()),
             AgentError::Db(e) => Self::internal(e),
         }
     }
@@ -135,8 +140,8 @@ impl From<TeamError> for AppError {
     #[track_caller]
     fn from(e: TeamError) -> Self {
         match e {
-            TeamError::NotFound => StatusCode::NOT_FOUND.into(),
-            TeamError::AlreadyMember => StatusCode::CONFLICT.into(),
+            TeamError::NotFound => Self::refuse(StatusCode::NOT_FOUND, e.to_string()),
+            TeamError::AlreadyMember => Self::refuse(StatusCode::CONFLICT, e.to_string()),
             TeamError::Db(e) => Self::internal(e),
         }
     }

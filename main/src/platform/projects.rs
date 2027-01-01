@@ -2,7 +2,8 @@
 //!
 //! Создание, имя, команды, заморозка, git, внешний репозиторий, отправка и
 //! подтягивание, переменные и секреты (имена, без значений), публикации
-//! приложений — кто (имя снимком), когда, что. Пишут хендлеры через
+//! приложений — кто (имя снимком), когда, что, а у правок суперадмина — и кто его
+//! попросил (`project_history_askers`). Пишут хендлеры через
 //! `projects::log` после удавшейся правки, публикации — агент-рантайм;
 //! `GET /projects/:id/history` видит любой участник (у проекта кластера —
 //! только админ), последние — первыми.
@@ -97,9 +98,11 @@ impl PlatformStore {
         project_id: i64,
         action: ProjectAction,
         detail: &str,
-        actor: Actor<'_>,
+        by: impl Into<Editor<'_>>,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        let Editor { actor, asked_by } = by.into();
+        let mut tx = self.pool.begin().await?;
+        let entry = sqlx::query(
             "INSERT INTO project_history (project_id, action, detail, actor_id, actor_name)
              VALUES (?, ?, ?, ?, ?)",
         )
@@ -108,8 +111,18 @@ impl PlatformStore {
         .bind(detail)
         .bind(actor.id)
         .bind(actor.name)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if let Some(asker) = asked_by {
+            sqlx::query(
+                "INSERT INTO project_history_askers (entry_id, asked_by_name) VALUES (?, ?)",
+            )
+            .bind(entry.last_insert_rowid())
+            .bind(asker.name)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -118,10 +131,14 @@ impl PlatformStore {
         &self,
         project_id: i64,
     ) -> Result<Vec<ProjectHistoryEntry>, sqlx::Error> {
-        sqlx::query_as("SELECT * FROM project_history WHERE project_id = ? ORDER BY id DESC")
-            .bind(project_id)
-            .fetch_all(&self.pool)
-            .await
+        sqlx::query_as(
+            "SELECT h.*, a.asked_by_name FROM project_history h \
+             LEFT JOIN project_history_askers a ON a.entry_id = h.id \
+             WHERE h.project_id = ? ORDER BY h.id DESC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Добавить проекту команду. Уже есть — false.

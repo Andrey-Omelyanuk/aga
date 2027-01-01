@@ -95,7 +95,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Semaphore;
 
 use crate::centrifuge::{parse_sse_event, CentrifugeClient};
-use crate::chat::{is_common_address, mentioned_names, ChatStore, KIND_STEP, USER_BOT, USER_HUMAN};
+use crate::chat::{
+    is_common_address, mentioned_names, ChatStore, HIDDEN_ANSWER, KIND_STEP, USER_BOT, USER_HUMAN,
+};
 use crate::cluster::Cluster;
 use crate::config::{Config, RoleConfig};
 use crate::llm::LlmClient;
@@ -107,6 +109,7 @@ mod external;
 mod job;
 mod plans;
 mod schedule;
+mod settings;
 mod stations;
 mod superadmin;
 #[cfg(test)]
@@ -269,13 +272,25 @@ struct Caller {
     trigger_id: i64,
 }
 
-/// Ответ на вопрос о согласии: рантайм выполнит вызов сам, до прогона агента.
+/// Ответ на вопрос о вызове: рантайм выполнит его сам, до прогона агента.
 struct Consent {
     /// Задача, которая спросила: в её трассу пишется, чем кончилось.
     task_id: String,
     /// `{"name", "arguments"}`.
     call: Value,
-    agreed: bool,
+    given: Given,
+}
+
+/// Что человек ответил на вопрос о вызове инструмента.
+enum Given {
+    /// «Да» удалению.
+    Agreed,
+    /// Что угодно, кроме «да».
+    Refused,
+    /// Ключ или пароль из защищённого поля.
+    Secret(String),
+    /// Поле закрыли без значения: ответили обычным сообщением.
+    NoSecret,
 }
 
 /// Хранилища, с которыми работает рантайм, — те же, что у HTTP-сервера.
@@ -748,6 +763,14 @@ impl AgentRuntime {
             .trace_store
             .complete_task(&req.task_id, "answered")
             .await;
+        let consent = match call {
+            Some(call) => Some(Consent {
+                given: self.given(&req.id, &msg.body).await,
+                task_id: req.task_id,
+                call,
+            }),
+            None => None,
+        };
         Some(Job {
             chat_id: msg.chat_id,
             // Ответ агента — от его имени (связанного пользователя), реплику
@@ -757,12 +780,24 @@ impl AgentRuntime {
             asked: vec![msg.id],
             duty: false,
             run: self.chat_store.run_of(question.id).await.ok().flatten(),
-            consent: call.map(|call| Consent {
-                task_id: req.task_id,
-                call,
-                agreed: superadmin::agrees(&msg.body),
-            }),
+            consent,
         })
+    }
+
+    /// Что ответили на вопрос о вызове инструмента сообщением `answer`.
+    async fn given(&self, request_id: &str, answer: &str) -> Given {
+        match self.trace_store.take_secret(request_id).await {
+            // Значение могло лечь под вопрос одновременно с отказом другого админа, а
+            // дают его только звёздочки.
+            Ok(Some(Some(value))) if answer == HIDDEN_ANSWER => Given::Secret(value),
+            Ok(Some(_)) => Given::NoSecret,
+            Ok(None) if superadmin::agrees(answer) => Given::Agreed,
+            Ok(None) => Given::Refused,
+            Err(e) => {
+                tracing::error!("runtime: ответ на вопрос о вызове не прочитан: {e}");
+                Given::Refused
+            }
+        }
     }
 
     /// Прогон с отметкой «работает»: она стоит, пока агент занят, и снимается
@@ -859,6 +894,11 @@ pub async fn agent_main(db_path: &str, serves: Serves) -> Result<(), Box<dyn std
     // не идут.
     if let Err(e) = chat_store.revoke_station_tokens(private).await {
         tracing::warn!("aga agent: доступы прошлых команд не отозваны: {e}");
+    }
+    if private {
+        if let Err(e) = chat_store.revoke_passes().await {
+            tracing::warn!("aga superadmin: прошлые пропуска в API не отозваны: {e}");
+        }
     }
     tokio::spawn(heartbeat_loop(heartbeat_path()));
     let runtime = AgentRuntime::new(

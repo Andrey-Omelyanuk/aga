@@ -42,9 +42,21 @@ use fixtures::*;
 
 async fn test_state(sso: bool) -> AppState {
     let path = crate::testing::temp_db();
-    let platform = crate::platform::PlatformStore::new(&path).await.unwrap();
-    let trace_store = crate::trace::TraceStore::new(&path).await.unwrap();
-    let chat_store = crate::chat::ChatStore::new(&path).await.unwrap();
+    let mut state = state_on(crate::runtime::Stores {
+        platform: crate::platform::PlatformStore::new(&path).await.unwrap(),
+        trace: crate::trace::TraceStore::new(&path).await.unwrap(),
+        chat: crate::chat::ChatStore::new(&path).await.unwrap(),
+        git: crate::git_host::GitHost::new(crate::testing::temp_path("git")),
+    });
+    if sso {
+        let verifier = auth::JwtVerifier::from_jwks_json(auth::TEST_JWKS).unwrap();
+        state.sso_verifier = Arc::new(RwLock::new(Some(verifier)));
+    }
+    state
+}
+
+/// Ядро на этих хранилищах, без входа. Его же поднимают тесты рантайма.
+pub(crate) fn state_on(stores: crate::runtime::Stores) -> AppState {
     let config = Config {
         auth: crate::config::AuthConfig { local: false },
         sso: None,
@@ -60,22 +72,17 @@ async fn test_state(sso: bool) -> AppState {
         secret: "secret".into(),
         channel: "common".into(),
     });
-    let sso_verifier = Arc::new(RwLock::new(if sso {
-        Some(auth::JwtVerifier::from_jwks_json(auth::TEST_JWKS).unwrap())
-    } else {
-        None
-    }));
     AppState {
         config,
-        platform,
-        trace_store,
-        chat_store,
+        platform: stores.platform,
+        trace_store: stores.trace,
+        chat_store: stores.chat,
         cluster,
         centrifuge,
-        sso_verifier,
+        sso_verifier: Arc::default(),
         local_auth: None,
         front_url: "http://dev.localhost".into(),
-        git: crate::git_host::GitHost::new(crate::testing::temp_path("git")),
+        git: stores.git,
         files: crate::blobs::Blobs::Fs(crate::testing::temp_path("files")),
         local_speech: None,
         local_narrator: None,

@@ -128,13 +128,17 @@ impl PlatformStore {
             .await
     }
 
-    /// Значения секретов всех проектов — чтобы закрыть их в выводе команд
-    /// суперадмина: ему видны все станции и весь стенд.
+    /// Значения секретов всех проектов и ключи подключений LLM и MCP — чтобы закрыть
+    /// их в выводе команд суперадмина: ему видны все станции, весь стенд и его БД.
     pub async fn all_secret_values(&self) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT value FROM project_env WHERE is_secret = 1 \
-             UNION SELECT TRIM(external_key, ' ' || char(10, 13)) FROM projects \
-             WHERE external_key IS NOT NULL",
+             UNION SELECT TRIM(key, ' ' || char(10, 13)) FROM ( \
+                 SELECT external_key AS key FROM projects \
+                 UNION SELECT api_key FROM llm_connections \
+                 UNION SELECT api_key FROM mcp_servers \
+                 UNION SELECT value FROM secret_requests) \
+             WHERE key IS NOT NULL",
         )
         .fetch_all(&self.pool)
         .await

@@ -151,6 +151,8 @@ pub struct TeamHistoryEntry {
     pub user_name: String,
     pub actor_id: i64,
     pub actor_name: String,
+    /// Кто попросил, если правил суперадмин.
+    pub asked_by_name: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -186,6 +188,8 @@ pub struct ProjectHistoryEntry {
     pub detail: String,
     pub actor_id: i64,
     pub actor_name: String,
+    /// Кто попросил, если правил суперадмин.
+    pub asked_by_name: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -235,6 +239,18 @@ pub struct LlmConnectionSpec {
     pub max_tokens: Option<i64>,
     #[serde(default)]
     pub temperature: Option<f64>,
+}
+
+impl LlmConnectionSpec {
+    /// Ошибка заполнения: пределы ответа и температуры.
+    pub fn validate(&self) -> Result<(), String> {
+        let tokens_ok = self.max_tokens.is_none_or(|t| (1..=1_000_000).contains(&t));
+        let temperature_ok = self.temperature.is_none_or(|t| (0.0..=2.0).contains(&t));
+        match tokens_ok && temperature_ok {
+            true => Ok(()),
+            false => Err("max_tokens — от 1 до 1000000, temperature — от 0 до 2".into()),
+        }
+    }
 }
 
 pub(crate) fn default_native_tools() -> bool {

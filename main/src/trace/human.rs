@@ -15,6 +15,15 @@
 //!
 //! Удаление данных (`confirmations`) ждёт согласия тем же вопросом, но
 //! выполняет его рантайм по точному «да», а не модель (`runtime/superadmin.rs`).
+//!
+//! # Ключи и пароли — через защищённое поле
+//!
+//! Вызову нужен ключ или пароль — вопрос тот же, но ждёт он значения
+//! (`secret_requests`): под ним страница показывает защищённое поле, и `POST
+//! /messages/:id/secret {value}` кладёт значение сюда, а в чат ответом пишет `***`.
+//! Рантайм забирает значение вместе с этим ответом (`take_secret`) и выполняет вызов
+//! сам: ни в сообщения, ни в трассу, ни к модели оно не попадает. Любой другой ответ
+//! — поле закрыли без значения, и вызов не выполняется.
 
 use super::*;
 use serde_json::Value;
@@ -66,6 +75,54 @@ impl TraceStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Вызову по этому запросу нужно не «да», а значение из защищённого поля.
+    pub async fn await_secret(&self, id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO secret_requests (request_id) VALUES (?)")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Сообщения-вопросы, под которыми открыто защищённое поле.
+    pub async fn questions_for_secret(&self) -> Result<Vec<i64>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT h.question_message_id FROM human_requests h \
+             JOIN secret_requests s ON s.request_id = h.id \
+             WHERE h.status = 'pending' AND s.value IS NULL AND h.question_message_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Положить значение под вопрос `question_message_id`. Вопрос закрыт, значение
+    /// уже дано или его не просили — false.
+    pub async fn give_secret(
+        &self,
+        question_message_id: i64,
+        value: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let given = sqlx::query(
+            "UPDATE secret_requests SET value = ? WHERE value IS NULL AND request_id IN ( \
+                 SELECT id FROM human_requests \
+                 WHERE question_message_id = ? AND status = 'pending')",
+        )
+        .bind(value)
+        .bind(question_message_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(given.rows_affected() > 0)
+    }
+
+    /// Забрать значение: в БД его больше нет. Внешний None — значения вызов не ждал,
+    /// внутренний — поле закрыли без него.
+    pub async fn take_secret(&self, id: &str) -> Result<Option<Option<String>>, sqlx::Error> {
+        sqlx::query_scalar("DELETE FROM secret_requests WHERE request_id = ? RETURNING value")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// Вызов, который ждёт согласия по запросу; None — обычный вопрос.

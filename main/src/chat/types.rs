@@ -69,6 +69,9 @@ pub fn max_agent_chain() -> i64 {
 pub const KIND_TEXT: &str = "text";
 pub const KIND_STEP: &str = "step";
 
+/// Что видно в чате вместо ключа или пароля, который человек ввёл в защищённое поле.
+pub const HIDDEN_ANSWER: &str = "***";
+
 /// Вид пользователя: человек из Keycloak, бот (заведён админом прямо в aga,
 /// без своей учётки в Keycloak) или аноним-суперпользователь (без SSO).
 pub const USER_HUMAN: &str = "human";
