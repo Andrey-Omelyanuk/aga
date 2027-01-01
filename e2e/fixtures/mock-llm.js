@@ -23,6 +23,10 @@
 //   «опиши кластер»        → shell в кластере: клон репозитория кластера, коммит и пуш;
 //   «создай станцию»       → create_station e2e-lab для команды ollama;
 //   «удали станцию»        → delete_station (вопрос «да/нет» задаёт aga);
+//   «создай команду»       → create_team e2e-docs с alice;
+//   «создай проект»        → create_project e2e-shop этой команды;
+//   «задай секрет»         → set_secret E2E_KEY проекта e2e-shop (значение спросит aga);
+//   «убери секрет»         → delete_from_aga: он же (вопрос «да/нет» задаёт aga);
 //   «заведи план»          → create_plan «Вход без пароля (e2e)» из двух пунктов;
 //   «отметь пункт»         → update_plan: первый неотмеченный пункт этого плана — сделан;
 //   «поставь задачу»       → schedule_task «Проверка сайта (e2e)» раз в минуту;
@@ -111,6 +115,10 @@ const TOOLS = [
   ['опиши кластер', () => shell('cluster', `cd "$(mktemp -d)" && git clone -q ${CLUSTER} . && git checkout -q -B main && kubectl get statefulsets -o name > stations.txt && git add . && git commit -q -m "Станции кластера (e2e)" && git push -q origin main && git log --format=%s`)],
   ['создай станцию', () => call('create_station', { name: 'e2e-lab', team: 'ollama' })],
   ['удали станцию', (st) => call('delete_station', { station: st })],
+  ['создай команду', () => call('create_team', { name: 'e2e-docs', members: ['alice'] })],
+  ['создай проект', () => call('create_project', { name: 'e2e-shop', team: 'e2e-docs' })],
+  ['задай секрет', () => call('set_secret', { project: 'e2e-shop', name: 'E2E_KEY' })],
+  ['убери секрет', () => call('delete_from_aga', { kind: 'secret', project: 'e2e-shop', name: 'E2E_KEY' })],
   ['заведи план', () => call('create_plan', { title: 'Вход без пароля (e2e)', items: ['Письмо со ссылкой', 'Вход по ссылке'] })],
   ['отметь пункт', (st, said, all) => markItem(all)],
   ['поставь задачу', () => call('schedule_task', { title: 'Проверка сайта (e2e)', text: 'проверь сайт (e2e)', every: '1' })],

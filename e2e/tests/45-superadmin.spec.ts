@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 import { api, workloads } from './lib/stand';
-import { agentReply, as, chatRow, composer, openProjectChats, openSpace, openStep, openUser, send, sidebar } from './lib/ui';
+import { agentReply, as, chatRow, composer, messages, openProjectChats, openSpace, openStep, openUser, send, sidebar } from './lib/ui';
 
 // Суперадмин кластера: bob (суперпользователь) просит его в проекте кластера, и он
 // меняет настоящий кластер — своим процессом (`aga superadmin`) и под своей
 // учёткой. Проверяем то, чего нет в тестах ядра: чужой браузер, права подов, git
-// из оболочки кластера, станцию, которая правда поднялась, и ответ голосом в «Общении».
+// из оболочки кластера, станцию, которая правда поднялась, ответ голосом в «Общении» и
+// настройку aga: защищённое поле и то, что заведённое видят другие.
 // Нужны подключение e2e-mock и голос из 40-agent-cycle: настоящая модель сида здесь ни к чему.
 test.describe.configure({ mode: 'serial' });
 
@@ -123,4 +124,39 @@ test('station: created for a team on request, deleted only after «да»', asyn
   await expect(bob.locator('[data-testid^="station-"]').first()).toBeVisible();
   await expect(inList(bob)).toHaveCount(0);
   expect(workloads()).not.toContain(station);
+});
+
+test('aga settings: bob gets a team, a project and a secret without leaving the chat', async ({ browser }) => {
+  test.skip(!chatPath, 'нет чата с суперадмином из прошлого шага');
+  const bob = await as(browser, 'bob');
+  await bob.goto(chatPath);
+  await send(bob, 'создай команду e2e-docs с alice');
+  await expect(reply(bob, 'Команда «e2e-docs» создана')).toBeVisible({ timeout: 2 * 60_000 });
+  await send(bob, 'создай проект e2e-shop');
+  const created = reply(bob, 'Проект «e2e-shop» создан');
+  await expect(created).toBeVisible({ timeout: 2 * 60_000 });
+  const projectPath = (await created.getByRole('link', { name: 'e2e-shop' }).getAttribute('href'))!;
+
+  // Ключ — в поле под вопросом: в переписке его нет ни у кого.
+  await send(bob, 'задай секрет проекта');
+  const question = reply(bob, 'Нужно значение секрета E2E_KEY');
+  await question.getByLabel('Ключ или пароль').fill('e2e-s3cret');
+  await question.getByRole('button', { name: 'Сохранить' }).click();
+  await expect(reply(bob, 'Секрет E2E_KEY проекта «e2e-shop» задан')).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(messages(bob, '***')).toBeVisible();
+  await expect(bob.getByText('e2e-s3cret')).toHaveCount(0);
+  await expect(bob.getByTestId('secret-answer')).toHaveCount(0);
+
+  // alice — в новой команде: проект у неё есть, а в истории видно, кто что сделал.
+  const alice = await as(browser, 'alice');
+  await openProjectChats(alice, 'e2e-shop');
+  await alice.goto(projectPath);
+  await alice.getByRole('button', { name: 'История' }).click();
+  const secretSet = alice.getByTestId('project-history-entry').filter({ hasText: 'E2E_KEY' });
+  await expect(secretSet).toContainText(`@${BOT} по просьбе @bob: задал секрет`);
+
+  await send(bob, 'убери секрет проекта');
+  await expect(reply(bob, 'Удалить секрет E2E_KEY')).toBeVisible({ timeout: 2 * 60_000 });
+  await say(bob, 'да');
+  await expect(reply(bob, 'Удалено: секрет E2E_KEY')).toBeVisible({ timeout: 2 * 60_000 });
 });
