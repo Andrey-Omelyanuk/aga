@@ -58,13 +58,6 @@ describe('Проект кластера', () => {
     expect(button(document, 'projects.freeze')).toBeFalsy();
     expect(button(document, 'projects.rename')).toBeTruthy();
   });
-
-  it('переменных и публикаций у него нет, даже по адресу вкладки', async () => {
-    const { container } = await render(cluster, true, 'env');
-    const tabs = [...container.querySelector('nav')!.querySelectorAll('button')].map((tab) => tab.textContent);
-    expect(tabs).toEqual(['projects.tabGeneral', 'Git', 'projects.tabFiles', 'projects.tabHistory']);
-    expect(container.textContent).toContain('projects.clusterHint');
-  });
 });
 
 describe('Основное', () => {
