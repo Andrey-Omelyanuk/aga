@@ -11,18 +11,18 @@ export interface StartScreenProps {
   createTeams: Team[];
   /** Что админ уже сделал. */
   done?: { llm: boolean; bot: boolean; team: boolean };
-  /** Имя проекта кластера: он есть у админа с самого начала. */
-  cluster?: string;
-  onOpenCluster?: () => void;
+  /** Имя проекта настроек: он есть у админа с самого начала. */
+  settings?: string;
+  onOpenSettings?: () => void;
   onCreated: (projectId: number) => void;
 }
 
 /** Стартовый экран на месте чатов, пока нет ни одного проекта (чат бывает
  *  только в проекте). Админу — шаги до первого чата; члену команды — форма
  *  проекта; человеку без команды — кто его добавит. Внизу у админа — вход в
- *  проект кластера: новый кластер поднимают ещё до первого проекта. */
+ *  проект настроек: остальные шаги можно попросить у бота-админа. */
 export const StartScreen = (props: StartScreenProps) => {
-  const { isAdmin, createTeams, done, cluster, onOpenCluster, onCreated } = props;
+  const { isAdmin, createTeams, done, settings, onOpenSettings, onCreated } = props;
   const { t } = useTranslation();
   const canCreate = createTeams.length > 0;
 
@@ -70,13 +70,13 @@ export const StartScreen = (props: StartScreenProps) => {
           <ProjectCreate teams={createTeams} onCreated={onCreated} />
         </div>
       )}
-      {cluster && (
+      {settings && (
         <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-            {t('start.clusterHint', { name: cluster })}
+            {t('start.settingsHint', { name: settings })}
           </p>
-          <Button variant="outline" size="sm" onClick={onOpenCluster}>
-            {t('start.openCluster')}
+          <Button variant="outline" size="sm" onClick={onOpenSettings}>
+            {t('start.openSettings')}
           </Button>
         </div>
       )}

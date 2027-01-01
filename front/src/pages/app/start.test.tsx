@@ -45,7 +45,7 @@ import { click, field, press, renderLoaded, type } from '@/test/render';
 
 const human = { id: 2, name: 'alice', kind: 'human' };
 const bot = { id: 5, name: 'coder', kind: 'bot' };
-const cluster = { id: 9, name: 'cluster', team_ids: [], is_cluster: true };
+const settings = { id: 9, name: 'settings', team_ids: [], is_settings: true };
 const core = { id: 1, name: 'core', members: [{ user_id: 2, name: 'alice', kind: 'human' }], projects: [] };
 
 let box: HTMLElement;
@@ -103,9 +103,9 @@ describe('стартовый экран', () => {
     expect(box.querySelector('[data-testid="page"]')).toBeNull();
   });
 
-  it('стартовый экран не считает проект кластера первым проектом', async () => {
+  it('стартовый экран не считает проект настроек первым проектом', async () => {
     me.is_admin = true;
-    db.projects = [cluster];
+    db.projects = [settings];
     await open('/chat');
     expect(start()).not.toBeNull();
     expect(step('project').textContent).not.toContain('start.done');
@@ -113,27 +113,27 @@ describe('стартовый экран', () => {
     expect(window.location.search).not.toContain('project=9');
   });
 
-  it('проект кластера админ открывает и без проектов людей', async () => {
+  it('проект настроек админ открывает и без проектов людей', async () => {
     me.is_admin = true;
-    db.projects = [cluster];
+    db.projects = [settings];
     await open('/chat');
-    await click(button('start.openCluster')!);
+    await click(button('start.openSettings')!);
     await until(() => !start() && button('chat.newChat')?.disabled === false);
     expect(window.location.search).toContain('project=9');
   });
 
-  it('чат с суперадмином открывается по ссылке и без проектов людей', async () => {
+  it('чат настроек открывается по ссылке и без проектов людей', async () => {
     me.is_admin = true;
-    db.projects = [cluster];
+    db.projects = [settings];
     db.chats = [{ id: 7, title: 'Базы', state: 'OPEN', project_id: 9, is_private: true }];
     await open('/chat/7', () => box.querySelector('[data-testid="page"]'));
     expect(start()).toBeNull();
     expect(address).toBe('/chat/7');
   });
 
-  it('с проектом людей выбран он, а не проект кластера', async () => {
+  it('с проектом людей выбран он, а не проект настроек', async () => {
     me.is_admin = true;
-    db.projects = [cluster, { id: 10, name: 'app', team_ids: [1] }];
+    db.projects = [settings, { id: 10, name: 'app', team_ids: [1] }];
     await open('/chat', () => window.location.search.includes('project='));
     expect(window.location.search).toContain('project=10');
   });

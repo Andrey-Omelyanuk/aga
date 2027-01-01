@@ -111,7 +111,7 @@ export const ProjectList = observer((props: ProjectListProps) => {
         <div className="flex items-center gap-2">
           <span className="min-w-0 flex-1">
             <SideTitle>{p.name}</SideTitle>
-            <span className="block truncate text-xs text-muted-foreground">{p.is_cluster ? t('projects.cluster') : teamNames(p) || '—'}</span>
+            <span className="block truncate text-xs text-muted-foreground">{p.is_settings ? t('projects.settings') : teamNames(p) || '—'}</span>
           </span>
           {p.frozen && <Badge variant="warn">{t('projects.frozen')}</Badge>}
         </div>

@@ -48,15 +48,28 @@ beforeEach(() => {
   vi.mocked(http.delete).mockResolvedValue({ data: {} });
 });
 
-describe('Проект кластера', () => {
-  const cluster = { team_ids: [], is_cluster: true, has_git: true };
+describe('Проект настроек', () => {
+  const settings = { team_ids: [], is_settings: true };
+  const tabsOf = (container: HTMLElement) =>
+    [...container.querySelector('nav')!.querySelectorAll('button')].map((tab) => tab.textContent);
 
   it('вместо команд и заморозки сказано, кто его видит', async () => {
-    const { container } = await render(cluster, true);
-    expect(container.textContent).toContain('projects.clusterHint');
+    const { container } = await render(settings, true);
+    expect(container.textContent).toContain('projects.settingsHint');
     expect(container.textContent).not.toContain('projects.teams');
     expect(button(document, 'projects.freeze')).toBeFalsy();
     expect(button(document, 'projects.rename')).toBeTruthy();
+  });
+
+  it('git, переменных и публикаций у него нет, даже по адресу вкладки', async () => {
+    const { container } = await render(settings, true, 'env');
+    expect(tabsOf(container)).toEqual(['projects.tabGeneral', 'projects.tabFiles', 'projects.tabHistory']);
+    expect(container.textContent).toContain('projects.settingsHint');
+  });
+
+  it('git, который остался от проекта кластера, админ видит', async () => {
+    const { container } = await render({ ...settings, has_git: true }, true);
+    expect(tabsOf(container)).toContain('Git');
   });
 });
 
@@ -300,7 +313,7 @@ describe('История', () => {
     expect(entries[1]).toContain('@alice: projects.log.created');
   });
 
-  it('в истории проекта видно, по чьей просьбе его изменил суперадмин', async () => {
+  it('в истории проекта видно, по чьей просьбе его изменил бот-админ', async () => {
     const entry = { actor_id: 9, actor_name: 'root-bot', created_at: '2026-12-20T10:00:00Z' };
     vi.mocked(http.get).mockResolvedValue({
       data: [{ ...entry, id: 1, action: 'renamed', detail: 'shop', asked_by_name: 'bob' }],

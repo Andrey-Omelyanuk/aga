@@ -112,7 +112,7 @@ describe('ProjectEnv', () => {
   it.each([
     ['no_chat', 'projects.noticeNoChat'],
     ['no_agent', 'projects.noticeNoAgent'],
-  ])('агент-админ об изменении не узнает (%s) — страница предупреждает', async (notice, text) => {
+  ])('бот-админ об изменении не узнает (%s) — страница предупреждает', async (notice, text) => {
     vi.mocked(http.put).mockResolvedValue({ data: { notice } });
     const { container } = await render(true, false);
     expect(container.querySelector('[role="status"]')).toBeNull();

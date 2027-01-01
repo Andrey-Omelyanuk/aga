@@ -23,7 +23,7 @@ export interface TeamHistoryEntry {
   user_name: string;
   actor_id: number;
   actor_name: string;
-  /** Кто попросил: правку по его просьбе сделал суперадмин (`actor`). */
+  /** Кто попросил: правку по его просьбе сделал бот-админ (`actor`). */
   asked_by_name?: string | null;
   created_at: string;
 }

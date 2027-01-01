@@ -223,7 +223,7 @@ describe('teams page', () => {
     expect(removed).toContain(new Date('2026-12-06T10:30:00Z').toLocaleString('ru'));
   });
 
-  it('в истории команды видно, по чьей просьбе её изменил суперадмин', async () => {
+  it('в истории команды видно, по чьей просьбе её изменил бот-админ', async () => {
     const { container } = await renderEditor(false);
     const entries = [...container.querySelectorAll('[data-testid="team-history-entry"]')];
     expect(entries[3].textContent).toContain('@root-bot history.askedBy @bob teams.historyAdded @carol');

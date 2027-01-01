@@ -46,11 +46,11 @@ describe('ProjectList', () => {
     ];
   });
 
-  it('у проекта кластера вместо команд сказано, что это за проект', async () => {
-    projects = [new Project({ id: 9, name: 'infra', team_ids: [], is_cluster: true })];
+  it('у проекта настроек вместо команд сказано, что это за проект', async () => {
+    projects = [new Project({ id: 9, name: 'settings', team_ids: [], is_settings: true })];
     const { container } = await render(teams);
     const row = container.querySelector('[data-testid="project-row-9"]')!;
-    expect(row.textContent).toContain('projects.cluster');
+    expect(row.textContent).toContain('projects.settings');
   });
 
   it('в строке — имя, команда и метка заморозки; клик выбирает проект', async () => {

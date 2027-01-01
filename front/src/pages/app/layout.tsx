@@ -17,7 +17,7 @@ import LoginPage from './login';
 import StartPage from './start';
 
 /** Список проектов загрузился: выбранный остаётся, пропавший заменяет первый.
- *  Как `autoResetId`, но проект кластера сам не выбирается. */
+ *  Как `autoResetId`, но проект настроек сам не выбирается. */
 function keepOrFirst(input: ObjectInput<Project>) {
   const items = input.options.items;
   // `set` нужен и прежнему значению: по нему срабатывает реакция.
@@ -51,7 +51,7 @@ const AuthorizedLayout = observer(() => {
   );
 
   // Чат бывает только в проекте: пока проектов нет, на месте чатов —
-  // стартовый экран с тем, что сделать до первого чата. Проект кластера есть
+  // стартовый экран с тем, что сделать до первого чата. Проект настроек есть
   // всегда и первым проектом не считается: админ открывает его сам.
   // Список не загрузился (ядро перезапускается) — это не «проектов нет»:
   // адрес чата остаётся, перезагрузка страницы вернёт человека туда же.
@@ -59,9 +59,9 @@ const AuthorizedLayout = observer(() => {
   useEffect(() => {
     void projects.ready().then(() => setProjectsReady(true));
   }, [projects]);
-  const cluster = projects.items.find((p) => p.is_cluster);
-  const inCluster = !!cluster && Number(activeProject.value) === cluster.id;
-  const noProjects = projectsReady && !projects.error && !firstProject(projects.items) && !inCluster;
+  const settings = projects.items.find((p) => p.is_settings);
+  const inSettings = !!settings && Number(activeProject.value) === settings.id;
+  const noProjects = projectsReady && !projects.error && !firstProject(projects.items) && !inSettings;
   const start = noProjects && /^\/chat(\/|$)/.test(location.pathname);
 
   return (
@@ -84,8 +84,8 @@ const AuthorizedLayout = observer(() => {
           >
             {start ? (
               <StartPage
-                cluster={cluster}
-                onOpenCluster={() => activeProject.set(cluster?.id)}
+                settings={settings}
+                onOpenSettings={() => activeProject.set(settings?.id)}
                 onCreated={() => {
                   // Сначала адрес: в нём мог остаться чат, которого больше нет,
                   // а выбранный проект допишется в адрес после загрузки списка.

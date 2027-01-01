@@ -23,10 +23,9 @@ export class Agent extends Model {
   /** MCP-серверы каталога по имени. */
   @field() mcp: string[] = [];
   @field(BOOLEAN()) enabled!: boolean;
-  /** Админ команды: root на станциях своих команд и раздача доступа к папкам. */
+  /** Бот-админ: один на всю aga, только на боте. В командах не состоит, зовут его по
+   *  имени в чат любого проекта. */
   @field(BOOLEAN()) is_admin: boolean = false;
-  /** Суперадмин кластера: один на стенд, только на боте. */
-  @field(BOOLEAN()) is_superadmin: boolean = false;
   /** Дежурный: отвечает на сообщения без обращения; только на боте. */
   @field(BOOLEAN()) is_duty: boolean = false;
 }

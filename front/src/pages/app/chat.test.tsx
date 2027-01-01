@@ -47,7 +47,12 @@ vi.mock('@/services/http', () => ({
 
 // Текущий пользователь — alice (id 1).
 vi.mock('@/services/me', () => ({
-  default: { user: { id: 1, name: 'alice', kind: 'human', is_super_user: false } },
+  default: {
+    user: { id: 1, name: 'alice', kind: 'human', is_super_user: false },
+    get is_admin(): boolean {
+      return this.user.is_super_user;
+    },
+  },
 }));
 const viewer = me.user as { is_super_user: boolean };
 
@@ -331,8 +336,9 @@ describe('ChatPage', () => {
     expect(byTestId(container, 'reply-to')).toBeNull();
   });
 
-  /** Суперадмин просит ключ; возвращает поле под его вопросом. */
+  /** Бот-админ просит ключ; возвращает поле под его вопросом. */
   const openWithSecret = async () => {
+    viewer.is_super_user = true;
     const question = { author_id: 2, pending_question: true, wants_secret: true };
     const container = await open({
       participants: [coder],
@@ -361,6 +367,13 @@ describe('ChatPage', () => {
     await click(button(secret, 'chat.secretDecline'));
     expect(sentMessages()).toEqual([['/chats/42/messages', { body: 'chat.secretDeclined', parent_id: 5 }]]);
     expect(http.post).not.toHaveBeenCalledWith('/messages/5/secret', expect.anything());
+  });
+
+  it('защищённое поле видит только админ, участнику сказано, кто ответит', async () => {
+    const question = { author_id: 2, pending_question: true, wants_secret: true };
+    const container = await open({ participants: [coder], messages: [msg(5, 'Нужен ключ', question)] });
+    expect(byTestId(container, 'secret-answer')).toBeNull();
+    expect(byTestId(container, 'question')!.textContent).toContain('chat.secretForAdmin');
   });
 
   it('пока агент работает, под лентой видно, чей он', async () => {
@@ -1431,7 +1444,7 @@ it('подсказка по «@» предлагает @team и @here и поя�
   expect(hints(container)).toEqual(['@teamchat.toTeam']);
 });
 
-it('в чате проекта кластера подсказка говорит, что @team — к админам', async () => {
+it('в чате проекта настроек подсказка говорит, что @team — к админам', async () => {
   const container = await open({ is_private: true });
   type(chatInput(container), '@t');
   expect(hints(container)).toEqual(['@teamchat.toAdmins']);

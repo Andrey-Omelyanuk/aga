@@ -103,12 +103,9 @@ export const agentApi = {
   /** Выключатель: пользователь агента; админ выключает любого, включает —
    *  агента бота. Удаления агента нет. */
   setEnabled: (id: number, enabled: boolean) => http.post(`/agents/${id}/enabled`, { enabled }),
-  /** Назначить/снять агента-админа: только глобальный админ. */
+  /** Назначить бота ботом-админом (вместо прежнего) или снять: только глобальный
+   *  админ. */
   setAdmin: (id: number, admin: boolean) => http.post(`/agents/${id}/admin`, { admin }),
-  /** Назначить бота суперадмином кластера (вместо прежнего) или снять: только
-   *  глобальный админ. */
-  setSuperadmin: (id: number, superadmin: boolean) =>
-    http.post(`/agents/${id}/superadmin`, { superadmin }),
   /** Назначить бота дежурным или снять с дежурства: только глобальный админ. */
   setDuty: (id: number, duty: boolean) => http.post(`/agents/${id}/duty`, { duty }),
 };
@@ -151,7 +148,7 @@ export const projectApi = {
   /** Что из переменных проекта сейчас на станциях (без значений). */
   envStations: async (id: number): Promise<StationEnv[]> =>
     (await http.get(`/projects/${id}/env-stations`)).data,
-  /** Опубликованные приложения проекта; публикует и снимает их агент-админ. */
+  /** Опубликованные приложения проекта; публикует и снимает их бот-админ. */
   apps: async (id: number): Promise<ProjectApp[]> => (await http.get(`/projects/${id}/apps`)).data,
   /** Заморозить или разморозить проект: только админ. */
   setFrozen: (id: number, frozen: boolean) => http.post(`/projects/${id}/frozen`, { frozen }),
@@ -172,7 +169,7 @@ export interface ProjectVar {
   updated_at: string;
 }
 
-/** Узнает ли об изменении агент-админ: `no_chat` — в проекте нет
+/** Узнает ли об изменении бот-админ: `no_chat` — в проекте нет
  *  чата, куда может писать автор правки, `no_agent` — отвечать некому. */
 export type EnvNotice = 'sent' | 'no_chat' | 'no_agent';
 
@@ -226,7 +223,7 @@ export interface ProjectHistoryEntry {
   detail: string;
   actor_id: number;
   actor_name: string;
-  /** Кто попросил: правку по его просьбе сделал суперадмин (`actor`). */
+  /** Кто попросил: правку по его просьбе сделал бот-админ (`actor`). */
   asked_by_name?: string | null;
   created_at: string;
 }

@@ -9,7 +9,7 @@ import { throttle } from '@/utils/throttle';
 import { useAction } from '@/utils/useAction';
 
 /** Чаты выбранного проекта для сайдбара. Проект живёт в адресе (`?project=`): в
- *  режиме чатов он всегда выбран и следует за открытым чатом. Проект кластера
+ *  режиме чатов он всегда выбран и следует за открытым чатом. Проект настроек
  *  выбирает только сам админ. */
 export function useProjectChats(chatMode: boolean) {
   const { activeProject } = useApp();

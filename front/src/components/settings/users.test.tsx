@@ -186,6 +186,37 @@ describe('user details', () => {
     expect(disabled.textContent).toContain('agents.off');
   });
 
+  it('админ назначает бота ботом-админом — после подтверждения — и снимает', async () => {
+    const container = show({ user: coder, agent: botAgent });
+    await press(container, 'agents.makeAdmin');
+    expect(http.post).not.toHaveBeenCalled();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await press(dialog, 'agents.makeAdmin');
+    expect(http.post).toHaveBeenCalledWith('/agents/1/admin', { admin: true });
+
+    const agent = agentOf(9, coder);
+    agent.is_admin = true;
+    const appointed = show({ user: coder, agent });
+    expect(appointed.textContent).toContain('agents.adminBadge');
+    await press(appointed, 'agents.removeAdmin');
+    expect(http.post).toHaveBeenCalledWith('/agents/9/admin', { admin: false });
+  });
+
+  it('агента человека ботом-админом не назначить, а участнику — никого: кнопки нет', () => {
+    const person = show({ user: alice, agent: aliceAgentEnabled });
+    expect(buttonTexts(person)).not.toContain('agents.makeAdmin');
+    const seen = show({ user: coder, agent: botAgent, isAdmin: false, meId: 2 });
+    expect(buttonTexts(seen)).not.toContain('agents.makeAdmin');
+  });
+
+  it('скиллы боту-админу назначают, как любому боту, а дежурным — нет', () => {
+    const agent = agentOf(11, coder);
+    agent.is_admin = true;
+    const container = show({ user: coder, agent });
+    expect(field(container, 'skill review')).not.toBeNull();
+    expect(buttonTexts(container)).not.toContain('agents.makeDuty');
+  });
+
   it('админ назначает бота дежурным и снимает; у дежурного есть пометка', async () => {
     const container = show({ user: coder, agent: botAgent });
     expect(container.textContent).not.toContain('agents.dutyBadge');

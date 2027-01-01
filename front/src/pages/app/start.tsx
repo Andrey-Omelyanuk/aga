@@ -9,14 +9,14 @@ import me from '@/services/me';
 import { useQuery } from '@/utils/mobx';
 
 interface StartProps {
-  /** Проект кластера — есть только у админа. */
-  cluster?: Project;
-  onOpenCluster: () => void;
+  /** Проект настроек — есть только у админа. */
+  settings?: Project;
+  onOpenSettings: () => void;
   onCreated: (projectId: number) => void;
 }
 
 /** Стартовый экран с данными: чем заполнены шаги, решает то, что уже есть. */
-const StartPage = observer(({ cluster, onOpenCluster, onCreated }: StartProps) => {
+const StartPage = observer(({ settings, onOpenSettings, onCreated }: StartProps) => {
   const { t } = useTranslation();
   const [teams] = useQuery(Team, { autoupdate: true });
   const [llms] = useQuery(Llm, { autoupdate: true });
@@ -39,8 +39,8 @@ const StartPage = observer(({ cluster, onOpenCluster, onCreated }: StartProps) =
             bot: agents.items.some((a) => bots.has(a.user_id)),
             team: teams.items.length > 0,
           }}
-          cluster={cluster?.name}
-          onOpenCluster={onOpenCluster}
+          settings={settings?.name}
+          onOpenSettings={onOpenSettings}
           onCreated={onCreated}
         />
       )}

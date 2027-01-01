@@ -124,7 +124,7 @@ export class Chat extends Model {
   @field() frozen: boolean = false;
   /** Проект чата. Станции у сессии нет — станции под работу занимают агенты. */
   @field(NUMBER()) project_id!: number;
-  /** Закрытый чат — админа с суперадмином, в проекте кластера: ядро отдаёт его
+  /** Закрытый чат — админа с ботом-админом, в проекте настроек: ядро отдаёт его
    *  только админам. */
   @field() is_private: boolean = false;
   @field(NUMBER()) created_by_id!: number;
@@ -172,7 +172,7 @@ export async function loadChatDetail(id: number): Promise<Chat> {
 }
 
 /** Открыть сессию проекта: станцию сессия не выбирает — её займёт агент. В
- *  проекте кластера это чат с суперадмином. */
+ *  проекте настроек это чат с ботом-админом. */
 export async function openSession(projectId: number, title?: string): Promise<Chat> {
   const data = (await http.post('/sessions', { project_id: projectId, title })).data;
   return Chat.getModelDescriptor().updateCachedObject(data) as Chat;
@@ -204,7 +204,7 @@ export const messageApi = {
       ...(voices.length > 0 && { voices }),
       ...(talk && { talk }),
     }),
-  /** Ключ или пароль в ответ на вопрос суперадмина: в чат уходит `***`. */
+  /** Ключ или пароль в ответ на вопрос бота-админа: в чат уходит `***`. */
   giveSecret: (questionId: number, value: string) => http.post(`/messages/${questionId}/secret`, { value }),
   /** Запись ответа; озвучивает его ядро при первом запросе. */
   voice: async (messageId: number): Promise<Blob> =>

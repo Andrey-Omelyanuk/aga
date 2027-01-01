@@ -2,7 +2,7 @@ import { Model, model, field, id, NUMBER, STRING } from 'mobx-model-ui';
 import { api } from '@/services/http-adapter';
 
 /** Станция: под/контейнер, выделенный команде. Работают на ней агенты этой
- *  команды: агент-админ — от root, обычный — только в выданных папках. */
+ *  команды в выданных папках и бот-админ — от root. */
 @api('workstations')
 @model
 export class Workstation extends Model {

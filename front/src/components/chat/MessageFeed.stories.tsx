@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react';
+import { runInAction } from 'mobx';
+import me from '@/services/me';
 import { MessageFeed } from './MessageFeed';
 import { bob, coder, msg, storyMessages, storyPeople, storySteps, storyThread } from './fixtures.stories-data';
 
@@ -33,7 +35,7 @@ export const Conversation: Story = {};
 /** Агент работает: в свёрнутом блоке — последняя команда. */
 export const Working: Story = { args: { messages: storySteps, threads: [], workers: [coder] } };
 
-/** Суперадмин просит ключ: поле под вопросом, а прежний ключ в чате — `***`. */
+/** Бот-админ просит ключ: поле под вопросом, а прежний ключ в чате — `***`. */
 export const WantsSecret: Story = {
   args: {
     threads: [],
@@ -46,6 +48,12 @@ export const WantsSecret: Story = {
         wants_secret: true,
       }),
     ],
+  },
+  // Поле показано только админу.
+  beforeEach: () => {
+    const setUser = (user: typeof me.user) => runInAction(() => (me.user = user));
+    setUser({ ...bob, kind: 'human', is_super_user: true });
+    return () => setUser(null);
   },
 };
 

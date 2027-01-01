@@ -20,7 +20,7 @@ export interface ProjectGeneralProps {
 
 /** Имя, команды и заморозка. Команды решают, кто работает в проекте, а
  *  заморозка останавливает его целиком. Убрать команду и заморозить — с
- *  подтверждением; последнюю команду не убирают. У проекта кластера нет ни
+ *  подтверждением; последнюю команду не убирают. У проекта настроек нет ни
  *  команд, ни заморозки. */
 export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: ProjectGeneralProps) => {
   const { t } = useTranslation();
@@ -63,10 +63,10 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
         )}
       </Card>
 
-      {project.is_cluster ? (
+      {project.is_settings ? (
         <Card>
-          <CardMeta>{t('projects.cluster')}</CardMeta>
-          <p className="mt-2 text-sm">{t('projects.clusterHint')}</p>
+          <CardMeta>{t('projects.settings')}</CardMeta>
+          <p className="mt-2 text-sm">{t('projects.settingsHint')}</p>
         </Card>
       ) : (
         <Card>
@@ -120,7 +120,7 @@ export const ProjectGeneral = observer(({ project, teams, isAdmin, onChanged }: 
         </Card>
       )}
 
-      {isAdmin && !project.is_cluster && (
+      {isAdmin && !project.is_settings && (
         <Card className="border-destructive/40">
           <CardMeta>{t('projects.freezing')}</CardMeta>
           <p className="my-2 text-sm">{t('projects.freezeHint')}</p>

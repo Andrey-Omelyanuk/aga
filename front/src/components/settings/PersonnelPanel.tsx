@@ -180,10 +180,8 @@ export const UserDetails = observer(
 
     const setActive = () => act(() => userApi.setActive(user.id, !user.active), null, 'users.activeError');
     const toggleAgent = (a: Agent) => act(() => agentApi.setEnabled(a.id, !a.enabled), null, 'agents.toggleError');
-    const toggleAdmin = (a: Agent) => act(() => agentApi.setAdmin(a.id, !a.is_admin), null, 'agents.adminError');
     const toggleDuty = (a: Agent) => act(() => agentApi.setDuty(a.id, !a.is_duty), null, 'agents.dutyError');
-    const setSuperadmin = (a: Agent, on: boolean) =>
-      act(() => agentApi.setSuperadmin(a.id, on), null, 'agents.superadminError');
+    const setAdmin = (a: Agent, on: boolean) => act(() => agentApi.setAdmin(a.id, on), null, 'agents.adminError');
     const bindAgent = () => act(() => agentApi.create(newBotAgent(user.id)), 'agents.bound', 'agents.bindError');
 
     return (
@@ -225,9 +223,6 @@ export const UserDetails = observer(
                     <Badge variant="warn">{t('agents.adminBadge')}</Badge>
                   )}
                   {agent.is_duty && <Badge variant="info">{t('agents.dutyBadge')}</Badge>}
-                  {agent.is_superadmin && (
-                    <Badge variant="warn">{t('agents.superadminBadge')}</Badge>
-                  )}
                 </>
               )}
             </div>
@@ -240,31 +235,26 @@ export const UserDetails = observer(
                         {t(agent.enabled ? 'agents.turnOff' : 'agents.turnOn')}
                       </Button>
                     )}
-                    {isAdmin && !agent.is_superadmin && (
-                      <Button variant="outline" size="sm" onClick={() => void toggleAdmin(agent)}>
-                        {t(agent.is_admin ? 'agents.removeAdmin' : 'agents.makeAdmin')}
-                      </Button>
-                    )}
-                    {isAdmin && user.isBot && !agent.is_superadmin && (
+                    {isAdmin && user.isBot && !agent.is_admin && (
                       <Button variant="outline" size="sm" onClick={() => void toggleDuty(agent)}>
                         {t(agent.is_duty ? 'agents.removeDuty' : 'agents.makeDuty')}
                       </Button>
                     )}
-                    {isAdmin && agent.is_superadmin && (
-                      <Button variant="outline" size="sm" onClick={() => void setSuperadmin(agent, false)}>
-                        {t('agents.removeSuperadmin')}
+                    {isAdmin && agent.is_admin && (
+                      <Button variant="outline" size="sm" onClick={() => void setAdmin(agent, false)}>
+                        {t('agents.removeAdmin')}
                       </Button>
                     )}
-                    {isAdmin && user.isBot && !agent.is_superadmin && (
+                    {isAdmin && user.isBot && !agent.is_admin && (
                       <ConfirmButton
                         variant="outline"
                         size="sm"
-                        dialogTitle={t('agents.superadminConfirmTitle', { name: user.name })}
-                        dialogMessage={t('agents.superadminConfirmMessage')}
-                        confirmLabel={t('agents.makeSuperadmin')}
-                        onConfirm={() => setSuperadmin(agent, true)}
+                        dialogTitle={t('agents.adminConfirmTitle', { name: user.name })}
+                        dialogMessage={t('agents.adminConfirmMessage')}
+                        confirmLabel={t('agents.makeAdmin')}
+                        onConfirm={() => setAdmin(agent, true)}
                       >
-                        {t('agents.makeSuperadmin')}
+                        {t('agents.makeAdmin')}
                       </ConfirmButton>
                     )}
                   </div>

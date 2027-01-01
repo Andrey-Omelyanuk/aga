@@ -19,7 +19,7 @@ const Place = ({ app }: { app: ProjectApp }) => (
 );
 
 /** Опубликованные приложения проекта со ссылками. Публикует и снимает их
- *  агент-админ по просьбе в чате — кнопок здесь нет. */
+ *  бот-админ по просьбе в чате — кнопок здесь нет. */
 export const ProjectApps = ({ projectId, isAdmin }: ProjectAppsProps) => {
   const { t } = useTranslation();
   const apps = useLoad(() => projectApi.apps(projectId), [projectId]);

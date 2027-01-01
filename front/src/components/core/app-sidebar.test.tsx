@@ -54,7 +54,7 @@ async function renderAt(url: string, project?: number) {
         { id: 1, name: 'backend' },
         { id: 2, name: 'mobile' },
         // Ядро отдаёт его только админу.
-        ...(me.is_admin ? [{ id: 3, name: 'cluster', is_cluster: true }] : []),
+        ...(me.is_admin ? [{ id: 3, name: 'settings', is_settings: true }] : []),
       ],
     } as unknown as Query<Project>,
   }) as ObjectInput<Project>;
@@ -127,7 +127,7 @@ describe('AppSidebar: чаты', () => {
     expect(groups()).toEqual(['chat.groupMine']);
   });
 
-  it('чаты с суперадмином — в проекте кластера, и новый открывают там же', async () => {
+  it('чаты настроек — в проекте настроек, и новый открывают там же', async () => {
     me.is_admin = true;
     chats = [...projectChats, { id: 30, title: 'Базы', state: 'OPEN', project_id: 3, is_private: true }];
     const other = await renderAt('/chat?project=2', 2);

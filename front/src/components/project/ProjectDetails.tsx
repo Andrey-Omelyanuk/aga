@@ -13,8 +13,10 @@ import { ProjectHistory } from './ProjectHistory';
 export const PROJECT_TABS = ['general', 'git', 'env', 'apps', 'files', 'history'] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 
-/** Проект кластера на станции не ставят: ни переменных, ни публикаций у него нет. */
-const CLUSTER_TABS: ProjectTab[] = ['general', 'git', 'files', 'history'];
+/** Кода в проекте настроек нет: ни git, ни переменных, ни публикаций. Git остаётся у
+ *  того, у кого он был, пока проект описывал кластер. */
+const settingsTabs = (hasGit: boolean): ProjectTab[] =>
+  hasGit ? ['general', 'git', 'files', 'history'] : ['general', 'files', 'history'];
 
 export interface ProjectDetailsProps {
   project: Project;
@@ -34,7 +36,7 @@ export interface ProjectDetailsProps {
 export const ProjectDetails = observer((props: ProjectDetailsProps) => {
   const { t } = useTranslation();
   const { project, teams, onTab, onChanged, isAdmin, canWrite } = props;
-  const tabs = project.is_cluster ? CLUSTER_TABS : PROJECT_TABS;
+  const tabs = project.is_settings ? settingsTabs(project.has_git) : PROJECT_TABS;
   // Вкладку помнит адрес: в нём могла остаться та, которой у этого проекта нет.
   const tab = tabs.find((value) => value === props.tab) ?? 'general';
   const labels: Record<ProjectTab, string> = {
