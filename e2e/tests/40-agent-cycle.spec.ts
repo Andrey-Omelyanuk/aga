@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { api, onStation, PROJECT } from './lib/stand';
+import { ADMIN_BOT, onStation, PROJECT } from './lib/stand';
 import {
   agentReply,
   as,
@@ -25,7 +25,7 @@ import {
 // стенде. Шаги идут по очереди и продолжают друг друга: сессия — чат для
 // остальных. Проект ведёт команда ollama (bob — глобальный админ — её создал,
 // alice и боты `*-lite` — члены; ролей в команде нет); агент alice — её замена,
-// в сиде выключен. Станции ws-1 и ws-2 — с описаниями, без держателя и гостей.
+// в сиде выключен; станции и проект на них ведёт бот-админ. Станции ws-1 и ws-2 — с описаниями, без держателя и гостей.
 // Описание — e2e/README.md.
 test.describe.configure({ mode: 'serial' });
 
@@ -272,46 +272,43 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
     await details.getByRole('button', { name: 'Сохранить агента' }).click();
     await expect(page.getByText('Агент сохранён').last()).toBeVisible();
   }
-  // Дальше админ команды — агент alice на mock. ops-lite из сида ходит в
-  // настоящую модель и отвечал бы вместе с ним — админ его выключает.
-  const ops = await openUser(bob, 'ops-lite');
-  await ops.getByRole('button', { name: 'Выключить' }).click();
-  await expect(ops).toContainText('выключен');
-  // Глобальный админ bob назначает агента alice агентом-админом; у alice
-  // кнопки назначения нет.
-  let aliceDetails = await openUser(bob, 'alice');
-  await aliceDetails.getByRole('button', { name: 'Сделать админом команды' }).click();
-  await expect(aliceDetails).toContainText('админ команды');
-  aliceDetails = await openUser(alice, 'alice');
-  await expect(
-    aliceDetails.getByRole('button', { name: 'Сделать админом команды' }),
-  ).toHaveCount(0);
+  // Станции ведёт бот-админ сида: bob переводит его на mock. alice видит, кто он, но
+  // ни назначить, ни снять его не может; агента человека не назначить никому.
+  const appoint = { name: /бот(ом|а)-админ/ };
+  const admin = await openUser(bob, ADMIN_BOT);
+  await expect(admin).toContainText('бот-админ');
+  await admin.getByLabel('Подключение к LLM').selectOption({ label: conn.name });
+  await admin.getByRole('button', { name: 'Сохранить агента' }).click();
+  await expect(bob.getByText('Агент сохранён').last()).toBeVisible();
+  await expect(admin.getByRole('button', appoint)).toHaveCount(1);
+  const seen = await openUser(alice, ADMIN_BOT);
+  await expect(seen).toContainText('бот-админ');
+  await expect(seen.getByRole('button', appoint)).toHaveCount(0);
 
   // Агент alice у bob — только просмотр.
   await userRow(bob, 'alice').click();
+  await expect(userDetails(bob)).toContainText('включён');
   await expect(userDetails(bob).getByRole('button', { name: 'Сохранить агента' })).toHaveCount(0);
+  await expect(userDetails(bob).getByRole('button', appoint)).toHaveCount(0);
 
-  // После перезагрузки агенты на месте: состояние, у alice —
-  // флаг админа команды.
+  // После перезагрузки агенты на месте.
   await bob.reload();
   for (const agent of agents) {
     await userRow(bob, agent.user).click();
-    const details = userDetails(bob);
-    await expect(details).toContainText('включён');
-    if (agent.user === 'alice') await expect(details).toContainText('админ команды');
+    await expect(userDetails(bob)).toContainText('включён');
   }
 });
 
-test('station: alice’s admin agent sets up the project on ws-1 and describes it', async ({ browser }) => {
+test('station: the admin bot sets up the project on ws-1 and describes it', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
 
-  // Агент-админ ставит проект на станцию (клон из git ядра с доступом команды).
-  await send(bob, `@alice поставь проект на ${WS}`);
+  // Бот-админ ставит проект на станцию (клон из git ядра с доступом команды).
+  await send(bob, `@${ADMIN_BOT} поставь проект на ${WS}`);
   // Вывод ls многострочный: README.md — не в первой строке, отсюда флаг s.
-  await expect(agentReply(bob, /Готово \(e2e mock\).*README/s).last()).toBeVisible({ timeout: 3 * 60_000 });
-  await send(bob, `@alice опиши станцию ${WS}`);
-  await expect(agentReply(bob, `Описание станции ${WS} записано`)).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /Готово \(e2e mock\).*README/s, ADMIN_BOT).last()).toBeVisible({ timeout: 3 * 60_000 });
+  await send(bob, `@${ADMIN_BOT} опиши станцию ${WS}`);
+  await expect(agentReply(bob, `Описание станции ${WS} записано`, ADMIN_BOT)).toBeVisible({ timeout: 2 * 60_000 });
 
   const ws1 = await openSpace(bob, WS);
   await expect(ws1).toContainText('site в /work/project (e2e)');
@@ -327,13 +324,13 @@ test('station: alice’s admin agent sets up the project on ws-1 and describes i
 test('work: the agent runs a command on its station — the file shows in Files and Changes', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
-  await send(bob, '@alice создай файл');
+  await send(bob, `@${ADMIN_BOT} создай файл`);
 
   // Шаг агента — команда на станции: свёрнута в блок, внутри — вывод; затем
   // финальный ответ.
-  const step = await openStep(bob, `${WS}$ echo e2e-content > /work/project/e2e-created.txt`);
+  const step = await openStep(bob, `${WS}$ echo e2e-content > /work/project/e2e-created.txt`, ADMIN_BOT);
   await expect(step.locator('pre')).toBeVisible();
-  await expect(agentReply(bob, /Готово \(e2e mock\)/).last()).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /Готово \(e2e mock\)/, ADMIN_BOT).last()).toBeVisible({ timeout: 2 * 60_000 });
 
   // «Изменения» станции: новый файл против основной ветки.
   await openChanges(bob);
@@ -348,11 +345,11 @@ test('work: the agent runs a command on its station — the file shows in Files 
   await expect(bob.getByText('e2e-content').last()).toBeVisible();
 });
 
-test('files: alice’s agent puts a file into project files with aga — bob sees it, its address opens without login', async ({ browser }) => {
+test('files: the admin bot puts a file into project files with aga — bob sees it, its address opens without login', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
-  await send(bob, '@alice положи файл');
-  await expect(agentReply(bob, /Готово \(e2e mock\).*записано: docs\/e2e\.md/s).last()).toBeVisible({
+  await send(bob, `@${ADMIN_BOT} положи файл`);
+  await expect(agentReply(bob, /Готово \(e2e mock\).*записано: docs\/e2e\.md/s, ADMIN_BOT).last()).toBeVisible({
     timeout: 2 * 60_000,
   });
 
@@ -407,7 +404,7 @@ test('media: bob attaches photos — the agent makes a video of them, it plays i
   await inSession(bob);
   const photos = ['sea.png', 'sky.png'].map((name) => ({ name, mimeType: 'image/png', buffer: PNG }));
   await bob.locator('input[type="file"]').setInputFiles(photos);
-  await composer(bob).getByRole('textbox').fill('@alice сделай ролик из этих фото');
+  await composer(bob).getByRole('textbox').fill(`@${ADMIN_BOT} сделай ролик из этих фото`);
   await composer(bob).getByRole('button', { name: 'Отправить' }).click();
 
   // Фото видны в чате и открываются по клику.
@@ -420,7 +417,7 @@ test('media: bob attaches photos — the agent makes a video of them, it plays i
   await bob.keyboard.press('Escape');
 
   // Агент скачал оба фото на станцию и прислал ролик в этот же чат.
-  await expect(agentReply(bob, /Готово \(e2e mock\).*sea\.png.*sky\.png.*clip\.webm/s).last()).toBeVisible({
+  await expect(agentReply(bob, /Готово \(e2e mock\).*sea\.png.*sky\.png.*clip\.webm/s, ADMIN_BOT).last()).toBeVisible({
     timeout: 2 * 60_000,
   });
   const clip = bob.locator('video[aria-label="clip.webm"]');
@@ -443,7 +440,7 @@ test('media: bob attaches photos — the agent makes a video of them, it plays i
   await input.pressSequentially('здесь темно');
   await composer(bob).getByRole('button', { name: 'Отправить' }).click();
   await expect(
-    agentReply(bob, /Готово \(e2e mock\).*в ответ на chat:m\d+\/clip\.webm.*0:02 — здесь темно/s).last(),
+    agentReply(bob, /Готово \(e2e mock\).*в ответ на chat:m\d+\/clip\.webm.*0:02 — здесь темно/s, ADMIN_BOT).last(),
   ).toBeVisible({ timeout: 2 * 60_000 });
 });
 
@@ -489,7 +486,7 @@ test('voice: bob chooses who transcribes, records his voice — the agent gets t
   ).toBeVisible({ timeout: 2 * 60_000 });
 });
 
-test('env: bob sets a variable and a secret — the admin agent hears of it, passes the secret by name and restarts the station', async ({ browser }) => {
+test('env: bob sets a variable and a secret — the admin bot hears of it, passes the secret by name and restarts the station', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await bob.goto('/config/projects/1');
   const project = bob.getByTestId('project-1');
@@ -508,34 +505,34 @@ test('env: bob sets a variable and a secret — the admin agent hears of it, pas
   await secret.getByRole('button', { name: 'Показать' }).click();
   await expect(secret).toContainText('tok-e2e-123');
 
-  // Агенту-админу alice — сообщения с упоминанием в чате проекта, который есть у
+  // Боту-админу — сообщения с упоминанием в чате проекта, который есть у
   // bob в списке: это сессия, он в неё писал.
   await inSession(bob);
-  await expect(messages(bob, `@alice переменные проекта «${PROJECT}» изменились`)).toBeVisible();
-  await expect(messages(bob, `@alice секреты проекта «${PROJECT}» изменились`)).toBeVisible();
+  await expect(messages(bob, `@${ADMIN_BOT} переменные проекта «${PROJECT}» изменились`)).toBeVisible();
+  await expect(messages(bob, `@${ADMIN_BOT} секреты проекта «${PROJECT}» изменились`)).toBeVisible();
 
-  // Агент-админ передаёт значения на станцию: секрет — по имени, значение
+  // Бот-админ передаёт значения на станцию: секрет — по имени, значение
   // модели не возвращается.
-  await send(bob, `@alice передай переменную ${WS}`);
-  await expect(agentReply(bob, `Переменная E2E_MODE передана на станцию ${WS}`).last()).toBeVisible({
+  await send(bob, `@${ADMIN_BOT} передай переменную ${WS}`);
+  await expect(agentReply(bob, `Переменная E2E_MODE передана на станцию ${WS}`, ADMIN_BOT).last()).toBeVisible({
     timeout: 2 * 60_000,
   });
-  await send(bob, `@alice передай секрет ${WS}`);
-  await expect(agentReply(bob, `Секрет E2E_TOKEN передан на станцию ${WS}`).last()).toBeVisible({
+  await send(bob, `@${ADMIN_BOT} передай секрет ${WS}`);
+  await expect(agentReply(bob, `Секрет E2E_TOKEN передан на станцию ${WS}`, ADMIN_BOT).last()).toBeVisible({
     timeout: 2 * 60_000,
   });
-  await expect(agentReply(bob, 'tok-e2e-123')).toHaveCount(0);
+  await expect(agentReply(bob, 'tok-e2e-123', ADMIN_BOT)).toHaveCount(0);
 
-  // Новые значения — после перезапуска станции агентом-админом.
-  await send(bob, `@alice перезапусти станцию ${WS}`);
-  await expect(agentReply(bob, /Готово \(e2e mock\).*перезапущена/s).last()).toBeVisible({ timeout: 3 * 60_000 });
-  await send(bob, `@alice покажи окружение ${WS}`);
-  const reply = agentReply(bob, /Готово \(e2e mock\).*mode=on token=\*\*\*/s).last();
+  // Новые значения — после перезапуска станции ботом-админом.
+  await send(bob, `@${ADMIN_BOT} перезапусти станцию ${WS}`);
+  await expect(agentReply(bob, /Готово \(e2e mock\).*перезапущена/s, ADMIN_BOT).last()).toBeVisible({ timeout: 3 * 60_000 });
+  await send(bob, `@${ADMIN_BOT} покажи окружение ${WS}`);
+  const reply = agentReply(bob, /Готово \(e2e mock\).*mode=on token=\*\*\*/s, ADMIN_BOT).last();
   await expect(reply).toBeVisible({ timeout: 2 * 60_000 });
   await expect(bob.getByText('tok-e2e-123')).toHaveCount(0);
 });
 
-test('publish: a running app has no link until asked; the admin agent publishes it, anyone opens it; unpublished, it is gone', async ({ browser }) => {
+test('publish: a running app has no link until asked; the admin bot publishes it, anyone opens it; unpublished, it is gone', async ({ browser }) => {
   // Приложение на станции: на каждый запрос — страница. Запускаем мимо агента:
   // предмет проверки — публикация, а не запуск.
   const page = '<h1>Магазин e2e</h1>';
@@ -558,8 +555,8 @@ nohup setsid nc -lk -p 3001 -e /tmp/shop.sh >/dev/null 2>&1 </dev/null &`,
 
   const bob = await as(browser, 'bob');
   await inSession(bob);
-  await send(bob, `@alice опубликуй магазин на ${WS}`);
-  await expect(agentReply(bob, `Опубликовано: ${link}`).last()).toBeVisible({ timeout: 2 * 60_000 });
+  await send(bob, `@${ADMIN_BOT} опубликуй магазин на ${WS}`);
+  await expect(agentReply(bob, `Опубликовано: ${link}`, ADMIN_BOT).last()).toBeVisible({ timeout: 2 * 60_000 });
   await outsider.goto(link);
   await expect(outsider.getByRole('heading', { name: 'Магазин e2e' })).toBeVisible();
 
@@ -572,12 +569,12 @@ nohup setsid nc -lk -p 3001 -e /tmp/shop.sh >/dev/null 2>&1 </dev/null &`,
   await expect(app).not.toContainText(`${WS}:3001`);
   await expect(await openTechDetails(alice.getByTestId('project-apps'))).toContainText(`${WS}:3001`);
   await alice.goto('/config/projects/1/history');
-  await expect(alice.getByTestId('project-history')).toContainText('@alice: опубликовал приложение shop-e2e');
+  await expect(alice.getByTestId('project-history')).toContainText(`@${ADMIN_BOT}: опубликовал приложение shop-e2e`);
   await expect(alice.getByTestId('project-history')).not.toContainText(`${WS}:3001`);
 
   await inSession(bob);
-  await send(bob, '@alice сними магазин');
-  await expect(agentReply(bob, 'Публикация снята').last()).toBeVisible({ timeout: 2 * 60_000 });
+  await send(bob, `@${ADMIN_BOT} сними магазин`);
+  await expect(agentReply(bob, 'Публикация снята', ADMIN_BOT).last()).toBeVisible({ timeout: 2 * 60_000 });
   await outsider.goto(link);
   await expect(nothing).toBeVisible();
   // Само приложение на станции продолжает работать.
@@ -586,12 +583,12 @@ nohup setsid nc -lk -p 3001 -e /tmp/shop.sh >/dev/null 2>&1 </dev/null &`,
   await outsider.context().close();
 });
 
-test('folders: the admin agent grants bob’s ordinary agent a folder; revoked, it is refused', async ({ browser }) => {
+test('folders: the admin bot grants bob’s ordinary agent a folder; revoked, it is refused', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
-  await send(bob, `@alice выдай доступ bob к /work/project на ${WS}`);
+  await send(bob, `@${ADMIN_BOT} выдай доступ bob к /work/project на ${WS}`);
   // Ждём финальный ответ: вывод инструмента свёрнут, а «@» mock-LLM убирает.
-  await expect(agentReply(bob, `Агенту bob выдан доступ к папке /work/project станции ${WS}`)).toBeVisible({
+  await expect(agentReply(bob, `Агенту bob выдан доступ к папке /work/project станции ${WS}`, ADMIN_BOT)).toBeVisible({
     timeout: 2 * 60_000,
   });
 
@@ -618,13 +615,13 @@ test('folders: the admin agent grants bob’s ordinary agent a folder; revoked, 
 
   // Отзываем доступ — агент bob больше не работает на станции.
   await inSession(bob);
-  await send(bob, `@alice отзови доступ bob к /work/project на ${WS}`);
-  await expect(agentReply(bob, `Доступ bob к папке /work/project станции ${WS} отозван`)).toBeVisible({
+  await send(bob, `@${ADMIN_BOT} отзови доступ bob к /work/project на ${WS}`);
+  await expect(agentReply(bob, `Доступ bob к папке /work/project станции ${WS} отозван`, ADMIN_BOT)).toBeVisible({
     timeout: 2 * 60_000,
   });
   await inSession(alice);
   await send(alice, '@bob запиши файл ещё раз');
-  await expect(agentReply(bob, /попроси агента-админа.*alice/s, 'bob').last()).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /попроси бота-админа.*admin/s, 'bob').last()).toBeVisible({ timeout: 2 * 60_000 });
 });
 
 test('agents talk through the chat: alice’s agent asks @bob, bob’s agent answers', async ({ browser }) => {

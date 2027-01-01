@@ -5,7 +5,7 @@ import { as, loginViaLocal, openSpace, openTechDetails, profileLink } from './li
 // просроченный токен обновляется молча, выход возвращает на экран входа.
 
 test('stations are read-only: neither participant nor admin gets station controls', async ({ browser }) => {
-  // Сид: ws-1 с описанием. Станциями управляют только агенты-админы
+  // Сид: ws-1 с описанием. Станциями управляет только бот-админ
   // инструментами; человек-админ тоже не управляет станциями из интерфейса.
   const alice = await as(browser, 'alice');
   const ws1 = await openSpace(alice);

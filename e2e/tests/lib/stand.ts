@@ -18,6 +18,9 @@ export type UserName = keyof typeof USERS;
  *  git-репозиторий хранит ядро (`/git/1.git`, страница в первом коммите). */
 export const PROJECT = 'site';
 
+/** Бот-админ сида: один на всю aga, в командах не состоит. */
+export const ADMIN_BOT = 'admin';
+
 export const authFile = (user: UserName) => `.auth/${process.env.E2E_NAMESPACE}/${user}.json`;
 
 async function token(user: UserName): Promise<string> {
@@ -97,6 +100,3 @@ export function start(workload: string): void {
 /** Команда на станции от root — подготовка и проверка мимо агентов. */
 export const onStation = (station: string, command: string) =>
   kubectl('exec', station, '--', 'sh', '-c', command);
-
-/** Наборы и тома стенда — мимо aga: что на самом деле есть в кластере. */
-export const workloads = () => kubectl('get', 'statefulset,pvc', '-o', 'name');

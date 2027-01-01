@@ -19,10 +19,7 @@
 //   «покажи окружение»     → shell: echo переменной и секрета проекта;
 //   «сделай ролик»         → shell: скачать фото, приложенные к сообщению, и прислать в чат clip.webm;
 //   «запусти curl»         → shell: curl … (нет в списке инструментов — отказ);
-//   «покажи поды»          → shell в кластере (суперадмин): kubectl get pods;
-//   «опиши кластер»        → shell в кластере: клон репозитория кластера, коммит и пуш;
-//   «создай станцию»       → create_station e2e-lab для команды ollama;
-//   «удали станцию»        → delete_station (вопрос «да/нет» задаёт aga);
+//   «выдели станцию»       → give_station: команде ollama;
 //   «создай команду»       → create_team e2e-docs с alice;
 //   «создай проект»        → create_project e2e-shop этой команды;
 //   «задай секрет»         → set_secret E2E_KEY проекта e2e-shop (значение спросит aga);
@@ -70,9 +67,6 @@ const QUESTION = 'Разрешить деплой на прод?';
 // ядра команда агента получает от рантайма.
 const PROJECT = '"$AGA_URL/git/1.git"';
 
-// Репозиторий кластера: сид заводит его проект последним.
-const CLUSTER = '"$AGA_URL/git/4.git"';
-
 const text = (m) => (typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? ''));
 const final = (content) => ({ role: 'assistant', content });
 const call = (name, args) => ({
@@ -111,10 +105,7 @@ const TOOLS = [
   ['забери файл', (st) => shell(st, 'aga files get project:docs/e2e.md - && echo e2e-bob > /tmp/bob.md && aga files put /tmp/bob.md project:docs/bob.md')],
   ['сделай ролик', makeClip],
   ['запиши файл', (st) => shell(st, 'echo bob-wrote > /work/project/bob.txt && cat /work/project/bob.txt && id -un')],
-  ['покажи поды', () => shell('cluster', 'kubectl get pods -o name')],
-  ['опиши кластер', () => shell('cluster', `cd "$(mktemp -d)" && git clone -q ${CLUSTER} . && git checkout -q -B main && kubectl get statefulsets -o name > stations.txt && git add . && git commit -q -m "Станции кластера (e2e)" && git push -q origin main && git log --format=%s`)],
-  ['создай станцию', () => call('create_station', { name: 'e2e-lab', team: 'ollama' })],
-  ['удали станцию', (st) => call('delete_station', { station: st })],
+  ['выдели станцию', (st) => call('give_station', { station: st, team: 'ollama' })],
   ['создай команду', () => call('create_team', { name: 'e2e-docs', members: ['alice'] })],
   ['создай проект', () => call('create_project', { name: 'e2e-shop', team: 'e2e-docs' })],
   ['задай секрет', () => call('set_secret', { project: 'e2e-shop', name: 'E2E_KEY' })],

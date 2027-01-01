@@ -15,6 +15,14 @@ PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.63.0-noble"
 bash "$ROOT/infra/stand.sh" up
 need_stand
 
+# Станция, которую поднимает владелец кластера, а не манифесты стенда. От прошлого
+# прогона она осталась — берём её: сид снова сделает её ничьей.
+E2E_STATION="$(k get statefulset -l aga/station -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+if [ -z "$E2E_STATION" ]; then
+  MEMORY=1Gi bash "$ROOT/infra/stand.sh" station-add
+  E2E_STATION="$(k get statefulset -l aga/station -o jsonpath='{.items[0].metadata.name}')"
+fi
+
 echo "==> сид, mock-LLM"
 {
   kubectl create configmap llm-mock --from-file=s.js="$E2E_DIR/fixtures/mock-llm.js" \
@@ -81,7 +89,7 @@ for host in dev api auth pub-sub; do HOSTS+=(--add-host "$host.$DOMAIN:127.0.0.1
 # kubectl с kubeconfig кластера — для тестов устойчивости.
 docker run --rm --init --network "$CLUSTER" --ipc host "${HOSTS[@]}" \
   --user "$(id -u):$(id -g)" --sysctl net.ipv4.ip_unprivileged_port_start=0 \
-  -e HOME=/tmp -e CI=1 -e E2E_LLM_MODEL="${E2E_LLM_MODEL:-}" \
+  -e HOME=/tmp -e CI=1 -e E2E_LLM_MODEL="${E2E_LLM_MODEL:-}" -e E2E_STATION="$E2E_STATION" \
   -e E2E_BASE_URL="$DEV_URL" -e E2E_CORE="$API_URL" -e E2E_NAMESPACE="$NS" \
   -e KUBECONFIG=/kubeconfig -e NODE_IP="$NODE_IP" -e PORT_ON_HOST="$PORT_ON_HOST" \
   -v "$KUBECONFIG":/kubeconfig:ro -v "$KUBECTL_BIN":/usr/local/bin/kubectl:ro \
