@@ -15,6 +15,7 @@ import { formatClock, formatDateTime } from '@/utils/dates';
 import { MessageFiles } from './MessageFiles';
 import { MessageText } from './MessageText';
 import { MessageVoice } from './MessageVoice';
+import { SecretAnswer } from './SecretAnswer';
 import { WorkingDot } from './WorkingDot';
 import { isHeard } from './talk';
 
@@ -23,11 +24,15 @@ export interface MessageActions {
   /** Ответить; `note` — с чего начать ответ. */
   onReply: (message: ChatMessage, note?: string) => void;
   onStartThread: (message: ChatMessage) => void;
+  /** Человек ответил не через поле ввода чата. */
+  onAnswered: () => void;
   /** Только в нити: копия сообщения в родительский чат. */
   onToParent?: (message: ChatMessage) => void;
 }
 
 export interface MessageItemProps {
+  /** Чат или нить, где это сообщение. */
+  chatId: number;
   message: ChatMessage;
   author: string;
   /** Имя и время над первой репликой группы. */
@@ -51,6 +56,7 @@ export const threadTitle = (thread: ChatThread, fallback: string) =>
   thread.messages[0]?.title || `${fallback}${thread.id}`;
 
 export function MessageItem({
+  chatId,
   message,
   author,
   header,
@@ -119,11 +125,14 @@ export function MessageItem({
         >
           <div className="mb-1 text-xs font-medium text-warning">{t('chat.waitsForAnswer')}</div>
           {text}
-          {actions && (
-            <Button size="sm" className="mt-2" onClick={act(actions.onReply)}>
-              {t('chat.reply')}
-            </Button>
-          )}
+          {actions &&
+            (message.wants_secret ? (
+              <SecretAnswer chatId={chatId} questionId={message.id} onAnswered={actions.onAnswered} />
+            ) : (
+              <Button size="sm" className="mt-2" onClick={act(actions.onReply)}>
+                {t('chat.reply')}
+              </Button>
+            ))}
         </div>
       ) : (
         text

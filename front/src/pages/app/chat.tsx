@@ -216,6 +216,7 @@ const ChatPage = observer(() => {
               ? {
                   onReply: startReply,
                   onStartThread: (m) => setOpenThread({ path: [], draftFrom: m }),
+                  onAnswered: () => void reload(),
                 }
               : undefined
           }

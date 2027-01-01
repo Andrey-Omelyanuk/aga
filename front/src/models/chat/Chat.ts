@@ -24,6 +24,8 @@ export interface ChatMessage {
   kind?: string;
   /** Вопрос агента, который ещё ждёт ответа (ответ — `parent_id` на него). */
   pending_question?: boolean;
+  /** Ответ на него — ключ или пароль: его вводят в защищённое поле. */
+  wants_secret?: boolean;
   /** Источник: 'user' — набрано человеком, 'agent' — ответ агента от имени автора. */
   origin?: string;
   /** Файлы, прикреплённые к сообщению (из файлов корневого чата). */
@@ -202,6 +204,8 @@ export const messageApi = {
       ...(voices.length > 0 && { voices }),
       ...(talk && { talk }),
     }),
+  /** Ключ или пароль в ответ на вопрос суперадмина: в чат уходит `***`. */
+  giveSecret: (questionId: number, value: string) => http.post(`/messages/${questionId}/secret`, { value }),
   /** Запись ответа; озвучивает его ядро при первом запросе. */
   voice: async (messageId: number): Promise<Blob> =>
     (await http.get(`/messages/${messageId}/voice`, { responseType: 'blob' })).data,

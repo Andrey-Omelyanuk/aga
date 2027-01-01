@@ -307,6 +307,15 @@ describe('История', () => {
     expect(entries[1]).toContain('@alice: projects.log.created');
   });
 
+  it('в истории проекта видно, по чьей просьбе его изменил суперадмин', async () => {
+    const entry = { actor_id: 9, actor_name: 'root-bot', created_at: '2026-12-20T10:00:00Z' };
+    vi.mocked(http.get).mockResolvedValue({
+      data: [{ ...entry, id: 1, action: 'renamed', detail: 'shop', asked_by_name: 'bob' }],
+    });
+    const { container } = await render({}, false, 'history');
+    expect(container.textContent).toContain('@root-bot history.askedBy @bob: projects.log.renamed shop');
+  });
+
   it('в истории проекта участник видит публикации без станции и порта', async () => {
     const entry = { actor_id: 1, actor_name: 'ops', created_at: '2026-12-20T10:00:00Z' };
     vi.mocked(http.get).mockResolvedValue({

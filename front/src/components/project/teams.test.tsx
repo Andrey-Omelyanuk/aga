@@ -63,6 +63,7 @@ const history: TeamHistoryEntry[] = [
   { id: 1, action: 'added', user_id: 3, user_name: 'bob', actor_id: 3, actor_name: 'bob', created_at: '2026-12-05T09:00:00Z' },
   { id: 2, action: 'added', user_id: 6, user_name: 'carol', actor_id: 3, actor_name: 'bob', created_at: '2026-12-05T09:01:00Z' },
   { id: 3, action: 'removed', user_id: 6, user_name: 'carol', actor_id: 3, actor_name: 'bob', created_at: '2026-12-06T10:30:00Z' },
+  { id: 4, action: 'added', user_id: 6, user_name: 'carol', actor_id: 9, actor_name: 'root-bot', asked_by_name: 'bob', created_at: '2026-12-07T10:30:00Z' },
 ];
 
 async function renderEditor(canManage: boolean, onChanged = () => {}) {
@@ -208,7 +209,7 @@ describe('teams page', () => {
   it('в истории команды видно, кто, когда и кого в неё добавил', async () => {
     const { container } = await renderEditor(false);
     const entries = Array.from(container.querySelectorAll('[data-testid="team-history-entry"]'));
-    expect(entries.length).toBe(3);
+    expect(entries.length).toBe(4);
     const added = entries[1].textContent ?? '';
     expect(added).toContain('@bob teams.historyAdded @carol');
     expect(added).toContain(new Date('2026-12-05T09:01:00Z').toLocaleString('ru'));
@@ -220,5 +221,12 @@ describe('teams page', () => {
     const removed = entries[2].textContent ?? '';
     expect(removed).toContain('@bob teams.historyRemoved @carol');
     expect(removed).toContain(new Date('2026-12-06T10:30:00Z').toLocaleString('ru'));
+  });
+
+  it('в истории команды видно, по чьей просьбе её изменил суперадмин', async () => {
+    const { container } = await renderEditor(false);
+    const entries = [...container.querySelectorAll('[data-testid="team-history-entry"]')];
+    expect(entries[3].textContent).toContain('@root-bot history.askedBy @bob teams.historyAdded @carol');
+    expect(entries[2].textContent).not.toContain('history.askedBy');
   });
 });

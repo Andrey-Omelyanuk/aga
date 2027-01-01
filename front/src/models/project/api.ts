@@ -226,6 +226,8 @@ export interface ProjectHistoryEntry {
   detail: string;
   actor_id: number;
   actor_name: string;
+  /** Кто попросил: правку по его просьбе сделал суперадмин (`actor`). */
+  asked_by_name?: string | null;
   created_at: string;
 }
 

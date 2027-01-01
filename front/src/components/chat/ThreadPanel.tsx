@@ -102,6 +102,7 @@ export const ThreadPanel = observer((props: ThreadPanelProps) => {
                 ? {
                     onReply: startReply,
                     onStartThread: props.onStartThread,
+                    onAnswered: onChanged,
                     onToParent: toParent,
                   }
                 : undefined

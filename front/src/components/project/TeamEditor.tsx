@@ -126,7 +126,9 @@ export const TeamEditor = observer((props: TeamEditorProps) => {
               {entries.map((e) => (
                 <li key={e.id} data-testid="team-history-entry">
                   <span className="text-muted-foreground">{formatDateTime(e.created_at)}</span> @
-                  {e.actor_name} {t(e.action === 'added' ? 'teams.historyAdded' : 'teams.historyRemoved')} @
+                  {e.actor_name}
+                  {e.asked_by_name && ` ${t('history.askedBy')} @${e.asked_by_name}`}{' '}
+                  {t(e.action === 'added' ? 'teams.historyAdded' : 'teams.historyRemoved')} @
                   {e.user_name}
                 </li>
               ))}

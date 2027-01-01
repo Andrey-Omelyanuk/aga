@@ -331,6 +331,38 @@ describe('ChatPage', () => {
     expect(byTestId(container, 'reply-to')).toBeNull();
   });
 
+  /** Суперадмин просит ключ; возвращает поле под его вопросом. */
+  const openWithSecret = async () => {
+    const question = { author_id: 2, pending_question: true, wants_secret: true };
+    const container = await open({
+      participants: [coder],
+      messages: [msg(5, 'Нужен ключ', question), msg(6, 'Сливать?', { author_id: 2, pending_question: true })],
+    });
+    expect(container.querySelectorAll('[data-testid="secret-answer"]')).toHaveLength(1);
+    return byTestId(container, 'secret-answer')!;
+  };
+
+  it('под вопросом о ключе — защищённое поле, и значение уходит мимо сообщений', async () => {
+    const secret = await openWithSecret();
+    const input = field<HTMLTextAreaElement>(secret, 'chat.secretValue');
+    // Не подсказывается и не запоминается браузером.
+    expect(input.autocomplete).toBe('off');
+    expect(button(secret, 'common.save').disabled).toBe(true);
+    type(input, 'sk-key');
+    vi.mocked(loadChatDetail).mockClear();
+    await click(button(secret, 'common.save'));
+    expect(http.post).toHaveBeenCalledWith('/messages/5/secret', { value: 'sk-key' });
+    expect(sentMessages()).toEqual([]);
+    expect(loadChatDetail).toHaveBeenCalled();
+  });
+
+  it('защищённое поле можно закрыть без значения: уходит обычный ответ', async () => {
+    const secret = await openWithSecret();
+    await click(button(secret, 'chat.secretDecline'));
+    expect(sentMessages()).toEqual([['/chats/42/messages', { body: 'chat.secretDeclined', parent_id: 5 }]]);
+    expect(http.post).not.toHaveBeenCalledWith('/messages/5/secret', expect.anything());
+  });
+
   it('пока агент работает, под лентой видно, чей он', async () => {
     expect(byTestId(await open({ workers: [coder] }), 'working')).not.toBeNull();
     expect(byTestId(await open(), 'working')).toBeNull();

@@ -48,7 +48,8 @@ export const ProjectHistory = ({ projectId, isAdmin }: ProjectHistoryProps) => {
           <ol className="mt-1 space-y-0.5 text-sm">
             {entries.map((e) => (
               <li key={e.id} data-testid="project-history-entry">
-                <span className="text-muted-foreground">{formatDateTime(e.created_at)}</span> @{e.actor_name}:{' '}
+                <span className="text-muted-foreground">{formatDateTime(e.created_at)}</span> @{e.actor_name}
+                {e.asked_by_name && ` ${t('history.askedBy')} @${e.asked_by_name}`}:{' '}
                 {labels[e.action]}
                 {e.detail && (
                   <>

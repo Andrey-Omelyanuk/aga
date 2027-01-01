@@ -234,6 +234,7 @@ export const MessageFeed = observer((props: MessageFeedProps) => {
                       return (
                         <MessageItem
                           key={item.key}
+                          chatId={feedId}
                           message={message}
                           author={user.name}
                           header={i === 0 ? header : undefined}
