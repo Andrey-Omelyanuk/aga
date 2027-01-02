@@ -302,25 +302,21 @@ async fn in_project_chat_admin_bot_has_no_mcp_server_tools() {
     assert!(stations.mcp_place().await.is_err());
 }
 
-/// Инструментов `tools` у бота-админа в чате проекта нет, и вызов вслепую отклонён.
-async fn has_none_of(tools: &[&str]) {
+/// Инструментов планов у него нет, и вызов вслепую отклонён.
+#[tokio::test]
+async fn in_project_chat_admin_bot_keeps_no_plans() {
     let s = fixture("Готово").await;
     let bot = s.admin_bot("ops").await;
     let names = tool_names(&s.admin_request("@ops помоги").await);
     let stations = s.runtime.stations_for(caller(bot, s.chat_id), true);
-    for tool in tools {
+    for tool in crate::runtime::plans::PLAN_TOOLS {
         assert!(!names.contains(&tool.to_string()), "{names:?}");
-        let args = json!({"title": "План", "items": ["Раз"], "text": "проверь", "plan": 1});
+        let args = json!({"title": "План", "items": ["Раз"], "plan": 1});
         let Reply::Text(answer) = stations.call(tool.to_string(), args).await else {
             panic!("{tool} ждёт человека");
         };
         assert!(answer.contains("ведут боты команды"), "{tool}: {answer}");
     }
-}
-
-#[tokio::test]
-async fn in_project_chat_admin_bot_keeps_no_plans() {
-    has_none_of(crate::runtime::plans::PLAN_TOOLS).await;
 }
 
 // === Кому поручить разработку ===

@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 
+use super::external::{give_original, head};
 use super::plans::{system_prompt, watched_llm};
 use super::settings_chat::{calls, private};
 use super::*;
@@ -920,4 +921,83 @@ async fn scheduled_message_is_not_answer_to_admin_bot_question() {
     let trace = &p.stand.runtime.trace_store;
     let pending = trace.pending_for_question_message(question.id).await;
     assert!(pending.unwrap().is_some());
+}
+
+/// Чат, где бот-админ `ops` по просьбе bob поставил задачу «каждый день отправляй
+/// main»; пути git проекта в ядре и его внешнего репозитория.
+async fn daily_push() -> (Stand, std::path::PathBuf, std::path::PathBuf) {
+    let tomorrow = (Utc::now() + Duration::days(1)).format("%Y-%m-%d 20:00");
+    let task = json!({
+        "title": "Отправка main",
+        "text": "Отправь main во внешний репозиторий",
+        "every": "day",
+        "at": tomorrow.to_string(),
+    });
+    let s = fixture_seq(vec![
+        calls("schedule_task", task),
+        "Буду отправлять каждый день в 20:00",
+        calls("push_external", json!({"branch": "main"})),
+        "main отправлен",
+    ])
+    .await;
+    let (core, original) = give_original(&s).await;
+    s.admin_bot("ops").await;
+    let asked = "@ops каждый день в 20:00 отправляй main во внешний репозиторий";
+    let asked = s.say(s.bob, asked).await;
+    assert!(s.handle(asked.id).await);
+    (s, core, original)
+}
+
+impl Stand {
+    /// Запустить единственную задачу чата в её срок и дождаться конца прогона.
+    async fn run_in_time(&self) {
+        let time = self.next_run().await.unwrap();
+        let run = self.runtime.run_due(time).await.pop().unwrap();
+        self.handle(run).await;
+    }
+}
+
+#[tokio::test]
+async fn on_request_in_project_chat_admin_bot_schedules_task() {
+    let (s, _, original) = daily_push().await;
+    let task = s.tasks().await.pop().unwrap();
+    assert_eq!((task.agent_name.as_str(), task.asked_by_id), ("ops", s.bob));
+    assert_eq!(task.title, "Отправка main");
+    assert!(task.every.is_some());
+    // До срока ничего не уходит.
+    assert_eq!(head(&original, "main"), "");
+}
+
+#[tokio::test]
+async fn in_time_admin_bot_itself_sends_main_to_external_repository() {
+    let (s, core, original) = daily_push().await;
+    s.run_in_time().await;
+    assert!(!head(&core, "main").is_empty());
+    assert_eq!(head(&original, "main"), head(&core, "main"));
+    // Задача остаётся: завтра — снова.
+    assert!(s.next_run().await.is_some());
+}
+
+#[tokio::test]
+async fn report_about_scheduled_push_comes_to_project_chat() {
+    let (s, _, _) = daily_push().await;
+    s.run_in_time().await;
+    let report = s.last().await;
+    let author = s.chat.user_name(report.author_id).await.unwrap();
+    assert_eq!(
+        (author.as_str(), report.body.as_str()),
+        ("ops", "main отправлен")
+    );
+    assert!(report.report_thread_id.is_some());
+}
+
+#[tokio::test]
+async fn on_request_in_project_chat_admin_bot_cancels_task() {
+    let (s, _, _) = daily_push().await;
+    let cancel = json!({"task": s.tasks().await[0].id});
+    let (url, _) = mock_llm(vec![calls("cancel_scheduled_task", cancel), "Отменил"]).await;
+    use_llm(&s.platform, "cancel", url).await;
+    let asked = s.say(s.bob, "@ops больше не отправляй").await;
+    assert!(s.handle(asked.id).await);
+    assert!(s.tasks().await.is_empty());
 }

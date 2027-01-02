@@ -29,8 +29,8 @@
 //! приложений (бот-админ, `runtime/apps.rs`), внешний репозиторий проекта (бот-админ,
 //! `runtime/external.rs`), переменная и секрет проекта (бот-админ,
 //! `runtime/settings/`), установка проекта и свободная станция (бот-админ,
-//! `runtime/resources.rs`), планы проекта и расписание (все, кроме бота-админа,
-//! `runtime/plans.rs`, `runtime/schedule.rs`). `shell`
+//! `runtime/resources.rs`), планы проекта (все, кроме бота-админа, `runtime/plans.rs`),
+//! задачи по расписанию (все, `runtime/schedule.rs`). `shell`
 //! требует `station` и работает только при `station_access` (станция `ready`):
 //! бот-админ — root, cwd `/work`, код проекта ему только на чтение
 //! (`scope::admin_command`); обычный агент — только в
@@ -408,13 +408,13 @@ impl RuntimeStations {
         if let Some(result) = self.external_tool(tool, args).await {
             return result;
         }
-        // Бот-админ здесь только даёт ресурсы: работу ведут боты команды.
-        if self.is_admin && (PLAN_TOOLS.contains(&tool) || SCHEDULE_TOOLS.contains(&tool)) {
-            let reason = "планы и задачи по расписанию в чате проекта ведут боты команды: назови \
-                          того, кого об этом попросить";
-            return Err(reason.into());
-        }
         if PLAN_TOOLS.contains(&tool) {
+            // Бот-админ здесь только даёт ресурсы: работу ведут боты команды.
+            if self.is_admin {
+                let reason = "планы в чате проекта ведут боты команды: назови того, кого об этом \
+                              попросить";
+                return Err(reason.into());
+            }
             return self.runtime.plan_call(self.caller, tool, args).await;
         }
         if SCHEDULE_TOOLS.contains(&tool) {
@@ -742,13 +742,14 @@ impl Stations for RuntimeStations {
         Box::pin(async move { this.stdio_place().await.map_err(|e| e.to_string()) })
     }
 
-    /// Бот-админ даёт ресурсы, остальные ведут работу: планы и расписание — у них, а о
-    /// внешнем репозитории знает только он.
+    /// Бот-админ даёт ресурсы, остальные ведут работу: планы — у них, а о внешнем
+    /// репозитории знает только он. Расписание есть у всех: каждый делает по нему своё.
     fn tools(&self) -> Vec<Value> {
         if self.is_admin {
             let mut specs = admin_tool_specs();
             specs.extend(external_tool_specs());
             specs.extend(project_tool_specs());
+            specs.extend(schedule_tool_specs());
             return specs;
         }
         let mut specs = agent_tool_specs();

@@ -561,6 +561,22 @@ fn instruction_tells_admin_bot_to_start_nothing_when_mentioned_without_request_f
 }
 
 #[test]
+fn project_chat_instruction_tells_admin_bot_to_do_scheduled_message_without_its_name() {
+    assert!(
+        ADMIN_PROMPT.contains("Твоего имени в нём нет, но это просьба к тебе: выполни её"),
+        "{ADMIN_PROMPT}"
+    );
+}
+
+#[test]
+fn project_chat_instruction_tells_admin_bot_to_take_no_development_on_schedule() {
+    assert!(
+        ADMIN_PROMPT.contains("Разработку не бери и по расписанию"),
+        "{ADMIN_PROMPT}"
+    );
+}
+
+#[test]
 fn common_prompt_tells_to_call_admin_bot_by_name_only_when_resource_is_needed_now() {
     assert!(
         COMMON_PROMPT.contains("Зови бота-админа по имени, только когда ресурс нужен сейчас"),
