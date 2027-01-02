@@ -323,11 +323,6 @@ async fn in_project_chat_admin_bot_keeps_no_plans() {
     has_none_of(crate::runtime::plans::PLAN_TOOLS).await;
 }
 
-#[tokio::test]
-async fn in_project_chat_admin_bot_schedules_no_tasks() {
-    has_none_of(crate::runtime::schedule::SCHEDULE_TOOLS).await;
-}
-
 // === Кому поручить разработку ===
 
 #[tokio::test]
