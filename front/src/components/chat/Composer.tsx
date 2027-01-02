@@ -17,6 +17,7 @@ import { coreFilesApi } from '@/models/files';
 import { formatPlayTime } from '@/utils/dates';
 import { toaster } from '@/utils/toaster';
 import { useAction } from '@/utils/useAction';
+import { drafts } from './drafts';
 import { talk, voicePlayer } from './talk';
 import type { ReplyNote } from './useReply';
 import { useHold } from './useHold';
@@ -24,10 +25,6 @@ import { useVoice } from './useVoice';
 
 /** Предел высоты поля: дальше текст прокручивается внутри. */
 const MAX_HEIGHT_PX = 200;
-
-/** Неотправленный текст по чатам: переход в другой чат его не теряет и не
- *  переносит. Живёт до перезагрузки страницы. */
-const drafts = new Map<number, string>();
 
 /** На сенсорном экране фокус в поле поднимает клавиатуру поверх чата. */
 const isTouch = () => window.matchMedia?.('(hover: none)').matches ?? false;
@@ -84,7 +81,7 @@ export const Composer = observer((props: ComposerProps) => {
   const { t } = useTranslation();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachInput = useRef<HTMLInputElement>(null);
-  const [draft, setDraftState] = useState(() => drafts.get(chatId) ?? '');
+  const [draft, setDraftState] = useState(() => drafts.get(chatId));
   const [dragging, setDragging] = useState(false);
   // Файлы к следующему сообщению: загружаются при отправке, до него самого.
   // Голос уходит сам, спустя секунды и даже после перехода в другой чат, поэтому
@@ -101,8 +98,7 @@ export const Composer = observer((props: ComposerProps) => {
 
   const setDraft = (text: string) => {
     setDraftState(text);
-    if (text) drafts.set(chatId, text);
-    else drafts.delete(chatId);
+    drafts.set(chatId, text);
   };
 
   const replyId = replyTo?.message.id;
@@ -118,7 +114,7 @@ export const Composer = observer((props: ComposerProps) => {
   useEffect(() => {
     if (!note) return;
     // Написанное не пропадает: следующее замечание — с новой строки.
-    const before = (drafts.get(chatId) ?? '').trimEnd();
+    const before = drafts.get(chatId).trimEnd();
     const text = before ? `${before}\n${note.text}` : note.text;
     drafts.set(chatId, text);
     setDraftState(text);
@@ -161,7 +157,7 @@ export const Composer = observer((props: ComposerProps) => {
 
   // Файлы и текст — те, что в поле сейчас.
   const deliver = async () => {
-    const text = (drafts.get(chatId) ?? '').trim();
+    const text = drafts.get(chatId).trim();
     const attached = pending.current;
     const body = text || (attached.length > 0 ? filesCaption(attached.map(({ file }) => file)) : '');
     if (!body) return;
@@ -188,13 +184,13 @@ export const Composer = observer((props: ComposerProps) => {
   // Голос загружается сразу: запись уже в ядре, даже если расшифровка не удалась.
   const { act: actOnVoice, busy: transcribing } = useAction();
   const transcribe = async (voice: File) => {
-    const before = drafts.get(chatId) ?? '';
+    const before = drafts.get(chatId);
     let typing = false;
     const hear = async () => {
       const upload = await uploadOnce(voice);
-      const intoEmpty = !(drafts.get(chatId) ?? '').trim();
+      const intoEmpty = !drafts.get(chatId).trim();
       const text = await coreFilesApi.transcribe(chatId, upload, intoEmpty);
-      const now = drafts.get(chatId) ?? '';
+      const now = drafts.get(chatId);
       typing = now !== before;
       setDraft(now.trim() ? `${now.trimEnd()} ${text}` : text);
       setFiles(pending.current.map((f) => (f.file === voice ? { ...f, voice: 'heard' } : f)));
