@@ -46,8 +46,10 @@ ARG CARGO_PROFILE_RELEASE_INCREMENTAL=false
 # берутся из кеша, а сам крейт пересобирается всегда — метки времени COPY не
 # гарантируют, что cargo заметит правки исходников. locked — параллельные сборки
 # (стенды из разных веток) не подменяют друг другу бинарь в общем target/.
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY src/ ./src/
+# Миграции БД тоже в бинаре (sqlx::migrate! в db.rs).
+COPY migrations/ ./migrations/
 # Промпты агентов встраиваются в бинарь (include_str! в agent.rs).
 COPY prompts/ ./prompts/
 # Тестовый набор: скиллы и код проектов (include_str! в seed.rs).

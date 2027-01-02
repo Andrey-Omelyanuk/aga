@@ -77,6 +77,7 @@ aga/
 ├── makefile            # единственный интерфейс команд (см. Development)
 ├── main/               # ядро — Rust-сервис (см. main/AGENTS.md)
 │   ├── src/            # модули ядра
+│   ├── migrations/     # схема БД по шагам (в бинаре)
 │   ├── seed/           # тестовый набор: скиллы и код проектов (в бинаре)
 │   ├── prompts/        # общая инструкция агентам и протокол инструментов (в бинаре)
 │   ├── config/         # sso-конфиг (runtime) + config.example.yml
@@ -96,7 +97,8 @@ aga/
 - Всё async через Tokio.
 - Ошибки в agent-цикле — `Box<dyn Error + Send + Sync>`; в остальных модулях — `thiserror`.
 - sqlx с raw-запросами (без ORM), WAL-режим; БД создаётся через
-  `create_if_missing(true)`.
+  `create_if_missing(true)`. Схему меняет только новый файл в `main/migrations/`,
+  применённые не правим (`main/src/db.rs`).
 - LLM-запросы через OpenAI-compatible API (один LlmClient на все роли).
 - Инструменты агента — нативный function calling (`shell`, `ask_human`);
   запасной текстовый режим (по флагу LLM-подключения) — команды из блоков

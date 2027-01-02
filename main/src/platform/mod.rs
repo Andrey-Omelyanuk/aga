@@ -13,7 +13,7 @@
 //! - `mcp` — каталог MCP-серверов.
 //!
 //! Пользователи — в `chat` (`chat_users`): здесь их id без внешнего ключа.
-//! Схема БД — `schema.sql`.
+//! Схема БД — `migrations/`.
 
 use sqlx::SqlitePool;
 
