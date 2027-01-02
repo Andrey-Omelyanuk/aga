@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { wsUrl } from './endpoints';
+import { apiBase, wsUrl } from './endpoints';
 
 describe('wsUrl', () => {
   it('uses runtime PUBSUB_ENDPOINT when substituted', () => {
@@ -19,6 +19,23 @@ describe('wsUrl', () => {
     // На https-странице — wss: браузер не пустит ws с защищённой страницы.
     expect(wsUrl({ protocol: 'https:', port: '' }, undefined)).toBe(
       'wss://pub-sub.localhost/connection/websocket',
+    );
+  });
+});
+
+describe('apiBase', () => {
+  it('uses runtime API_ENDPOINT when substituted', () => {
+    expect(apiBase({ protocol: 'https:', port: '', hostname: 'aga.example.com' }, 'https://api.example.com')).toBe(
+      'https://api.example.com',
+    );
+  });
+
+  it('falls back to the sibling host with page scheme and port', () => {
+    expect(apiBase({ protocol: 'http:', port: '8088', hostname: 'dev.alice.localhost' }, '<API_ENDPOINT>')).toBe(
+      'http://api.alice.localhost:8088',
+    );
+    expect(apiBase({ protocol: 'https:', port: '', hostname: 'dev.example.com' }, '<API_ENDPOINT>')).toBe(
+      'https://api.example.com',
     );
   });
 });

@@ -1,4 +1,4 @@
-# infra/k8s — Манифесты стенда и станции
+# infra/k8s — Стенд и образ станции
 
 ## Overview
 Стенд целиком: ядро, агент-рантайм (`aga agent`), веб-клиент, Centrifugo, S3,
@@ -6,7 +6,8 @@
 кластер и стенды — уровнем выше (`infra/AGENTS.md`).
 
 ## Boundaries
-- **Делает:** манифесты стенда (`core/`) и развёртывание (`deploy.sh`), образ
+- **Делает:** развёртывание стенда (`deploy.sh`) из чарта `infra/chart` и стендовых
+  добавок (`stand/`), образ
   станции (`workstation-image/`), модели кластера (`llm/`).
 - **Не делает:** не собирает образы (`infra/build.sh`), не содержит логики ядра
   (`main/src/`).
@@ -14,40 +15,43 @@
 ## Architecture
 ```
 infra/k8s/
-├── deploy.sh                 # конфиги, секреты и манифесты стенда → kubectl apply
+├── deploy.sh                 # values и секреты стенда, чарт и добавки → kubectl apply
 ├── workstation-image/        # станция: DinD, git, CLI `aga`, `aga-restart`
 ├── llm/ollama.yaml           # маленькая LLM: одна на кластер, namespace ollama
 ├── llm/whisper.yaml          # распознавание речи: одно на кластер, namespace whisper
 ├── llm/voices.yaml, voices/  # голоса для озвучки: под рядом с whisper, служба и её образ
-└── core/
-    ├── 10-rbac.yaml          # SA aga-core и aga-agent: найти под и exec в него
-    ├── 15-kubeconfig.yaml    # kubeconfig подов: tokenFile своего SA
-    ├── 20-pvc.yaml           # БД ядра и git проектов (общий том с рантаймом)
-    ├── 30-deployment-core.yaml, 35-deployment-agent.yaml, 36-deployment-front.yaml
-    ├── 45-stations.yaml      # станции: StatefulSet ws → поды ws-1…ws-3
-    ├── 46-service-stations.yaml  # сетевые имена станций для ядра (headless)
-    ├── 50-, 60- keycloak     # только при SSO=1; realm — keycloak-realm.json
-    ├── 52-, 54- centrifugo
-    ├── 56-s3.yaml            # S3 файлов ядра (RustFS) — только для ядра
+└── stand/                    # только у стенда
+    ├── 50-, 60-, 70- keycloak    # при SSO=1; realm — keycloak-realm.json
     ├── 58-service-ollama.yaml    # имя `ollama` стенда → модель кластера
-    ├── 59-service-whisper.yaml   # имена `whisper` и `voices` стенда → речь кластера
-    ├── 70-ingress.yaml       # адреса стенда
-    ├── 72-ingress-apps.yaml  # зона публикаций *.app.<домен> → ядро
-    └── 80-networkpolicy-workstation.yaml
+    └── 59-service-whisper.yaml   # имена `whisper` и `voices` стенда → речь кластера
+
+infra/chart/templates/
+├── _helpers.tpl          # адреса, образы, конфиг ядра, env ядра и рантайма
+├── 10-rbac.yaml          # SA aga-core и aga-agent: найти под и exec в него
+├── 15-kubeconfig.yaml    # kubeconfig подов: tokenFile своего SA
+├── 17-config.yaml, 18-secrets.yaml   # конфиг без секретов; случайные секреты установки
+├── 20-pvc.yaml           # БД ядра и git проектов (общий том с рантаймом)
+├── 30-deployment-core.yaml, 35-deployment-agent.yaml, 36-deployment-front.yaml
+├── 45-stations.yaml      # станции: StatefulSet ws → поды ws-1, ws-2…
+├── 46-service-stations.yaml  # сетевые имена станций для ядра (headless)
+├── 52-, 54- centrifugo
+├── 56-s3.yaml            # S3 файлов ядра (RustFS) — только для ядра
+├── 70-ingress.yaml       # адреса aga
+├── 72-ingress-apps.yaml  # зона публикаций → ядро
+├── 80-networkpolicy-workstation.yaml
+└── 90-test.yaml          # `helm test`: станции изолированы
 ```
 
 ## Patterns
-- **Манифесты — шаблоны.** Namespace в них не пишем: его задаёт `kubectl -n`. Где
-  имя, адрес или образ нужны в тексте — плейсхолдеры `__NS__`, `__DOMAIN__`,
-  `__APPS_HOST__`, `__DEV_URL__`, `__IMAGE_*__` и т.д., их подставляет
-  `deploy.sh`.
+- **Адреса собирает чарт** (`_helpers.tpl`) из `domain`, `hosts`, `scheme` и `port`; стенд
+  лишь задаёт их. Namespace в манифестах не пишем: его задаёт `-n`.
 - **Ничего общего на весь кластер стенд не занимает:** ни NodePort, ни
   ClusterRole — иначе второй стенд не поднимется.
-- **Конфиги не лежат в git:** roles.yaml собирает `infra/stand-roles.sh`, секреты —
-  из `.env`. Они попадают в Secret'ы `aga-stand` и `aga-roles`; значения kubectl
-  получает файлами, не аргументами.
-- **Аннотация `aga/config-hash`** — хеш конфигов: сменились — под пересоздаётся
-  (конфиги читаются при старте).
+- **Секреты — отдельно от конфига:** roles.yaml чарт кладёт в ConfigMap без них, а ядро и
+  рантайм берут их из env (`AGA_CENTRIFUGO_*`, `AGA_SSO_CLIENT_SECRET`). У стенда они из
+  `.env` — Secret `aga-stand`, у установки — случайные, Secret `aga-secrets`.
+- **Аннотация `aga/config-hash`** — хеш конфига: сменился — под пересоздаётся (читается он
+  при старте). Своего Secret чарт не видит, его хеш стенд передаёт `secrets.checksum`.
 
 ## Non-Obvious Rules
 - **Станции** — StatefulSet `ws` с нумерацией с 1: имя пода совпадает с id станции
@@ -88,7 +92,7 @@ infra/k8s/
   `redirectUris` — только `<api>/auth/callback`.
 - **Centrifugo:** каналы `common`, `common-private` (чаты проекта настроек), `chat:<id>`,
   `user:<id>`; `CENTRIFUGO_UNI_SSE_*` —
-  транспорт рантайма. Ключи — из `aga-stand`, те же значения в roles.yaml.
+  транспорт рантайма. Ключи — те же, что у ядра.
 
 ## Verification
 - `make verify` — адреса, изоляция станций, права в кластере.

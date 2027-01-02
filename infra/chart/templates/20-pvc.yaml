@@ -1,0 +1,14 @@
+# БД ядра (общая с агент-рантаймом) и git-репозитории проектов. `helm uninstall` том
+# оставляет: с ним пропали бы все чаты.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aga-data
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- include "aga.storageClass" . | nindent 2 }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}

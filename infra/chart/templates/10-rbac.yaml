@@ -1,5 +1,5 @@
 # Два ServiceAccount'а: ядро (HTTP-сервер) и агент-рантайм. Оба только находят поды
-# станций и выполняют в них команды, в namespace своего стенда. Других прав не
+# станций и выполняют в них команды, в своём namespace. Других прав не
 # добавлять: бот читает чужой текст, а с правом создавать поды он захватил бы узел.
 apiVersion: v1
 kind: ServiceAccount
@@ -31,7 +31,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: aga-core
-    namespace: __NS__
+    namespace: {{ .Release.Namespace }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -63,4 +63,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: aga-agent
-    namespace: __NS__
+    namespace: {{ .Release.Namespace }}

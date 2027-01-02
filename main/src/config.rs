@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Конфигурация ядра: локальный вход (логин/пароль из БД), опциональные SSO и
-/// Centrifugo. Агенты, LLM и MCP — в БД, их настраивают через API.
+/// Centrifugo. Агенты, LLM и MCP — в БД, их настраивают через API. Секреты можно
+/// не писать в файл, а дать окружением (`with_secrets`): в кластере они приходят из Secret.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     /// Локальный вход: своя страница входа с логином и паролем (учётки в БД).
@@ -71,9 +72,11 @@ pub struct CentrifugeConfig {
     /// Адрес HTTP API Centrifugo (например `http://centrifugo:8000`).
     pub api_url: String,
     /// Ключ API Centrifugo (`CENTRIFUGO_API_KEY`) — для публикации сообщений.
+    #[serde(default)]
     pub api_key: String,
     /// HMAC-секрет Centrifugo (`CENTRIFUGO_TOKEN_HMAC_SECRET_KEY`) — для
     /// подписи connection-JWT, который выдаёт ядро аутентифицированным.
+    #[serde(default)]
     pub secret: String,
     /// Единственный общий канал обновлений чата.
     #[serde(default = "default_channel")]
@@ -115,7 +118,30 @@ impl Config {
     pub fn load(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let content = std::fs::read_to_string(path)?;
         let config: Config = serde_yaml::from_str(&content)?;
-        Ok(config)
+        Ok(config.with_secrets(|name| std::env::var(name).ok())?)
+    }
+
+    /// Секреты из окружения: заданные важнее файла. Centrifugo без них — ошибка
+    /// запуска: с пустым секретом любой выписал бы себе доступ к чужим чатам.
+    fn with_secrets(mut self, env: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let env = |name| env(name).filter(|value| !value.is_empty());
+        if let Some(sso) = self.sso.as_mut() {
+            sso.client_secret = env("AGA_SSO_CLIENT_SECRET").or(sso.client_secret.take());
+        }
+        if let Some(centrifuge) = self.centrifuge.as_mut() {
+            for (name, value) in [
+                ("AGA_CENTRIFUGO_API_KEY", &mut centrifuge.api_key),
+                ("AGA_CENTRIFUGO_SECRET", &mut centrifuge.secret),
+            ] {
+                if let Some(given) = env(name) {
+                    *value = given;
+                }
+                if value.is_empty() {
+                    return Err(format!("Centrifugo настроен, но {name} не задан"));
+                }
+            }
+        }
+        Ok(self)
     }
 
     /// JWKS включённого SSO. SSO выключен — `Ok(None)`. Включён без `jwks_url` —
@@ -172,6 +198,56 @@ sso:
         assert!(config.sso.is_some());
         // Без auth-блока локальный вход включён по умолчанию.
         assert!(config.local_auth_enabled());
+    }
+
+    /// Конфиг из `yaml` с окружением `env`.
+    fn with_env(yaml: &str, env: &[(&str, &str)]) -> Result<Config, String> {
+        let config: Config = serde_yaml::from_str(yaml).unwrap();
+        config.with_secrets(|name| {
+            let found = env.iter().find(|(key, _)| *key == name);
+            found.map(|(_, value)| value.to_string())
+        })
+    }
+
+    const NO_SECRETS: &str = r#"
+centrifuge: {api_url: "http://centrifugo:8000"}
+sso: {enabled: true, jwks_url: "http://kc/certs"}
+"#;
+
+    #[test]
+    fn secrets_come_from_env_when_file_has_none() {
+        let env = [
+            ("AGA_CENTRIFUGO_API_KEY", "key"),
+            ("AGA_CENTRIFUGO_SECRET", "hmac"),
+            ("AGA_SSO_CLIENT_SECRET", "client"),
+        ];
+        let config = with_env(NO_SECRETS, &env).unwrap();
+        let centrifuge = config.centrifuge.unwrap();
+        assert_eq!(centrifuge.api_key, "key");
+        assert_eq!(centrifuge.secret, "hmac");
+        assert_eq!(config.sso.unwrap().client_secret.unwrap(), "client");
+    }
+
+    #[test]
+    fn secrets_from_file_stay_when_env_is_empty() {
+        let yaml = r#"
+centrifuge: {api_url: "http://centrifugo:8000", api_key: key, secret: hmac}
+sso: {client_secret: client}
+"#;
+        let env = [
+            ("AGA_CENTRIFUGO_API_KEY", ""),
+            ("AGA_SSO_CLIENT_SECRET", ""),
+        ];
+        let config = with_env(yaml, &env).unwrap();
+        assert_eq!(config.centrifuge.unwrap().api_key, "key");
+        assert_eq!(config.sso.unwrap().client_secret.unwrap(), "client");
+    }
+
+    #[test]
+    fn centrifugo_without_secret_does_not_start() {
+        let env = [("AGA_CENTRIFUGO_API_KEY", "key")];
+        let refused = with_env(NO_SECRETS, &env).unwrap_err();
+        assert!(refused.contains("AGA_CENTRIFUGO_SECRET"), "{refused}");
     }
 
     fn sso(enabled: bool, jwks_url: Option<&str>) -> Config {

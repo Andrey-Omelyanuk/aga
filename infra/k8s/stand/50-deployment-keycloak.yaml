@@ -43,7 +43,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: aga-stand
-                  key: kc-client-secret
+                  key: sso-client-secret
             # Издатель токенов — всегда публичный адрес (браузер ходит через
             # auth.<домен>), а ядро обращается по keycloak:8080. Без
             # фиксированного адреса Keycloak отклоняет refresh из ядра:

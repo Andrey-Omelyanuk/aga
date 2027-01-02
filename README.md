@@ -161,7 +161,22 @@ make seed        # сбросить БД и залить тестовые дан
   стендов в нём ни работало.
 - **SSO.** `SSO=1 make up` добавляет Keycloak (`http://auth.<user>.localhost`).
 
-Разработка: `make up` после правок ядра, `make front-dev` — фронт с горячей
+## Установка в свой кластер
+
+Стенд из `make up` — для разработки, на одной машине. В настоящий кластер (k3s,
+kubeadm, облако) её ставит одна команда: собирает образы на этой машине, загружает их
+на узлы и устанавливает Helm-чарт `infra/chart`. Реестр образов не нужен:
+
+```bash
+make install CONTEXT=<контекст kubectl> VALUES=aga-values.yaml NODES="root@<узел>"
+```
+
+Настройки, требования к кластеру, сертификат, обновление —
+[infra/INSTALL.md](infra/INSTALL.md).
+
+## Разработка
+
+`make up` после правок ядра, `make front-dev` — фронт с горячей
 перезагрузкой на адресе стенда, `make verify` и `make e2e` — проверки стенда
 (см. `e2e/README.md`), `make test`, `make lint`, `make fmt`.
 
@@ -243,7 +258,7 @@ aga/
 ├── makefile        # единственный интерфейс команд
 ├── main/           # ядро — Rust (HTTP API + рантайм агентов), см. main/AGENTS.md
 ├── front/          # веб-клиент — React SPA, см. front/AGENTS.md
-├── infra/          # кластер, стенды, образ станции, см. infra/AGENTS.md
+├── infra/          # Helm-чарт, стенды, образ станции, см. infra/AGENTS.md
 ├── e2e/            # e2e (Playwright), фикстуры и проверки стендов
 └── stories/        # истории разработки: что и зачем меняем
 ```

@@ -18,6 +18,7 @@ SHELL := /bin/bash
         up down delete reset seed stands ps logs station-add station-delete \
         front-dev llm-up llm-down \
         speech-up speech-down prune \
+        install images chart \
         verify e2e
 
 help: ## Список команд
@@ -64,6 +65,15 @@ speech-down: ## Остановить её; модели остаются на т
 	$(STAND_SH) speech-down
 prune: ## Удалить из кластера образы, которыми никто не пользуется
 	$(STAND_SH) prune
+
+## Установка в свой кластер (infra/INSTALL.md)
+install: ## Собрать образы здесь и поставить или обновить aga (CONTEXT=… VALUES=… NODES=…|REGISTRY=…)
+	bash infra/install.sh
+images: ## Только собрать образы и отдать кластеру (NODES=…|REGISTRY=…)
+	bash infra/install.sh images
+chart: ## Проверить Helm-чарт
+	helm lint infra/chart --strict \
+	  --set domain=aga.example.com,images.core=core,images.front=front,images.workstation=workstation
 
 ## Проверки
 verify: ## Стенд жив, станции изолированы (e2e/verify.sh)

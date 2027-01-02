@@ -5,9 +5,9 @@
 //! (`Workstation::pod`), а какие станции есть — `station_list.rs`.
 //!
 //! Поднимает и удаляет станции владелец кластера командами стенда: первые — общий
-//! StatefulSet `ws` (`infra/k8s/core/45-stations.yaml`), остальные — каждая своим
+//! StatefulSet `ws` (`infra/chart/templates/45-stations.yaml`), остальные — каждая своим
 //! набором `ws-<id>`. Самой aga кластер отвечает только на две просьбы: какие поды
-//! есть и выполнить команду в поде (`infra/k8s/core/10-rbac.yaml`), а HTTP-роутов
+//! есть и выполнить команду в поде (`infra/chart/templates/10-rbac.yaml`), а HTTP-роутов
 //! создания и удаления у `/workstations` нет. Под привилегированный (DinD) и без доступа к k8s API
 //! (`automountServiceAccountToken: false`). Станция поднимается ПУСТОЙ:
 //! entrypoint инициализирует пустое git-репо в `/work/project`. Проект на
@@ -45,7 +45,7 @@ impl Cluster {
 
     /// Сетевое имя пода станции: по нему ядро открывает опубликованные
     /// приложения. Его даёт headless-сервис `ws`
-    /// (`infra/k8s/core/46-service-stations.yaml`).
+    /// (`infra/chart/templates/46-service-stations.yaml`).
     pub fn pod_host(&self, pod: &str) -> String {
         format!("{pod}.ws.{}.svc.cluster.local", self.namespace)
     }
@@ -69,6 +69,8 @@ impl Cluster {
 }
 
 #[cfg(test)]
+mod chart_tests;
+#[cfg(test)]
 mod stand_tests;
 
 #[cfg(test)]
@@ -87,11 +89,7 @@ pub(crate) mod tests {
     /// Манифест, которым стенд поднимает станции.
     #[test]
     fn workstation_pod_has_no_k8s_api_access() {
-        let manifest = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../infra/k8s/core/45-stations.yaml"
-        ))
-        .unwrap();
+        let manifest = crate::testing::chart("45-stations.yaml");
         assert!(manifest.contains("automountServiceAccountToken: false"));
         assert!(!manifest.contains("serviceAccountName"));
     }
@@ -100,11 +98,7 @@ pub(crate) mod tests {
     /// набор называется `ws`, нумерация — с 1, как id станций.
     #[tokio::test]
     async fn stand_station_pods_are_named_after_station_ids() {
-        let manifest = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../infra/k8s/core/45-stations.yaml"
-        ))
-        .unwrap();
+        let manifest = crate::testing::chart("45-stations.yaml");
         let set: serde_yaml::Value = serde_yaml::from_str(&manifest).unwrap();
         let first = format!(
             "{}-{}",
@@ -116,17 +110,13 @@ pub(crate) mod tests {
         assert_eq!((station.id, station.pod), (1, first));
     }
 
-    /// NetworkPolicy станций (`infra/k8s/core/80-networkpolicy-workstation.yaml`):
+    /// NetworkPolicy станций (`infra/chart/templates/80-networkpolicy-workstation.yaml`):
     /// из приватных сетей открыто только ядро — поды `app=aga-core` на порт
     /// 8080 (git проектов); Keycloak и Centrifugo закрыты.
     #[test]
     fn station_in_k8s_reaches_core_git_but_not_keycloak_or_centrifugo() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../infra/k8s/core/80-networkpolicy-workstation.yaml"
-        );
-        let policy: serde_yaml::Value =
-            serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let text = crate::testing::chart("80-networkpolicy-workstation.yaml");
+        let policy: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
         assert_eq!(
             policy["spec"]["podSelector"]["matchLabels"]["app"],
             "aga-workstation"
@@ -163,15 +153,13 @@ pub(crate) mod tests {
         for net in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] {
             assert!(except.contains(&net), "{net}");
         }
-        let text = std::fs::read_to_string(path).unwrap();
         for app in ["keycloak", "centrifugo"] {
             assert!(!text.contains(&format!("app: {app}")), "{app}");
         }
     }
 
     pub(crate) fn manifest(name: &str) -> serde_yaml::Value {
-        let path = format!("{}/../infra/k8s/core/{name}", env!("CARGO_MANIFEST_DIR"));
-        serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_yaml::from_str(&crate::testing::chart(name)).unwrap()
     }
 
     /// Снаружи к станции подключается только ядро: приложение без публикации
@@ -211,7 +199,7 @@ pub(crate) mod tests {
         let ingress = manifest("72-ingress-apps.yaml");
         let rules = ingress["spec"]["rules"].as_sequence().unwrap();
         assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0]["host"], "*.__APPS_HOST__");
+        assert_eq!(rules[0]["host"], "*.apps.test");
         let backend = &rules[0]["http"]["paths"][0]["backend"]["service"];
         assert_eq!(backend["name"], "aga");
     }

@@ -1,0 +1,12 @@
+apiVersion: v2
+name: aga
+description: aga — харнес для командной работы с LLM-агентами
+type: application
+# Чарт ставят из рабочей копии и нигде не публикуют, поэтому версия не меняется: что
+# именно установлено, говорит тег образов — хеш их содержимого.
+version: 0.1.0
+# Станции нумеруются с 1 (StatefulSet `ordinals`).
+kubeVersion: ">=1.27.0-0"
+home: https://github.com/Andrey-Omelyanuk/aga
+sources:
+  - https://github.com/Andrey-Omelyanuk/aga

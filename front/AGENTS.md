@@ -402,4 +402,4 @@ front/
   tailwind, shadcn/ui (clsx, tailwind-merge, class-variance-authority,
   @radix-ui/react-slot, @radix-ui/react-dialog, tailwindcss-animate), lucide-react,
   storybook, vitest.
-- nginx (образ), стенд — `infra/k8s/`.
+- nginx (образ), манифесты — `infra/chart/`.

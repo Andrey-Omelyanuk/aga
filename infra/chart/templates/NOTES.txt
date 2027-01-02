@@ -1,0 +1,22 @@
+aga: {{ include "aga.url.web" . }}
+
+1. Дождитесь подов:
+     kubectl -n {{ .Release.Namespace }} get pods -w
+{{- if and .Values.auth.local (not .Values.sso.enabled) }}
+2. Сразу откройте {{ include "aga.url.web" . }} и создайте первого админа: пока его нет,
+   админом станет любой, кто откроет страницу раньше вас.
+{{- else }}
+2. Войдите через Keycloak пользователем с ролью realm `admin`.
+{{- end }}
+3. Проверьте, что станции изолированы:
+     helm test {{ .Release.Name }} -n {{ .Release.Namespace }} --logs
+{{- if not .Values.stations.nodeSelector }}
+
+ВНИМАНИЕ: станции привилегированные, и root на станции — это root на узле кластера.
+Если в кластере есть что-то ещё, выделите им узел: stations.nodeSelector.
+{{- end }}
+{{- if not .Values.apps.url }}
+
+Публикация приложений со станций не настроена (apps.url): ссылки на них снаружи не
+откроются.
+{{- end }}

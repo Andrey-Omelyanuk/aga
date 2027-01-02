@@ -66,7 +66,7 @@ SPA на nginx). Стенд — в Kubernetes (`infra/`). Чат — единс�
   serde, regex, tracing, thiserror, base64.
 - Фронт: React SPA (Vite, mobx-model-ui, Tailwind, shadcn/ui, Storybook),
   собирается в `dist/`, раздаётся nginx.
-- Инфра: Kubernetes (локально — minikube), Docker для сборки образов; SSO
+- Инфра: Kubernetes (локально — minikube), Helm-чарт, Docker для сборки образов; SSO
   (Keycloak) опционален.
 - E2E: Playwright через веб-клиент (`e2e/`, в docker-образе Playwright).
 
@@ -87,7 +87,7 @@ aga/
 │   ├── src/            # models / api / components / pages / styles
 │   ├── stories/        # Storybook
 │   └── Dockerfile      # образ nginx (раздаёт dist/)
-├── infra/              # .env.example, кластер, стенды, образ станции, AGENTS.md
+├── infra/              # Helm-чарт и INSTALL.md, .env.example, кластер, стенды, образ станции
 ├── e2e/                # e2e (Playwright), фикстуры, проверки стендов и README
 └── stories/            # истории разработки
 ```
@@ -115,8 +115,11 @@ aga/
   (из `main/config.example.yml`) и дописывает в `.env` недостающие секреты
   стенда случайными значениями (`infra/env-secrets.sh`: ключи Centrifugo,
   секреты опционального SSO/Keycloak) — в репозитории их нет.
+- Установка в настоящий кластер — `make install` (Helm-чарт `infra/chart`), инструкция —
+  `infra/INSTALL.md`: образы собирают из рабочей копии и загружают прямо на узлы или в
+  свой реестр, сама aga их нигде не публикует. `make chart` проверяет чарт.
 - Стенд — namespace в локальном кластере minikube, другого способа поднять его
-  нет. Кластер один на машину (`make cluster-up`), стендов — сколько угодно:
+  нет. Собирается он из того же чарта. Кластер один на машину (`make cluster-up`), стендов — сколько угодно:
   `STAND=<имя>` у любой команды стенда, по умолчанию — из `.env` или имя
   Linux-пользователя. Адрес — `http://dev.<STAND>.localhost`; `AGA_DEV_DOMAIN=localhost`
   в `.env` открывает свой стенд по `http://dev.localhost`.
@@ -137,7 +140,7 @@ aga/
   `director`, `editor` на OpenCode Go; проект `blog`): сценарий,
   монтажный план и ролик из отрезков, снятых людьми. Вне команд — `admin`,
   бот-админ, один на всех. Код проектов — `main/seed/`; фиксированные `sso_subject` (см.
-  `infra/k8s/core/keycloak-realm.json`) — вход через Keycloak находит тех же юзеров.
+  `infra/k8s/stand/keycloak-realm.json`) — вход через Keycloak находит тех же юзеров.
 - Дефолтная LLM сида — OpenCode Go (`opencode-go`, `deepseek-v4.1-flash`): ключ
   админ вводит на странице «LLM» один раз, повторный сид его сохраняет.
 - Как это устроено и почему — `infra/AGENTS.md`.
@@ -449,7 +452,7 @@ aga/
 ## Dependencies
 - Rust (edition 2021), nginx
 - LLM API (OpenAI-compatible: Ollama, vLLM, OpenAI, LocalAI)
-- Docker (узел minikube и сборка образов), minikube, kubectl, jq
+- Docker (узел minikube и сборка образов), minikube, kubectl, helm, jq
 
 ## Markdown Style
 - Заголовки — `## <Section>`; списки через `-`; Код в блоках с указанием языка.

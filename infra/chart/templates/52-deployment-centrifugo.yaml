@@ -2,8 +2,7 @@
 # только аутентифицированным: веб-клиент берёт connection-JWT у ядра
 # (/connection-jwt/, право на канал в токене), ядро публикует по HTTP API с api_key.
 #
-# Секреты — из Secret aga-stand (deploy.sh берёт их из .env, генерирует
-# make init); те же значения deploy.sh пишет в центрифуго-блок roles.yaml ядра.
+# Секреты — те же, что у ядра (18-secrets.yaml).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,13 +17,13 @@ spec:
       labels:
         app: centrifugo
       annotations:
-        # Хеш секретов — подставляет deploy.sh: сменились — под пересоздаётся.
-        aga/config-hash: "__CENTRIFUGO_CONFIG_HASH__"
+        aga/config-hash: {{ include "aga.configHash" . | quote }}
     spec:
+      {{- include "aga.placement" (dict "root" . "at" .Values) | nindent 6 }}
       containers:
         - name: centrifugo
-          image: centrifugo/centrifugo:v6
-          imagePullPolicy: IfNotPresent
+          image: {{ .Values.images.centrifugo }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
           env:
             # Centrifugo v6 (актуальные сборки): имена env — по путям конфига
             # (client.token_hmac_secret_key, http.api_key, client.allowed_origins,
@@ -34,16 +33,16 @@ spec:
             - name: CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: aga-stand
+                  name: {{ include "aga.secretName" . }}
                   key: centrifugo-secret
             - name: CENTRIFUGO_HTTP_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: aga-stand
+                  name: {{ include "aga.secretName" . }}
                   key: centrifugo-api-key
-            # Адрес SPA стенда — это Origin websocket-соединения.
+            # Адрес SPA — это Origin websocket-соединения.
             - name: CENTRIFUGO_CLIENT_ALLOWED_ORIGINS
-              value: __DEV_URL__
+              value: {{ include "aga.url.web" . }}
             # Unidirectional SSE (/connection/sse): транспорт агент-рантайма
             # (`aga agent`) — серверная подписка на общий канал `common`.
             - name: CENTRIFUGO_UNI_SSE_ENABLED
@@ -59,6 +58,7 @@ spec:
               value: "true"
             - name: CENTRIFUGO_LOG_LEVEL
               value: info
+          resources: {{- toYaml .Values.centrifugo.resources | nindent 12 }}
           ports:
             - name: http
               containerPort: 8000

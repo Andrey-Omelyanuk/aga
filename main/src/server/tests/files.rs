@@ -443,11 +443,7 @@ fn station_has_no_storage_keys() {
             "{needle}: {command}"
         );
     }
-    let manifest = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../infra/k8s/core/45-stations.yaml"
-    ))
-    .unwrap();
+    let manifest = crate::testing::chart("45-stations.yaml");
     for needle in ["S3", "MINIO", "AWS"] {
         assert!(!manifest.to_uppercase().contains(needle), "{needle}");
     }

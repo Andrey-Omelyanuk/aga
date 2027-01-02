@@ -1,0 +1,8 @@
+# Конфиг ядра и рантайма (main/src/config.rs). Секреты — отдельно, в env.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aga-config
+data:
+  roles.yaml: |
+    {{- include "aga.config" . | nindent 4 }}

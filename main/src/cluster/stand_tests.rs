@@ -52,7 +52,7 @@ fn run(script: &[&str], env: &[(&str, &str)]) -> Done {
     }
     let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = core.join("..");
-    write_stations(&root, &dir);
+    write_stations(&dir);
     let path = std::env::var("PATH").unwrap();
     let mut command = Command::new("bash");
     command
@@ -61,7 +61,6 @@ fn run(script: &[&str], env: &[(&str, &str)]) -> Done {
         .env("PATH", format!("{}:{path}", dir.display()))
         .env("STAND", "deploy-test")
         .env("XDG_CACHE_HOME", &dir)
-        .env("AGA_ROLES_CONFIG", core.join("config.example.yml"))
         .env("SSO", "0");
     for name in ["YES", "WS", "MEMORY"] {
         command.env_remove(name);
@@ -86,9 +85,8 @@ fn run(script: &[&str], env: &[(&str, &str)]) -> Done {
 }
 
 /// Станции кластера, какими их отдал бы kubectl: набор стенда — из его манифеста.
-fn write_stations(root: &Path, dir: &Path) {
-    let manifest = root.join("infra/k8s/core/45-stations.yaml");
-    let set = documents(&std::fs::read_to_string(manifest).unwrap()).remove(0);
+fn write_stations(dir: &Path) {
+    let set = documents(&crate::testing::chart("45-stations.yaml")).remove(0);
     std::fs::write(dir.join("ws.json"), serde_json::to_string(&set).unwrap()).unwrap();
     let names = [
         "ws",

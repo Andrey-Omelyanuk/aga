@@ -3,9 +3,9 @@
 # Агентов больше не задают глобальные роли: агент привязывается к
 # пользователю (см. /agents), проект ведёт команда (/teams) — всё в БД.
 #
-# Блоки до `sso:` попадают в dev-roles.yaml и стендовый roles.yaml
-# (infra/stand-roles.sh); centrifuge- и sso-блоки там стендовые — с секретами
-# из .env (AGA_CENTRIFUGO_*, AGA_KC_CLIENT_SECRET; генерирует make init).
+# В кластере (и на стенде) этот конфиг собирает Helm-чарт (infra/chart), а секреты
+# приходят из env: AGA_CENTRIFUGO_API_KEY, AGA_CENTRIFUGO_SECRET, AGA_SSO_CLIENT_SECRET —
+# заданные, они важнее значений из файла.
 
 # Centrifugo (опционально). Реальное время для чата: общий канал для всех
 # аутентифицированных. Не задан — чат без автообновления (/connection-jwt/ — 404).

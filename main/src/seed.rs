@@ -6,7 +6,7 @@
 //! в `main/`. `roles.yaml` не нужен: подкоманда отрабатывает до загрузки конфига.
 //!
 //! - **Люди:** `alice` (участник) и `bob` (админ), пароли `alice-pass` /
-//!   `bob-pass`; `sso_subject` — из `infra/k8s/core/keycloak-realm.json`, вход
+//!   `bob-pass`; `sso_subject` — из `infra/k8s/stand/keycloak-realm.json`, вход
 //!   через Keycloak находит их же. Агент alice — её замена, выключен; у bob
 //!   агента нет.
 //! - **Две одинаковые команды**, отличаются LLM: `opencode` (боты `backend`,

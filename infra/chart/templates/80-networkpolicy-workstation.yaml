@@ -1,13 +1,13 @@
 # Сеть воркстейшнов (поды app=aga-workstation, 45-stations.yaml): входящие —
 # только от ядра (оно открывает опубликованные приложения), исходящие —
-# DNS кластера, ядро своего стенда (поды app=aga-core, порт 8080: git проектов с
+# DNS кластера, ядро своей aga (поды app=aga-core, порт 8080: git проектов с
 # доступом команды агента) и интернет. Остальные приватные сети (Keycloak, Centrifugo,
 # другие поды и сервисы кластера, узлы и LAN), link-local (метаданные облака
 # 169.254.169.254) и CGNAT закрыты. `kubectl exec` идёт через kubelet, не по
 # сети пода — политика его не режет.
 #
-# Работает только с CNI, который применяет NetworkPolicy: локальный кластер
-# поднимается с Calico (infra/cluster.sh).
+# Работает только с CNI, который применяет NetworkPolicy (Calico, Cilium, k3s):
+# проверяет `helm test`. Локальный кластер поднимается с Calico (infra/cluster.sh).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -48,9 +48,7 @@ spec:
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
-            except:
-              - 10.0.0.0/8
-              - 172.16.0.0/12
-              - 192.168.0.0/16
-              - 100.64.0.0/10
-              - 169.254.0.0/16
+            except: {{- toYaml .Values.stations.network.blocked | nindent 14 }}
+    {{- with .Values.stations.network.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}

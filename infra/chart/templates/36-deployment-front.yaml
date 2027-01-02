@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aga-front
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aga-front
+  template:
+    metadata:
+      labels:
+        app: aga-front
+    spec:
+      {{- include "aga.placement" (dict "root" . "at" .Values) | nindent 6 }}
+      containers:
+        - name: nginx
+          image: {{ include "aga.image" (dict "root" . "name" "front") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          # Адреса ядра и Centrifugo подставляются в страницу при старте пода
+          # (front/replace-env.sh).
+          env:
+            - name: API_ENDPOINT
+              value: {{ include "aga.url.api" . }}
+            - name: PUBSUB_ENDPOINT
+              value: {{ include "aga.url.pubsub" . }}
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 2
+          resources: {{- toYaml .Values.front.resources | nindent 12 }}

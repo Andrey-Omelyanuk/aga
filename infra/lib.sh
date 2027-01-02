@@ -128,6 +128,12 @@ need_stand() {
 # kubectl в namespace стенда.
 k() { kubectl -n "$NS" "$@"; }
 
+# Куда ведёт адрес dev.: на собранный фронт или на vite (make front-dev).
+front_backend() {
+  k patch ingress aga --type=json \
+    -p "[{\"op\":\"replace\",\"path\":\"/spec/rules/0/http/paths/0/backend/service/name\",\"value\":\"$1\"}]" >/dev/null
+}
+
 # Тег образа — хеш содержимого каталога сборки. Не менялся каталог — тег тот
 # же: образ не пересобирается, поды не пересоздаются. Файлы — те, что видит git
 # (отслеживаемые и новые, без .gitignore): конфиг с секретами и артефакты

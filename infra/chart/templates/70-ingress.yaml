@@ -1,0 +1,63 @@
+{{- if .Values.ingress.enabled }}
+{{- /*
+    SSE ядра не буферизуется. Размер файлов ограничивает ядро (FILE_MAX_BYTES, 200 МБ);
+    у nginx по умолчанию 1 МБ. Расшифровку длинной записи голоса ядро ждёт 300 с
+    (main/src/speech.rs); у nginx по умолчанию 60 с.
+*/}}
+{{- $own := dict
+      "nginx.ingress.kubernetes.io/proxy-buffering" "off"
+      "nginx.ingress.kubernetes.io/proxy-body-size" "200m"
+      "nginx.ingress.kubernetes.io/proxy-read-timeout" "300" }}
+# Адреса aga: веб-клиент, ядро и Centrifugo.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: aga
+  annotations: {{- include "aga.ingressAnnotations" (dict "own" $own "ingress" .Values.ingress) | nindent 4 }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  {{- if .enabled }}
+  tls:
+    - secretName: {{ .secretName }}
+      hosts:
+        - {{ include "aga.host.web" $ }}
+        - {{ include "aga.host.api" $ }}
+        - {{ include "aga.host.pubsub" $ }}
+  {{- end }}
+  {{- end }}
+  rules:
+    # Первым — веб-клиент: его правило переключает `make front-dev`.
+    - host: {{ include "aga.host.web" . }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: aga-front
+                port:
+                  number: 80
+    - host: {{ include "aga.host.api" . }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: aga
+                port:
+                  number: 8080
+    - host: {{ include "aga.host.pubsub" . }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: centrifugo
+                port:
+                  number: 8000
+{{- end }}

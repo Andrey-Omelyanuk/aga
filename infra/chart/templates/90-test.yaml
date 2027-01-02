@@ -1,0 +1,47 @@
+# `helm test`: то, что в чужом кластере ломается молча, — изоляция станций. Идёт под
+# учёткой рантайма: команды на станции — то же, чем занят он сам.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: aga-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  serviceAccountName: aga-agent
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 65534
+  {{- include "aga.placement" (dict "root" . "at" .Values) | nindent 2 }}
+  containers:
+    - name: test
+      image: {{ include "aga.image" (dict "root" . "name" "core") }}
+      imagePullPolicy: {{ .Values.images.pullPolicy }}
+      env:
+        - name: KUBECONFIG
+          value: /etc/aga/kube/kubeconfig
+      command: ["bash", "-c"]
+      args:
+        - |
+          failed=0
+          check() { # check yes|no <что проверяем> <команда на станции>
+            if kubectl exec ws-1 -- timeout 15 sh -c "$3" >/dev/null 2>&1; then got=yes; else got=no; fi
+            if [ "$got" = "$1" ]; then echo "ok    $2"; else echo "FAIL  $2"; failed=1; fi
+          }
+          check yes "станция отвечает, её Docker работает" "docker info"
+          check yes "станция видит ядро" "nc -z -w 5 aga.{{ .Release.Namespace }}.svc.cluster.local 8080"
+          check yes "со станции есть интернет" "nc -z -w 10 registry-1.docker.io 443"
+          check no "станции закрыт API кластера" "nc -z -w 5 kubernetes.default.svc.cluster.local 443"
+          check no "станции закрыт Centrifugo" "nc -z -w 5 centrifugo.{{ .Release.Namespace }}.svc.cluster.local 8000"
+          check no "на станции нет токена кластера" "test -e /var/run/secrets/kubernetes.io/serviceaccount/token"
+          [ "$failed" = 0 ] || echo "Станции открыты сети кластера — CNI не применяет NetworkPolicy? См. infra/INSTALL.md"
+          exit "$failed"
+      volumeMounts:
+        - name: kubeconfig
+          mountPath: /etc/aga/kube
+          readOnly: true
+  volumes:
+    - name: kubeconfig
+      configMap:
+        name: aga-kubeconfig

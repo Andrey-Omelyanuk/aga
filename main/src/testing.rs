@@ -9,6 +9,40 @@ use serde_json::{json, Value};
 use crate::chat::{Chat, ChatStore, Message, NewMessage};
 use crate::platform::{Actor, AgentSpec, LlmConnectionSpec, PlatformStore, Request};
 
+/// Манифесты шаблона чарта (`infra/chart/templates/<name>`), какими их получит
+/// кластер при установке в namespace `aga`.
+pub fn chart(name: &str) -> String {
+    let only = format!("templates/{name}");
+    chart_with(&[
+        "--set=domain=aga.test,apps.url=https://apps.test",
+        "--show-only",
+        &only,
+    ])
+    .unwrap()
+}
+
+/// Образы, которые подставляет `make install`.
+pub const IMAGES: &str = "--set=images.core=core:1,images.front=front:1,images.workstation=ws:1";
+
+/// `helm template` чарта с аргументами `args`: манифесты или причина отказа.
+pub fn chart_with(args: &[&str]) -> Result<String, String> {
+    helm_template(&[&[IMAGES], args].concat())
+}
+
+/// То же, но без образов.
+pub fn helm_template(args: &[&str]) -> Result<String, String> {
+    let helm = std::process::Command::new("helm")
+        .args(["template", "aga", "../infra/chart", "--namespace", "aga"])
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("нужен helm");
+    if helm.status.success() {
+        return Ok(String::from_utf8(helm.stdout).unwrap());
+    }
+    Err(String::from_utf8_lossy(&helm.stderr).into_owned())
+}
+
 thread_local! {
     static DIR: tempfile::TempDir = tempfile::Builder::new()
         .prefix("aga-test-")

@@ -29,7 +29,8 @@ export function apiBase(
 ): string {
   if (typeof injected === 'string' && injected && injected !== API_PLACEHOLDER) return injected;
   const host = sibling('api', loc);
-  return host ? `http://${host}` : 'http://localhost:8080';
+  // Схема — как у страницы: запрос по http с https-страницы браузер не пустит.
+  return host ? `${loc.protocol}//${host}` : 'http://localhost:8080';
 }
 
 const wsProto = (loc: Loc): string => (loc.protocol === 'https:' ? 'wss' : 'ws');

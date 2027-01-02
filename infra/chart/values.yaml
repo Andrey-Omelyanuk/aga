@@ -1,0 +1,162 @@
+# Установка aga в кластер Kubernetes. Обязателен только `domain`, остальное — по
+# надобности. Как ставить и что для этого нужно — infra/INSTALL.md.
+
+# -- Адреса --------------------------------------------------------------------
+# Домен aga, например aga.example.com. Веб-клиент — на нём самом, ядро — на
+# api.<domain>, события чата — на pub-sub.<domain>: все три имени должны вести на
+# ingress кластера.
+domain: ""
+# Другие имена — если эти не подходят.
+hosts:
+  web: ""
+  api: ""
+  pubsub: ""
+# Как aga видна в браузере. https — и когда TLS снимает прокси или туннель перед
+# кластером. По http не работают микрофон и вход с чужих сетей безопасным не будет.
+scheme: https
+# Порт в адресах, если он не стандартный.
+port: ""
+
+ingress:
+  enabled: true
+  # Пусто — ingress-контроллер кластера по умолчанию.
+  className: ""
+  annotations: {}
+  tls:
+    # false — сертификат не у ingress: его держит прокси перед кластером.
+    enabled: true
+    # Secret с сертификатом на три имени выше (kubernetes.io/tls). С clusterIssuer
+    # его создаст cert-manager, иначе — вы.
+    secretName: aga-tls
+    clusterIssuer: ""
+
+# Приложения со станций, опубликованные ботом-админом: <имя>.<зона>.
+apps:
+  # Адрес зоны, например https://apps.example.com. Домен — отдельный от домена aga:
+  # код приложений не должен делить с ней cookie. Пусто — публикации снаружи не
+  # открываются.
+  url: ""
+  ingress:
+    annotations: {}
+    tls:
+      enabled: true
+      # Сертификат на *.<зона>. cert-manager выпускает такие только по DNS-01.
+      secretName: aga-apps-tls
+      clusterIssuer: ""
+
+# -- Образы --------------------------------------------------------------------
+images:
+  # Образы aga собирают из рабочей копии, в общем реестре их нет. Имена подставляет
+  # `make install`; ставите чарт сами — их печатает `make images`.
+  core: ""
+  front: ""
+  workstation: ""
+  centrifugo: centrifugo/centrifugo:v6
+  s3: rustfs/rustfs:latest
+  pullPolicy: IfNotPresent
+  # Secret'ы с доступом к закрытому реестру: [{name: regcred}]
+  pullSecrets: []
+
+# -- Секреты -------------------------------------------------------------------
+secrets:
+  # Пусто — чарт сам создаёт Secret `aga-secrets` со случайными значениями и при
+  # обновлении их не меняет. Свой Secret нужен, если чарт ставит не helm, а ArgoCD или
+  # `helm template`: прежних значений они не видят. Ключи: centrifugo-api-key,
+  # centrifugo-secret, s3-access-key, s3-secret-key, sso-client-secret (с sso).
+  existingSecret: ""
+  # Строка, смена которой перезапускает поды: о правке своего Secret чарт не знает.
+  checksum: ""
+
+# -- Вход ----------------------------------------------------------------------
+auth:
+  # Логин и пароль в самой aga. Первого админа создают на странице входа.
+  local: true
+# Вход через Keycloak (роли realm: participant и admin).
+sso:
+  enabled: false
+  # Адрес realm, например https://sso.example.com/realms/aga
+  issuer: ""
+  # Он же изнутри кластера, если ядру удобнее ходить туда напрямую.
+  internalIssuer: ""
+  clientId: aga
+  clientSecret: ""
+  # Подтягивать пользователей realm до их первого входа: сервисной учётке клиента
+  # нужна роль realm-management/view-users.
+  syncUsers: false
+
+# -- Хранение ------------------------------------------------------------------
+persistence:
+  # Пусто — класс кластера по умолчанию. Нужен диск узла или блочный том: SQLite на
+  # NFS и других сетевых папках портится.
+  storageClass: ""
+  # БД и git проектов.
+  size: 10Gi
+
+s3:
+  # Своё хранилище файлов (RustFS) в кластере. false — внешнее, S3-совместимое: его
+  # ключи — в secrets.existingSecret.
+  enabled: true
+  size: 20Gi
+  url: ""
+  bucket: aga
+  region: us-east-1
+  resources:
+    requests: {memory: 128Mi}
+    limits: {memory: 512Mi}
+
+# -- Станции -------------------------------------------------------------------
+# Машины, на которых работают агенты. Под станции привилегированный (свой Docker), и
+# root на ней — это root на узле: держите их на отдельном узле (nodeSelector).
+stations:
+  count: 3
+  size: 10Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 2Gi}
+  nodeSelector: {}
+  tolerations: []
+  network:
+    # Куда станциям нельзя: приватные сети, метаданные облака, CGNAT. Если у подов,
+    # сервисов или узлов кластера другие адреса — допишите их сюда.
+    blocked:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 100.64.0.0/10
+      - 169.254.0.0/16
+    # Дополнительные правила выхода (egress NetworkPolicy): DNS не в kube-system,
+    # доступ к машине в локальной сети.
+    extraEgress: []
+
+# -- Голос ---------------------------------------------------------------------
+# Свои службы распознавания и озвучки с OpenAI-совместимым API. Пусто — голос
+# работает через подключения, которые админ выбирает на странице «LLM».
+speech:
+  url: ""
+  model: ""
+narrator:
+  url: ""
+  model: ""
+  voice: ""
+
+# -- Ядро и рантайм ------------------------------------------------------------
+logLevel: info
+# Предохранители от бесконечной переписки агентов: глубина нитей и сообщений в нити.
+threads:
+  maxDepth: 10
+  maxMessages: 100
+core:
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+agent:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+front:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+centrifugo:
+  resources:
+    requests: {cpu: 10m, memory: 64Mi}
+# Узел для всего, кроме станций.
+nodeSelector: {}
+tolerations: []

@@ -21,8 +21,7 @@ spec:
       labels:
         app: aga-agent
       annotations:
-        # Хеш конфигов и секретов — подставляет deploy.sh (см. 30-deployment-core).
-        aga/config-hash: "__CORE_CONFIG_HASH__"
+        aga/config-hash: {{ include "aga.configHash" . | quote }}
     spec:
       serviceAccountName: aga-agent
       securityContext:
@@ -38,28 +37,14 @@ spec:
                 matchLabels:
                   app: aga-core
               topologyKey: kubernetes.io/hostname
+      {{- include "aga.placement" (dict "root" . "at" .Values) | nindent 6 }}
       containers:
         - name: agent
-          # Образ с тегом-хешем содержимого подставляет deploy.sh.
-          image: __IMAGE_CORE__
-          imagePullPolicy: IfNotPresent
+          image: {{ include "aga.image" (dict "root" . "name" "core") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
           command: ["/app/aga", "agent"]
           env:
-            - name: AGA_CONFIG_PATH
-              value: /etc/aga/roles.yaml
-            - name: AGA_DB_PATH
-              value: /var/lib/aga/trace.db
-            # Те же репозитории проектов, что у ядра: бот-админ обменивается
-            # ветками с внешним репозиторием.
-            - name: AGA_GIT_ROOT
-              value: /var/lib/aga/git
-            - name: AGA_K8S_NAMESPACE
-              value: __NS__
-            - name: AGA_K8S_KUBECTL
-              value: kubectl
-            # kubeconfig из ConfigMap aga-kubeconfig: токен SA aga-agent.
-            - name: KUBECONFIG
-              value: /etc/aga/kube/kubeconfig
+            {{- include "aga.env" . | nindent 12 }}
             # Heartbeat рантайма: mtime файла обновляется каждые 10 с, пока жив
             # цикл; livenessProbe ниже читает тот же путь.
             - name: AGA_HEARTBEAT_FILE
@@ -67,32 +52,7 @@ spec:
             # Адрес ядра, как его видят станции: команды агента ходят туда в
             # git проектов с доступом на время команды.
             - name: AGA_STATION_CORE_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: aga-env
-                  key: AGA_STATION_CORE_URL
-            # Зона публикаций приложений: ядро открывает их по хосту запроса,
-            # рантайм составляет ссылки.
-            - name: AGA_APPS_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: aga-env
-                  key: AGA_APPS_URL
-            - name: RUST_LOG
-              valueFrom:
-                configMapKeyRef:
-                  name: aga-env
-                  key: RUST_LOG
-            - name: AGA_MAX_THREAD_DEPTH
-              valueFrom:
-                configMapKeyRef:
-                  name: aga-env
-                  key: AGA_MAX_THREAD_DEPTH
-            - name: AGA_MAX_THREAD_MESSAGES
-              valueFrom:
-                configMapKeyRef:
-                  name: aga-env
-                  key: AGA_MAX_THREAD_MESSAGES
+              value: http://aga.{{ .Release.Namespace }}.svc.cluster.local:8080
           # HTTP нет — живость по heartbeat-файлу: обновлялся не дольше 60 с назад.
           livenessProbe:
             exec:
@@ -107,24 +67,6 @@ spec:
           securityContext:
             runAsUser: 1000
             runAsGroup: 65534
-          volumeMounts:
-            - name: roles
-              mountPath: /etc/aga/roles.yaml
-              subPath: roles.yaml
-              readOnly: true
-            - name: data
-              mountPath: /var/lib/aga
-            - name: kubeconfig
-              mountPath: /etc/aga/kube
-              readOnly: true
-      volumes:
-        - name: roles
-          secret:
-            secretName: aga-roles
-            defaultMode: 0440
-        - name: data
-          persistentVolumeClaim:
-            claimName: aga-data
-        - name: kubeconfig
-          configMap:
-            name: aga-kubeconfig
+          resources: {{- toYaml .Values.agent.resources | nindent 12 }}
+          volumeMounts: {{- include "aga.volumeMounts" . | nindent 12 }}
+      volumes: {{- include "aga.volumes" . | nindent 8 }}

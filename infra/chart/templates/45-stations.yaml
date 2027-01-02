@@ -1,6 +1,7 @@
-# Станции стенда: поды `ws-1`…`ws-3` — номер пода совпадает с id станции в БД
+# Станции: поды `ws-1`, `ws-2`… (stations.count) — номер пода совпадает с id станции в БД
 # ядра (main/src/station_list.rs). Поднимаются пустыми, проект ставит бот-админ.
-# Ещё одну поднимает `make station-add` — своим набором по образцу этого.
+# На локальном стенде ещё одну поднимает `make station-add` — своим набором по образцу
+# этого.
 #
 # На томе станции — рабочая папка, окружение проекта и образы её Docker: они
 # переживают пересоздание пода. Остальное (пакеты, поставленные ботом-админом)
@@ -11,7 +12,7 @@ metadata:
   name: ws
 spec:
   serviceName: ws
-  replicas: 3
+  replicas: {{ .Values.stations.count }}
   ordinals:
     start: 1
   podManagementPolicy: Parallel
@@ -28,10 +29,11 @@ spec:
       enableServiceLinks: false
       # PID 1 — sleep, SIGTERM не ловит: ждать дольше незачем.
       terminationGracePeriodSeconds: 5
+      {{- include "aga.placement" (dict "root" . "at" .Values.stations) | nindent 6 }}
       containers:
         - name: workstation
-          image: __IMAGE_WORKSTATION__
-          imagePullPolicy: IfNotPresent
+          image: {{ include "aga.image" (dict "root" . "name" "workstation") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
           command: ["/entrypoint.sh"]
           # Файл появляется, когда поднялись Docker станции и рабочая папка;
           # на время перезапуска станции (aga-restart) его нет.
@@ -40,15 +42,9 @@ spec:
               command: ["test", "-f", "/run/aga-restart.done"]
             periodSeconds: 2
           securityContext:
-            # DinD. Не граница безопасности — см. infra/k8s/AGENTS.md.
+            # DinD. Не граница безопасности — см. infra/AGENTS.md.
             privileged: true
-          resources:
-            requests:
-              cpu: 100m
-              memory: 256Mi
-            limits:
-              cpu: "2"
-              memory: 2Gi
+          resources: {{- toYaml .Values.stations.resources | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: /work
@@ -64,6 +60,7 @@ spec:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
+        {{- include "aga.storageClass" . | nindent 8 }}
         resources:
           requests:
-            storage: 10Gi
+            storage: {{ .Values.stations.size }}

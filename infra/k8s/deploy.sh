@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
-# Поднимает стенд STAND в namespace `aga-<STAND>`: права, конфиги и секреты,
-# ядро, агент-рантайм, веб-клиент, Centrifugo, S3, станции, ingress, NetworkPolicy.
-# Идемпотентен — повтор приводит стенд к манифестам. Образы уже должны быть собраны
-# (infra/build.sh). Keycloak — только при SSO=1.
+# Поднимает стенд STAND в namespace `aga-<STAND>` из того же чарта, которым aga ставят
+# в любой кластер (infra/chart), и добавляет к нему стендовое (stand/): имена
+# моделей кластера и, при SSO=1, Keycloak. Идемпотентен — повтор приводит стенд к
+# манифестам. Образы уже должны быть собраны (infra/build.sh).
 #
-# Конфиги не лежат в git: roles.yaml собирается из main/config/roles.yaml
-# (infra/stand-roles.sh: centrifuge- и sso-блоки — стендовые), секреты — из .env
-# (генерирует make init). Секреты попадают только в k8s Secret'ы.
-#
-# Плейсхолдеры манифестов: __NS__, __DOMAIN__, __APPS_HOST__, __DEV_URL__, __AUTH_URL__,
-# __FRONT_SERVICE__, __IMAGE_*__, __*_CONFIG_HASH__ (хеш конфигов: сменился
-# конфиг — под пересоздаётся, конфиги читаются при старте).
+# Чарт рендерит helm, а применяет kubectl: стенды, поднятые до чарта, helm своими не
+# признал бы. Секреты — из .env (генерирует make init), попадают только в Secret
+# `aga-stand`.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 need_cluster
 
 SSO="${SSO:-0}"
-ROLES_SRC="${AGA_ROLES_CONFIG:-$ROOT/main/config/roles.yaml}"
-CORE_DIR="$ROOT/infra/k8s/core"
+STAND_DIR="$ROOT/infra/k8s/stand"
 umask 077
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -34,12 +29,11 @@ sha16() { sha256sum | cut -c1-16; }
 cat > "$WORK/stand.env" <<ENV
 centrifugo-api-key=${AGA_CENTRIFUGO_API_KEY}
 centrifugo-secret=${AGA_CENTRIFUGO_SECRET}
-kc-client-secret=${AGA_KC_CLIENT_SECRET:-}
+sso-client-secret=${AGA_KC_CLIENT_SECRET:-}
 kc-admin-password=${AGA_KC_ADMIN_PASSWORD:-}
 s3-access-key=${AGA_S3_ACCESS_KEY}
 s3-secret-key=${AGA_S3_SECRET_KEY}
 ENV
-AGA_STAND_SSO="$SSO" bash "$ROOT/infra/stand-roles.sh" "$ROLES_SRC" "$AUTH_URL" > "$WORK/roles.yaml"
 
 gen() { kubectl create "$@" --dry-run=client -o yaml; echo ---; }
 {
@@ -54,61 +48,87 @@ metadata:
     aga/url: $DEV_URL
 ---
 YAML
-  # Дефолтной LLM в env нет — подключения к LLM живут в БД.
-  gen configmap aga-env \
-    --from-literal=AGA_FRONT_URL="$DEV_URL" \
-    --from-literal=AGA_APPS_URL="$APPS_URL" \
-    --from-literal=AGA_SSO="$SSO" \
-    --from-literal=RUST_LOG="${RUST_LOG:-info}" \
-    --from-literal=PORT=8080 \
-    --from-literal=AGA_MAX_THREAD_DEPTH="${AGA_MAX_THREAD_DEPTH:-10}" \
-    --from-literal=AGA_MAX_THREAD_MESSAGES="${AGA_MAX_THREAD_MESSAGES:-100}" \
-    --from-literal=AGA_STATION_CORE_URL="http://aga.$NS.svc.cluster.local:8080"
   gen secret generic aga-stand --from-env-file="$WORK/stand.env"
-  gen secret generic aga-roles --from-file=roles.yaml="$WORK/roles.yaml"
   if [ "$SSO" = 1 ]; then
     # Адреса для плейсхолдеров realm: redirect_uri ядра и post-logout origin.
     gen configmap aga-keycloak-env \
       --from-literal=AGA_KC_API_URL="$API_URL" --from-literal=AGA_KC_FRONT_URL="$DEV_URL"
-    gen configmap aga-keycloak-realm --from-file=realm.json="$CORE_DIR/keycloak-realm.json"
+    gen configmap aga-keycloak-realm --from-file=realm.json="$STAND_DIR/keycloak-realm.json"
   fi
 } > "$WORK/config.yaml"
+# Сменились секреты или realm (Keycloak заведёт новые ключи) — поды пересоздаются.
+CONFIG_HASH="$(sha16 < "$WORK/config.yaml")"
 
-KC_HASH="$(cat "$CORE_DIR/keycloak-realm.json" "$WORK/config.yaml" | sha16)"
-CENTRIFUGO_HASH="$(grep '^centrifugo-' "$WORK/stand.env" | sha16)"
-CORE_HASH="$(sha16 < "$WORK/config.yaml")"
+SSO_ON=false
+[ "$SSO" != 1 ] || SSO_ON=true
+cat > "$WORK/values.yaml" <<YAML
+domain: $DOMAIN
+hosts: {web: dev.$DOMAIN}
+scheme: http
+port: "${URL_PORT#:}"
+ingress:
+  className: nginx
+  tls: {enabled: false}
+apps:
+  url: $APPS_URL
+  ingress:
+    tls: {enabled: false}
+images:
+  core: $(image_ref core)
+  front: $(image_ref front)
+  workstation: $(image_ref workstation)
+secrets:
+  existingSecret: aga-stand
+  checksum: $CONFIG_HASH
+sso:
+  enabled: $SSO_ON
+  issuer: $AUTH_URL/realms/aga
+  internalIssuer: http://keycloak:8080/realms/aga
+  syncUsers: true
+# Размеры томов после создания не меняются: эти — с первых стендов.
+persistence: {size: 1Gi}
+s3: {size: 2Gi}
+# Общая речь кластера (make speech-up).
+speech:
+  url: http://whisper:8000/v1
+  model: deepdml/faster-whisper-large-v3-turbo-ct2
+# Голос, который читает, пока админ не выбрал другой: у него свободная лицензия и
+# отвечает он быстро.
+narrator:
+  url: http://voices:8000/v1
+  model: voices
+  voice: ru_ekaterina
+logLevel: "${RUST_LOG:-info}"
+threads:
+  maxDepth: ${AGA_MAX_THREAD_DEPTH:-10}
+  maxMessages: ${AGA_MAX_THREAD_MESSAGES:-100}
+YAML
+helm template aga "$ROOT/infra/chart" --namespace "$NS" --no-hooks -f "$WORK/values.yaml" \
+  > "$WORK/manifests.yaml" || die "чарт не собрался"
 
-# Пока работает `make front-dev`, адрес dev. ведёт на vite, а не на образ.
-FRONT_SERVICE=aga-front
-if vite="$(k get service aga-front-dev -o jsonpath='{.metadata.annotations.aga/vite}' 2>/dev/null)" \
-    && curl -s -o /dev/null -m 2 "$vite"; then
-  FRONT_SERVICE=aga-front-dev
-fi
-
-for f in "$CORE_DIR"/*.yaml; do
+for f in "$STAND_DIR"/*.yaml; do
   case "$(basename "$f")" in
     *keycloak*) [ "$SSO" = 1 ] || continue ;;
   esac
-  cat "$f"
-  echo
   echo ---
-done | sed \
-  -e "s|__NS__|$NS|g" -e "s|__DOMAIN__|$DOMAIN|g" -e "s|__APPS_HOST__|$APPS_HOST|g" \
-  -e "s|__DEV_URL__|$DEV_URL|g" -e "s|__AUTH_URL__|$AUTH_URL|g" \
-  -e "s|__FRONT_SERVICE__|$FRONT_SERVICE|g" \
-  -e "s|__IMAGE_CORE__|$(image_ref core)|g" \
-  -e "s|__IMAGE_FRONT__|$(image_ref front)|g" \
-  -e "s|__IMAGE_WORKSTATION__|$(image_ref workstation)|g" \
-  -e "s|__CORE_CONFIG_HASH__|$CORE_HASH|g" \
-  -e "s|__KEYCLOAK_CONFIG_HASH__|$KC_HASH|g" \
-  -e "s|__CENTRIFUGO_CONFIG_HASH__|$CENTRIFUGO_HASH|g" > "$WORK/manifests.yaml"
+  sed -e "s|__DOMAIN__|$DOMAIN|g" -e "s|__AUTH_URL__|$AUTH_URL|g" \
+    -e "s|__KEYCLOAK_CONFIG_HASH__|$CONFIG_HASH|g" "$f"
+done >> "$WORK/manifests.yaml"
 
 echo "==> стенд '$STAND' (namespace $NS, $([ "$SSO" = 1 ] && echo 'SSO + локальный вход' || echo 'локальный вход'))"
 # До новых подов: прежний рантайм отвечал бы в чате настроек рядом с новым.
 drop_superadmin
 cat "$WORK/config.yaml" "$WORK/manifests.yaml" | k apply -f - | grep -v ' unchanged$' || true
 [ "${PIPESTATUS[1]}" = 0 ] || die "манифесты не применились"
-[ "$SSO" = 1 ] || k delete deploy/keycloak service/keycloak --ignore-not-found
+[ "$SSO" = 1 ] || k delete deploy/keycloak service/keycloak ingress/keycloak --ignore-not-found
+# Остались от стендов, поднятых до чарта.
+k delete configmap/aga-env secret/aga-roles --ignore-not-found
+
+# Пока работает `make front-dev`, адрес dev. ведёт на vite, а не на образ.
+if vite="$(k get service aga-front-dev -o jsonpath='{.metadata.annotations.aga/vite}' 2>/dev/null)" \
+    && curl -s -o /dev/null -m 2 "$vite"; then
+  front_backend aga-front-dev
+fi
 
 # Станции, поднятые отдельно (`make station-add`), манифесты не описывают. Здесь они
 # только получают новый образ и поднимаются после `make down`: файлы, предел памяти и

@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aga-core
+spec:
+  replicas: 1
+  # SQLite на RWO PVC (общая с aga-agent): два пода ядра одновременно писать в
+  # неё не должны — старый под гасится до старта нового.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: aga-core
+  template:
+    metadata:
+      labels:
+        app: aga-core
+      annotations:
+        aga/config-hash: {{ include "aga.configHash" . | quote }}
+    spec:
+      serviceAccountName: aga-core
+      securityContext:
+        # USER aga (uid 1000) из образа; fsGroup даёт запись в PVC. Один
+        # runAsUser на все контейнеры пода — kubelet отдаёт токен SA этому uid
+        # (kubeconfig ниже читает его через tokenFile).
+        runAsUser: 1000
+        runAsGroup: 65534
+        fsGroup: 1000
+      {{- include "aga.placement" (dict "root" . "at" .Values) | nindent 6 }}
+      containers:
+        - name: aga
+          image: {{ include "aga.image" (dict "root" . "name" "core") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["/app/aga"]
+          env:
+            {{- include "aga.env" . | nindent 12 }}
+            - name: PORT
+              value: "8080"
+            # Origin веб-клиента: CORS и адрес возврата после SSO.
+            - name: AGA_FRONT_URL
+              value: {{ include "aga.url.web" . }}
+            # Хранилище файлов ядра — S3 (56-s3.yaml); ключи только у ядра.
+            - name: AGA_S3_URL
+              value: {{ if .Values.s3.enabled }}http://s3:9000{{ else }}{{ required "s3.url: адрес внешнего хранилища" .Values.s3.url }}{{ end }}
+            - name: AGA_S3_BUCKET
+              value: {{ .Values.s3.bucket }}
+            - name: AGA_S3_REGION
+              value: {{ .Values.s3.region }}
+            {{- include "aga.secretEnv" (dict "root" . "name" "AGA_S3_ACCESS_KEY" "key" "s3-access-key") | nindent 12 }}
+            {{- include "aga.secretEnv" (dict "root" . "name" "AGA_S3_SECRET_KEY" "key" "s3-secret-key") | nindent 12 }}
+            {{- with .Values.speech }}
+            {{- if .url }}
+            # Своё распознавание речи — пока админ не выбрал подключение.
+            - name: AGA_SPEECH_URL
+              value: {{ .url }}
+            - name: AGA_SPEECH_MODEL
+              value: {{ .model }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.narrator }}
+            {{- if .url }}
+            # Свои голоса для озвучки ответов и тот, что читает, пока админ не
+            # выбрал другой.
+            - name: AGA_NARRATOR_URL
+              value: {{ .url }}
+            - name: AGA_NARRATOR_MODEL
+              value: {{ .model }}
+            - name: AGA_NARRATOR_VOICE
+              value: {{ .voice }}
+            {{- end }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          # /healthz — публичный, без авторизации. Старт ждёт JWKS Keycloak
+          # (ретраи) — startupProbe даёт до ~5 мин, liveness включается после.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 65534
+          resources: {{- toYaml .Values.core.resources | nindent 12 }}
+          volumeMounts: {{- include "aga.volumeMounts" . | nindent 12 }}
+      volumes: {{- include "aga.volumes" . | nindent 8 }}

@@ -121,7 +121,7 @@ station_delete() {
   [[ "$ws" =~ ^ws-[0-9]+$ ]] || die "какую станцию удалить: WS=ws-<номер>"
   own="$(k get pvc "data-$ws" --ignore-not-found -o name)"
   [ -z "$own" ] \
-    || die "$ws — станция самого стенда (infra/k8s/core/45-stations.yaml): по одной они не удаляются"
+    || die "$ws — станция самого стенда (infra/chart/templates/45-stations.yaml): по одной они не удаляются"
   confirm "Удалит станцию $ws стенда '$STAND' со всеми файлами на ней."
   k delete statefulset "$ws" --ignore-not-found
   k wait --for=delete "pod/$ws-0" --timeout=120s >/dev/null
@@ -144,11 +144,6 @@ list() {
 
 ps() { need_stand; k get pods -o wide; }
 logs() { need_stand; k logs -f --prefix --tail=100 -l 'app in (aga-core, aga-agent)' --all-containers; }
-
-front_backend() {
-  k patch ingress aga --type=json \
-    -p "[{\"op\":\"replace\",\"path\":\"/spec/rules/0/http/paths/0/backend/service/name\",\"value\":\"$1\"}]" >/dev/null
-}
 
 # vite слушает адрес шлюза сети кластера: оттуда он виден узлу, но не LAN.
 front_dev() {
