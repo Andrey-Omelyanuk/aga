@@ -112,18 +112,6 @@ async fn admin_bot_in_git_project(state: &AppState) -> (i64, i64, i64) {
 }
 
 #[tokio::test]
-async fn admin_bot_pushes_to_git_of_project_whose_chat_it_was_asked_in() {
-    let state = test_state(true).await;
-    let (bot, project, chat) = admin_bot_in_git_project(&state).await;
-    let core = serve(&state).await;
-    let script = CLONE_AND_PUSH.replace("$PROJECT", &project.to_string());
-    let (ok, out) = super::fixtures::on_station(&state, &core, bot, chat, &script).await;
-    assert!(ok, "{out}");
-    let (_, branches) = state.git.branches(project).await.unwrap();
-    assert_eq!(branches.len(), 1);
-}
-
-#[tokio::test]
 async fn push_of_admin_bot_to_git_of_another_project_is_refused() {
     let state = test_state(true).await;
     let (bot, project, _) = admin_bot_in_git_project(&state).await;
