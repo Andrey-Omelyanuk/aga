@@ -8,9 +8,11 @@ use axum::{
 };
 use serde::Serialize;
 
-use super::{merge_secret, new_secret, Admin, AppError, AppState, Found, User};
+use super::{merge_secret, new_secret, Admin, AppError, AppState, Found, IsAdmin, User};
+use crate::platform::{key_tail, McpServer};
 
-/// MCP-сервер наружу: ключ Bearer не отдаётся (только `has_api_key`).
+/// MCP-сервер наружу: ключ Bearer не отдаётся (только `has_api_key`), админу — его
+/// последние символы (`api_key_tail`).
 #[derive(Serialize)]
 pub struct McpServerView {
     pub id: i64,
@@ -19,10 +21,11 @@ pub struct McpServerView {
     pub url: String,
     pub command: String,
     pub has_api_key: bool,
+    pub api_key_tail: Option<String>,
 }
 
-impl From<crate::platform::McpServer> for McpServerView {
-    fn from(s: crate::platform::McpServer) -> Self {
+impl McpServerView {
+    fn new(s: McpServer, IsAdmin(admin): &IsAdmin) -> Self {
         Self {
             id: s.id,
             name: s.name,
@@ -30,32 +33,36 @@ impl From<crate::platform::McpServer> for McpServerView {
             url: s.url,
             command: s.command,
             has_api_key: s.api_key.as_deref().is_some_and(|k| !k.is_empty()),
+            api_key_tail: key_tail(s.api_key.as_deref()).filter(|_| *admin),
         }
     }
 }
 
-async fn view(state: &AppState, id: i64) -> Result<Json<McpServerView>, AppError> {
-    Ok(Json(
-        state.platform.get_mcp_server(id).await.found()?.into(),
-    ))
+async fn view(state: &AppState, id: i64, who: &IsAdmin) -> Result<Json<McpServerView>, AppError> {
+    let server = state.platform.get_mcp_server(id).await.found()?;
+    Ok(Json(McpServerView::new(server, who)))
 }
 
 // === API каталога MCP-серверов ===
 
 pub(super) async fn list_mcp_servers(
-    _: User,
+    who: IsAdmin,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<McpServerView>>, AppError> {
     let list = state.platform.list_mcp_servers().await?;
-    Ok(Json(list.into_iter().map(McpServerView::from).collect()))
+    Ok(Json(
+        list.into_iter()
+            .map(|s| McpServerView::new(s, &who))
+            .collect(),
+    ))
 }
 
 pub(super) async fn get_mcp_server(
-    _: User,
+    who: IsAdmin,
     Path(id): Path<i64>,
     State(state): State<AppState>,
 ) -> Result<Json<McpServerView>, AppError> {
-    view(&state, id).await
+    view(&state, id, &who).await
 }
 
 /// Проверка спека: заполнение (400) и уникальность имени (409).
@@ -85,7 +92,7 @@ pub(super) async fn create_mcp_server(
     check_mcp_spec(&state, &spec, 0).await?;
     spec.api_key = new_secret(spec.api_key);
     let id = state.platform.create_mcp_server(&spec).await?;
-    view(&state, id).await
+    view(&state, id, &IsAdmin(true)).await
 }
 
 pub(super) async fn update_mcp_server(
@@ -98,7 +105,7 @@ pub(super) async fn update_mcp_server(
     let old = state.platform.get_mcp_server(id).await.found()?;
     spec.api_key = merge_secret(spec.api_key, old.api_key);
     state.platform.update_mcp_server(id, &spec).await?;
-    view(&state, id).await
+    view(&state, id, &IsAdmin(true)).await
 }
 
 pub(super) async fn delete_mcp_server(

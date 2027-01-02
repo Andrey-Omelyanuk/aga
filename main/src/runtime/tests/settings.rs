@@ -505,6 +505,32 @@ async fn admin_bot_adds_and_changes_catalog_mcp_server() {
     );
 }
 
+/// Какой ключ стоит у подключения, бот-админ видит по последним символам; целиком
+/// ключ модель не получает.
+#[tokio::test]
+async fn admin_bot_sees_last_symbols_of_connection_keys() {
+    let d = quiet().await;
+    let platform = &d.p.stand.platform;
+    for (name, key) in [("go", "sk-0123456789abcd"), ("short", "sk-01234567")] {
+        let llm = json!({"name": name, "api_url": "http://l", "api_key": key, "model_name": "m"});
+        let llm = serde_json::from_value(llm).unwrap();
+        platform.create_llm_connection(&llm).await.unwrap();
+        let mcp = json!({"name": name, "transport": "http", "url": "http://m", "api_key": key});
+        let mcp = serde_json::from_value(mcp).unwrap();
+        platform.create_mcp_server(&mcp).await.unwrap();
+    }
+    for what in ["llms", "mcp_servers"] {
+        let list = d.done("list_aga", json!({ "what": what })).await;
+        let line = |name: &str| {
+            let name = format!("«{name}»");
+            list.lines().find(|l| l.starts_with(&name)).unwrap()
+        };
+        assert!(line("go").contains("ключ …abcd"), "{list}");
+        assert!(line("short").contains("ключ задан"), "{list}");
+        assert!(!list.contains("sk-0123"), "{list}");
+    }
+}
+
 // === Чаты ===
 
 #[tokio::test]

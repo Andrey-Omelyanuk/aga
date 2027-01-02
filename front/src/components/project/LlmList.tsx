@@ -185,6 +185,7 @@ export const LlmList = observer(({ connections, onChanged, canEdit = false }: Ll
             </>
           }
           hasKey={c.has_api_key}
+          keyTail={c.api_key_tail}
           canEdit={canEdit}
           onRemove={() => act(() => llmApi.remove(c.id), 'config.connectionDeleted', 'config.connectionDeleteFailed')}
           form={(close) => (

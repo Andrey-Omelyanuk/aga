@@ -34,8 +34,9 @@
 //! создание/правка/удаление `/llms` и `/mcp-servers`, `POST
 //! /settings/llm-default`, `/settings/llm-speech` и `/settings/llm-narrator`,
 //! голоса и их пробы (`/settings/narrator-*`), заморозка проекта. Участник читает эти списки, но
-//! ключи `api_key` LLM и MCP наружу не отдаются — только признак `has_api_key`
-//! (`LlmConnectionView`/`McpServerView`); в PATCH поле `api_key` без значения
+//! ключи `api_key` LLM и MCP наружу не отдаются — только признак `has_api_key`, а
+//! админу и последние 4 символа (`api_key_tail`;
+//! `LlmConnectionView`/`McpServerView`); в PATCH поле `api_key` без значения
 //! (`null`/нет поля) оставляет ключ, `""` — удаляет.
 
 use axum::{
@@ -83,7 +84,7 @@ mod workstations;
 pub(crate) mod tests;
 
 use error::{AppError, Found};
-use user::{ActiveUser, Admin, Author, Station, User};
+use user::{ActiveUser, Admin, Author, IsAdmin, Station, User};
 
 #[derive(Clone)]
 pub struct AppState {

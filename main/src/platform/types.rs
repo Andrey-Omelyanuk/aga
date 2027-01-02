@@ -254,6 +254,16 @@ pub(crate) fn default_native_tools() -> bool {
     true
 }
 
+/// Последние символы ключа: по ним админ и бот-админ узнают, какой ключ задан. У
+/// короткого ключа — None: хвост выдал бы заметную его часть.
+pub fn key_tail(key: Option<&str>) -> Option<String> {
+    const SHOWN: usize = 4;
+    const SHORTEST: usize = 12;
+    let key: Vec<char> = key?.trim().chars().collect();
+    let tail = || key[key.len() - SHOWN..].iter().collect();
+    (key.len() >= SHORTEST).then(tail)
+}
+
 /// MCP-сервер из каталога: агенты набора получают его инструменты по имени
 /// (`agent_mcp_servers`). Транспорт `http` — Streamable HTTP по `url` (ключ —
 /// `Authorization: Bearer`); `stdio` — процесс `command`, запускаемый в

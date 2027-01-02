@@ -71,6 +71,45 @@ async fn created_llm_connection_listed_via_api() {
     assert_eq!(stored[0].api_key.as_deref(), Some("secret-key"));
 }
 
+/// Какой ключ задан, админ узнаёт по последним символам — у LLM и у MCP. Участник
+/// их не видит.
+#[tokio::test]
+async fn only_admin_sees_last_symbols_of_keys() {
+    let state = test_state(true).await;
+    let admin = admin(&state);
+    for (path, spec) in [
+        (
+            "/llms",
+            json!({"api_url": "http://l/v1", "model_name": "m"}),
+        ),
+        (
+            "/mcp-servers",
+            json!({"transport": "http", "url": "http://m"}),
+        ),
+    ] {
+        let create = |name: &str, key: &str| {
+            let mut spec = spec.clone();
+            spec["name"] = json!(name);
+            spec["api_key"] = json!(key);
+            admin.create(path, spec)
+        };
+        let long = create("long", "sk-0123456789abcd").await;
+        // По четырём символам из одиннадцати ключ уже наполовину известен.
+        let short = create("short", "sk-01234567").await;
+        let tail = |who: Client, id: i64| async move {
+            let one = parse(&who.get(format!("{path}/{id}")).await.1);
+            let all = parse(&who.get(path).await.1);
+            let listed = all.as_array().unwrap().iter().find(|c| c["id"] == id);
+            assert_eq!(listed.unwrap(), &one);
+            assert_eq!(one["has_api_key"], true);
+            one["api_key_tail"].clone()
+        };
+        assert_eq!(tail(admin.clone(), long).await, "abcd", "{path}");
+        assert_eq!(tail(admin.clone(), short).await, Value::Null, "{path}");
+        assert_eq!(tail(alice(&state), long).await, Value::Null, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn updated_llm_connection_changes_url_and_key_via_api() {
     let state = test_state(true).await;

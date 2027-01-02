@@ -55,6 +55,13 @@ describe('LlmList', () => {
     expect(text).toContain('config.textMode');
   });
 
+  it('admin recognises the key by its last characters', () => {
+    const key = { id: 1, name: 'go', has_api_key: true, api_key_tail: 'a1b2' } as Llm;
+    const text = renderList([key]).container.textContent;
+    expect(text).toContain('config.key …a1b2');
+    expect(text).not.toContain('config.keySet');
+  });
+
   it('default LLM form offers connections and an empty choice', () => {
     const connections = [
       {

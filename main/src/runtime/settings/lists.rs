@@ -1,5 +1,6 @@
 //! Что сейчас есть в aga — для инструмента `list_aga`. Ключи и секреты не называются,
-//! только заданы ли они.
+//! только заданы ли они, а у ключей LLM и MCP — ещё последние символы: видят ответ те
+//! же админы, что и на странице «LLM».
 
 use reqwest::Method;
 use serde_json::Value;
@@ -8,7 +9,7 @@ use super::{chat_title, Call};
 use crate::agent::BoxError;
 use crate::chat::{ChatUser, USER_BOT};
 use crate::git_host::public_url;
-use crate::platform::{AgentDef, LlmConnection, McpServer, Project};
+use crate::platform::{key_tail, AgentDef, LlmConnection, McpServer, Project};
 
 /// Что показывает `list_aga`.
 pub(super) const LISTS: &str =
@@ -139,13 +140,7 @@ impl Call<'_> {
     async fn list_llms(&self) -> Result<Vec<String>, BoxError> {
         let llms = self.runtime.platform.list_llm_connections();
         let line = |llm: LlmConnection| {
-            let key = llm.api_key.is_some_and(|k| !k.is_empty());
-            let mut notes = vec![if key {
-                "ключ задан"
-            } else {
-                "ключа нет"
-            }
-            .to_string()];
+            let mut notes = vec![key_note(llm.api_key.as_deref())];
             if llm.is_default {
                 notes.push("по умолчанию".into());
             }
@@ -177,12 +172,7 @@ impl Call<'_> {
             } else {
                 s.command
             };
-            let key = s.api_key.is_some_and(|k| !k.is_empty());
-            let key = if key {
-                "ключ задан"
-            } else {
-                "ключа нет"
-            };
+            let key = key_note(s.api_key.as_deref());
             format!("«{}» — {}: {place}; {key}", s.name, s.transport)
         };
         Ok(servers.await?.into_iter().map(line).collect())
@@ -235,6 +225,15 @@ impl Call<'_> {
             format!("{} — {}{limited}", of("id"), of("name"))
         };
         Ok(voices.iter().map(line).collect())
+    }
+}
+
+/// Задан ли ключ подключения и какой — по последним символам.
+fn key_note(key: Option<&str>) -> String {
+    match key_tail(key) {
+        Some(tail) => format!("ключ …{tail}"),
+        None if key.is_some_and(|k| !k.is_empty()) => "ключ задан".into(),
+        None => "ключа нет".into(),
     }
 }
 

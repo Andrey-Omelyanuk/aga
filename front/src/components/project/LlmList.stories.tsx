@@ -43,6 +43,7 @@ const connections: Llm[] = [
     name: 'openai-voice',
     api_url: 'https://api.openai.com/v1',
     has_api_key: true,
+    api_key_tail: 'a1b2',
     model_name: 'gpt-4o-mini-tts',
     is_default: false,
     narrator_voice: 'alloy',

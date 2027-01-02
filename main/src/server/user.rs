@@ -25,6 +25,9 @@ pub(super) struct ActiveUser(pub i64);
 /// он: подменой url LLM участник мог бы уводить контекст всех агентов.
 pub(super) struct Admin;
 
+/// Вошедший пользователь; `true` — он админ (`Admin`) и видит больше остальных.
+pub(super) struct IsAdmin(pub bool);
+
 /// Активный пользователь с именем для истории: имя фиксируется в момент правки,
 /// чтобы историю не исказили переименования.
 pub(super) struct Author {
@@ -155,6 +158,17 @@ impl FromRequestParts<AppState> for Admin {
             return Err(StatusCode::FORBIDDEN.into());
         }
         Ok(Self)
+    }
+}
+
+#[async_trait]
+impl FromRequestParts<AppState> for IsAdmin {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let User(id) = User::from_request_parts(parts, state).await?;
+        let user = state.chat_store.get_user(id).await.found()?;
+        Ok(Self(user.is_super_user && user.active))
     }
 }
 

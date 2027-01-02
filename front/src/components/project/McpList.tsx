@@ -136,6 +136,7 @@ export const McpList = observer(({ servers, onChanged, canEdit = false }: McpLis
             name={s.name}
             mark={<span className="ml-2 text-xs font-normal text-muted-foreground">· {s.transport}</span>}
             hasKey={s.has_api_key}
+            keyTail={s.api_key_tail}
             canEdit={canEdit}
             onRemove={() => act(() => mcpApi.remove(s.id), 'config.mcpServerDeleted', 'config.mcpServerDeleteFailed')}
             form={(close) => (
