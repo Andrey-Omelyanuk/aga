@@ -25,11 +25,14 @@ import {
 // стенде. Шаги идут по очереди и продолжают друг друга: сессия — чат для
 // остальных. Проект ведёт команда ollama (bob — глобальный админ — её создал,
 // alice и боты `*-lite` — члены; ролей в команде нет); агент alice — её замена,
-// в сиде выключен; станции и проект на них ведёт бот-админ. Станции ws-1 и ws-2 — с описаниями, без держателя и гостей.
+// в сиде выключен; станции готовит бот-админ: ставит проект, а код в нём пишет бот
+// команды. Станции ws-1 и ws-2 — с описаниями, без держателя и гостей.
 // Описание — e2e/README.md.
 test.describe.configure({ mode: 'serial' });
 
 const WS = 'ws-1';
+/** Бот команды проекта: код пишет он, а не бот-админ. */
+const TEAM_BOT = 'reviewer-lite';
 
 let chatPath = '';
 
@@ -285,6 +288,12 @@ test('agents: bob adds a mock LLM; alice and bob point their own agents at it', 
   await expect(seen).toContainText('бот-админ');
   await expect(seen.getByRole('button', appoint)).toHaveCount(0);
 
+  // Код пишет бот команды — он тоже на mock.
+  const teamBot = await openUser(bob, TEAM_BOT);
+  await teamBot.getByLabel('Подключение к LLM').selectOption({ label: conn.name });
+  await teamBot.getByRole('button', { name: 'Сохранить агента' }).click();
+  await expect(bob.getByText('Агент сохранён').last()).toBeVisible();
+
   // Агент alice у bob — только просмотр.
   await userRow(bob, 'alice').click();
   await expect(userDetails(bob)).toContainText('включён');
@@ -303,10 +312,12 @@ test('station: the admin bot sets up the project on ws-1 and describes it', asyn
   const bob = await as(browser, 'bob');
   await inSession(bob);
 
-  // Бот-админ ставит проект на станцию (клон из git ядра с доступом команды).
+  // От прошлого прогона на станции осталась копия с прежней историей git.
+  onStation(WS, 'find /work/project -mindepth 1 -delete');
   await send(bob, `@${ADMIN_BOT} поставь проект на ${WS}`);
-  // Вывод ls многострочный: README.md — не в первой строке, отсюда флаг s.
-  await expect(agentReply(bob, /Готово \(e2e mock\).*README/s, ADMIN_BOT).last()).toBeVisible({ timeout: 3 * 60_000 });
+  const installed = agentReply(bob, `Проект «${PROJECT}» поставлен на ${WS}`, ADMIN_BOT).last();
+  await expect(installed).toBeVisible({ timeout: 3 * 60_000 });
+  await expect(installed).toContainText(TEAM_BOT);
   await send(bob, `@${ADMIN_BOT} опиши станцию ${WS}`);
   await expect(agentReply(bob, `Описание станции ${WS} записано`, ADMIN_BOT)).toBeVisible({ timeout: 2 * 60_000 });
 
@@ -321,16 +332,25 @@ test('station: the admin bot sets up the project on ws-1 and describes it', asyn
   await expect(bob.getByText(/Сайт-визитка/).last()).toBeVisible();
 });
 
-test('work: the agent runs a command on its station — the file shows in Files and Changes', async ({ browser }) => {
+test('code: the admin bot cannot change the project it installed', async ({ browser }) => {
   const bob = await as(browser, 'bob');
   await inSession(bob);
-  await send(bob, `@${ADMIN_BOT} создай файл`);
+  await send(bob, `@${ADMIN_BOT} исправь код`);
+  await expect(agentReply(bob, /Read-only file system/, ADMIN_BOT).last()).toBeVisible({ timeout: 2 * 60_000 });
+  expect(onStation(WS, 'ls /work/project')).not.toContain('hacked.txt');
+});
+
+test('work: the team bot runs a command in the installed project — the file shows in Files and Changes', async ({ browser }) => {
+  const bob = await as(browser, 'bob');
+  await inSession(bob);
+  // Папку ему отдельно не выдавали: её открыла установка проекта.
+  await send(bob, `@${TEAM_BOT} создай файл`);
 
   // Шаг агента — команда на станции: свёрнута в блок, внутри — вывод; затем
   // финальный ответ.
-  const step = await openStep(bob, `${WS}$ echo e2e-content > /work/project/e2e-created.txt`, ADMIN_BOT);
+  const step = await openStep(bob, `${WS}$ echo e2e-content > /work/project/e2e-created.txt`, TEAM_BOT);
   await expect(step.locator('pre')).toBeVisible();
-  await expect(agentReply(bob, /Готово \(e2e mock\)/, ADMIN_BOT).last()).toBeVisible({ timeout: 2 * 60_000 });
+  await expect(agentReply(bob, /Готово \(e2e mock\)/, TEAM_BOT).last()).toBeVisible({ timeout: 2 * 60_000 });
 
   // «Изменения» станции: новый файл против основной ветки.
   await openChanges(bob);

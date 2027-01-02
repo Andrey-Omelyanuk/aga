@@ -5,7 +5,7 @@
 //   последнее — результат инструмента → финал «Готово (e2e mock): <вывод>»;
 //   «выкати прод»          → ask_human «Разрешить деплой на прод?»;
 //   «опиши станцию»        → describe_station «site в /work/project (e2e)»;
-//   «поставь проект»       → shell на станции: клон проекта из git ядра в /work/project;
+//   «поставь проект»       → install_project: проект чата из git ядра — в /work/project;
 //   «выдай доступ bob»     → grant_station_folder: bob — папка /work/project;
 //   «отзови доступ bob»    → revoke_station_folder;
 //   «передай переменную»   → apply_station_variable (имя E2E_MODE);
@@ -13,7 +13,8 @@
 //   «перезапусти станцию»  → restart_station (окружение проекта — заново);
 //   «опубликуй магазин»    → publish_app: порт 3001 станции под именем shop-e2e;
 //   «сними магазин»        → unpublish_app shop-e2e;
-//   «создай файл»          → shell: echo e2e-content > /work/project/e2e-created.txt;
+//   «создай файл»          → shell: echo e2e-content > /work/project/e2e-created.txt (бот команды);
+//   «исправь код»          → shell: пишет в /work/project (боту-админу станция не даст);
 //   «положи файл»          → shell: aga files put — файл в файлы проекта (через ядро);
 //   «запиши файл»          → shell: echo bob-wrote > /work/project/bob.txt (обычный агент);
 //   «покажи окружение»     → shell: echo переменной и секрета проекта;
@@ -63,9 +64,6 @@ const tone = (seconds) => {
 };
 
 const QUESTION = 'Разрешить деплой на прод?';
-// git-репозиторий проекта site в ядре (сид): AGA_URL и доступ к git
-// ядра команда агента получает от рантайма.
-const PROJECT = '"$AGA_URL/git/1.git"';
 
 const text = (m) => (typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? ''));
 const final = (content) => ({ role: 'assistant', content });
@@ -92,7 +90,7 @@ const markItem = (all) => {
 const TOOLS = [
   ['выкати прод', () => call('ask_human', { question: QUESTION })],
   ['опиши станцию', (st) => call('describe_station', { station: st, description: 'site в /work/project (e2e)' })],
-  ['поставь проект', (st) => shell(st, `find /work/project -mindepth 1 -delete && git clone -q ${PROJECT} /work/project && ls /work/project`)],
+  ['поставь проект', (st) => call('install_project', { station: st })],
   ['выдай доступ bob', (st) => call('grant_station_folder', { station: st, agent: 'bob', folder: '/work/project' })],
   ['отзови доступ bob', (st) => call('revoke_station_folder', { station: st, agent: 'bob', folder: '/work/project' })],
   ['передай переменную', (st) => call('apply_station_variable', { station: st, name: 'E2E_MODE' })],
@@ -100,6 +98,7 @@ const TOOLS = [
   ['перезапусти станцию', (st) => call('restart_station', { station: st })],
   ['опубликуй магазин', (st) => call('publish_app', { station: st, port: 3001, name: 'shop-e2e' })],
   ['сними магазин', () => call('unpublish_app', { name: 'shop-e2e' })],
+  ['исправь код', (st) => shell(st, 'echo hacked > /work/project/hacked.txt')],
   ['создай файл', (st) => shell(st, 'echo e2e-content > /work/project/e2e-created.txt')],
   ['положи файл', (st) => shell(st, 'echo e2e-file > /tmp/e2e.md && aga files put /tmp/e2e.md project:docs/e2e.md')],
   ['забери файл', (st) => shell(st, 'aga files get project:docs/e2e.md - && echo e2e-bob > /tmp/bob.md && aga files put /tmp/bob.md project:docs/bob.md')],
