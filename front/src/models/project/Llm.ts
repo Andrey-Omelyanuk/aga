@@ -6,7 +6,7 @@ import { api } from '@/services/http-adapter';
  *  на подключение (llm_id); одно подключение — дефолтное (is_default): к нему
  *  ходят агенты без своего подключения; одно может расшифровывать голос
  *  (is_speech) и одно — озвучивать ответы (narrator_voice — каким голосом). Ключ наружу не отдаётся — только признак
- *  has_api_key и админу последние символы (api_key_tail); задать/заменить ключ может админ (write-only поле в API).
+ *  has_api_key и админу края ключа (api_key_hint); задать/заменить ключ может админ (write-only поле в API).
  *  Дефолтной LLM из env нет. native_tools — режим инструментов агента:
  *  нативный function calling (true) или запасной текстовый — блоки ```bash. */
 @api('llms')
@@ -16,8 +16,8 @@ export class Llm extends Model {
   @field(STRING()) name!: string;
   @field(STRING()) api_url!: string;
   @field(BOOLEAN()) has_api_key!: boolean;
-  /** Последние символы ключа; участнику и у короткого ключа — null. */
-  @field() api_key_tail: string | null = null;
+  /** Края ключа (`sk-proj-9f3c…a1b2`); участнику и у короткого ключа — null. */
+  @field() api_key_hint: string | null = null;
   @field(STRING()) model_name!: string;
   @field(BOOLEAN()) is_default!: boolean;
   @field(BOOLEAN()) is_speech!: boolean;

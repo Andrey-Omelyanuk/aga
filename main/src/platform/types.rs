@@ -254,14 +254,19 @@ pub(crate) fn default_native_tools() -> bool {
     true
 }
 
-/// Последние символы ключа: по ним админ и бот-админ узнают, какой ключ задан. У
-/// короткого ключа — None: хвост выдал бы заметную его часть.
-pub fn key_tail(key: Option<&str>) -> Option<String> {
-    const SHOWN: usize = 4;
-    const SHORTEST: usize = 12;
+/// Ключ без середины (`sk-proj-9f3c…a1b2`): по нему админ и бот-админ узнают, какой
+/// ключ задан. Видны оба края: одни сервисы показывают в своей панели начало ключа,
+/// другие — конец. Чем ключ короче, тем меньше видно: края выдали бы заметную его часть.
+pub fn key_hint(key: Option<&str>) -> Option<String> {
     let key: Vec<char> = key?.trim().chars().collect();
-    let tail = || key[key.len() - SHOWN..].iter().collect();
-    (key.len() >= SHORTEST).then(tail)
+    let (start, end) = match key.len() {
+        0..=11 => return None,
+        12..=31 => (0, 4),
+        _ => (12, 4),
+    };
+    let text = |part: &[char]| part.iter().collect::<String>();
+    let (start, end) = (&key[..start], &key[key.len() - end..]);
+    Some(format!("{}…{}", text(start), text(end)))
 }
 
 /// MCP-сервер из каталога: агенты набора получают его инструменты по имени

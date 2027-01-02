@@ -35,7 +35,7 @@
 //! /settings/llm-default`, `/settings/llm-speech` и `/settings/llm-narrator`,
 //! голоса и их пробы (`/settings/narrator-*`), заморозка проекта. Участник читает эти списки, но
 //! ключи `api_key` LLM и MCP наружу не отдаются — только признак `has_api_key`, а
-//! админу и последние 4 символа (`api_key_tail`;
+//! админу и края ключа (`api_key_hint`, `platform::key_hint`;
 //! `LlmConnectionView`/`McpServerView`); в PATCH поле `api_key` без значения
 //! (`null`/нет поля) оставляет ключ, `""` — удаляет.
 

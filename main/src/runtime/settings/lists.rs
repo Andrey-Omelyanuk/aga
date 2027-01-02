@@ -1,5 +1,5 @@
 //! Что сейчас есть в aga — для инструмента `list_aga`. Ключи и секреты не называются,
-//! только заданы ли они, а у ключей LLM и MCP — ещё последние символы: видят ответ те
+//! только заданы ли они, а у ключей LLM и MCP — ещё их края: видят ответ те
 //! же админы, что и на странице «LLM».
 
 use reqwest::Method;
@@ -9,7 +9,7 @@ use super::{chat_title, Call};
 use crate::agent::BoxError;
 use crate::chat::{ChatUser, USER_BOT};
 use crate::git_host::public_url;
-use crate::platform::{key_tail, AgentDef, LlmConnection, McpServer, Project};
+use crate::platform::{key_hint, AgentDef, LlmConnection, McpServer, Project};
 
 /// Что показывает `list_aga`.
 pub(super) const LISTS: &str =
@@ -228,10 +228,10 @@ impl Call<'_> {
     }
 }
 
-/// Задан ли ключ подключения и какой — по последним символам.
+/// Задан ли ключ подключения и какой — по его краям.
 fn key_note(key: Option<&str>) -> String {
-    match key_tail(key) {
-        Some(tail) => format!("ключ …{tail}"),
+    match key_hint(key) {
+        Some(hint) => format!("ключ {hint}"),
         None if key.is_some_and(|k| !k.is_empty()) => "ключ задан".into(),
         None => "ключа нет".into(),
     }

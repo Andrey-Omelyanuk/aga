@@ -9,10 +9,10 @@ use axum::{
 use serde::Serialize;
 
 use super::{merge_secret, new_secret, Admin, AppError, AppState, Found, IsAdmin, User};
-use crate::platform::{key_tail, McpServer};
+use crate::platform::{key_hint, McpServer};
 
-/// MCP-сервер наружу: ключ Bearer не отдаётся (только `has_api_key`), админу — его
-/// последние символы (`api_key_tail`).
+/// MCP-сервер наружу: ключ Bearer не отдаётся (только `has_api_key`), админу — ещё
+/// его края (`api_key_hint`).
 #[derive(Serialize)]
 pub struct McpServerView {
     pub id: i64,
@@ -21,7 +21,7 @@ pub struct McpServerView {
     pub url: String,
     pub command: String,
     pub has_api_key: bool,
-    pub api_key_tail: Option<String>,
+    pub api_key_hint: Option<String>,
 }
 
 impl McpServerView {
@@ -33,7 +33,7 @@ impl McpServerView {
             url: s.url,
             command: s.command,
             has_api_key: s.api_key.as_deref().is_some_and(|k| !k.is_empty()),
-            api_key_tail: key_tail(s.api_key.as_deref()).filter(|_| *admin),
+            api_key_hint: key_hint(s.api_key.as_deref()).filter(|_| *admin),
         }
     }
 }

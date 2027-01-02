@@ -9,18 +9,18 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{merge_secret, new_secret, Admin, AppError, AppState, Found, IsAdmin};
-use crate::platform::{key_tail, LlmConnection, LlmConnectionSpec};
+use crate::platform::{key_hint, LlmConnection, LlmConnectionSpec};
 
 /// Подключение к LLM наружу: ключ доступа не отдаётся (только признак
 /// `has_api_key`) — список подключений видят все участники. Админу — ещё и
-/// последние символы ключа (`api_key_tail`).
+/// края ключа (`api_key_hint`).
 #[derive(Serialize)]
 pub struct LlmConnectionView {
     pub id: i64,
     pub name: String,
     pub api_url: String,
     pub has_api_key: bool,
-    pub api_key_tail: Option<String>,
+    pub api_key_hint: Option<String>,
     pub model_name: String,
     pub is_default: bool,
     pub is_speech: bool,
@@ -37,7 +37,7 @@ impl LlmConnectionView {
             name: c.name,
             api_url: c.api_url,
             has_api_key: c.api_key.as_deref().is_some_and(|k| !k.is_empty()),
-            api_key_tail: key_tail(c.api_key.as_deref()).filter(|_| *admin),
+            api_key_hint: key_hint(c.api_key.as_deref()).filter(|_| *admin),
             model_name: c.model_name,
             is_default: c.is_default,
             is_speech: c.is_speech,

@@ -71,10 +71,9 @@ async fn created_llm_connection_listed_via_api() {
     assert_eq!(stored[0].api_key.as_deref(), Some("secret-key"));
 }
 
-/// Какой ключ задан, админ узнаёт по последним символам — у LLM и у MCP. Участник
-/// их не видит.
+/// Какой ключ задан, админ узнаёт по его краям — у LLM и у MCP. Участник их не видит.
 #[tokio::test]
-async fn only_admin_sees_last_symbols_of_keys() {
+async fn only_admin_sees_ends_of_keys() {
     let state = test_state(true).await;
     let admin = admin(&state);
     for (path, spec) in [
@@ -93,20 +92,28 @@ async fn only_admin_sees_last_symbols_of_keys() {
             spec["api_key"] = json!(key);
             admin.create(path, spec)
         };
-        let long = create("long", "sk-0123456789abcd").await;
-        // По четырём символам из одиннадцати ключ уже наполовину известен.
+        // Чем ключ короче, тем меньше от него видно: 32, 31, 12 и 11 символов.
+        let long = create("long", "sk-proj-9f3c0123456789abcdefa1b2").await;
+        let middle = create("middle", "sk-proj-9f3c0123456789abcdea1b2").await;
+        let least = create("least", "sk-01234abcd").await;
         let short = create("short", "sk-01234567").await;
-        let tail = |who: Client, id: i64| async move {
+        let hint = |who: Client, id: i64| async move {
             let one = parse(&who.get(format!("{path}/{id}")).await.1);
             let all = parse(&who.get(path).await.1);
             let listed = all.as_array().unwrap().iter().find(|c| c["id"] == id);
             assert_eq!(listed.unwrap(), &one);
             assert_eq!(one["has_api_key"], true);
-            one["api_key_tail"].clone()
+            one["api_key_hint"].clone()
         };
-        assert_eq!(tail(admin.clone(), long).await, "abcd", "{path}");
-        assert_eq!(tail(admin.clone(), short).await, Value::Null, "{path}");
-        assert_eq!(tail(alice(&state), long).await, Value::Null, "{path}");
+        for (id, seen) in [
+            (long, json!("sk-proj-9f3c…a1b2")),
+            (middle, json!("…a1b2")),
+            (least, json!("…abcd")),
+            (short, Value::Null),
+        ] {
+            assert_eq!(hint(admin.clone(), id).await, seen, "{path}");
+            assert_eq!(hint(alice(&state), id).await, Value::Null, "{path}");
+        }
     }
 }
 

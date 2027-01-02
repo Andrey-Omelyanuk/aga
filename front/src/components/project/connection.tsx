@@ -99,8 +99,8 @@ interface ConnectionCardProps {
   /** Пометка рядом с именем. */
   mark?: ReactNode;
   hasKey: boolean;
-  /** Последние символы ключа: по ним админ узнаёт, какой ключ задан. */
-  keyTail?: string | null;
+  /** Края ключа (`sk-proj-9f3c…a1b2`): по ним админ узнаёт, какой ключ задан. */
+  keyHint?: string | null;
   canEdit: boolean;
   onRemove: () => Promise<unknown>;
   /** Форма правки; `close` возвращает к сведениям. */
@@ -113,7 +113,7 @@ interface ConnectionCardProps {
 
 /** Подключение: сведения с кнопками, по «Изменить» — форма на их месте. */
 export const ConnectionCard = (props: ConnectionCardProps) => {
-  const { name, mark, hasKey, keyTail, canEdit, onRemove, form, actions, children } = props;
+  const { name, mark, hasKey, keyHint, canEdit, onRemove, form, actions, children } = props;
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
   if (editing) return <Card>{form(() => setEditing(false))}</Card>;
@@ -127,7 +127,7 @@ export const ConnectionCard = (props: ConnectionCardProps) => {
         {children}
         {hasKey && (
           <div>
-            {t('config.key')} {keyTail ? <code>…{keyTail}</code> : t('config.keySet')}
+            {t('config.key')} {keyHint ? <code>{keyHint}</code> : t('config.keySet')}
           </div>
         )}
       </div>
