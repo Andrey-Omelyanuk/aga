@@ -210,7 +210,7 @@ pub struct LlmConnection {
     /// Нативный function calling (`tools` в API). false — запасной текстовый
     /// режим: команды в блоках ```bash, вопрос — маркер `[ASK_HUMAN]`.
     pub native_tools: bool,
-    /// Предел токенов ответа (`max_tokens`); None — дефолт клиента.
+    /// Предел токенов ответа (`max_tokens`); None — сколько может модель.
     pub max_tokens: Option<i64>,
     /// Температура; None — дефолт клиента.
     pub temperature: Option<f64>,

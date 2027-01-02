@@ -348,7 +348,9 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             api_key: None,
             model_name: "granite4:tiny-h".into(),
             native_tools: true,
-            max_tokens: None,
+            // Зациклится — остановит предел, а не конец контекста: на CPU это
+            // десятки минут.
+            max_tokens: Some(2048),
             // Маленькая модель при 0.7 (дефолт клиента) то и дело пересылает
             // вопрос людям (ask_human) вместо ответа; при 0.2 — отвечает сама.
             temperature: Some(0.2),
@@ -361,8 +363,9 @@ pub async fn seed(db_path: &str) -> Result<(), Box<dyn std::error::Error>> {
             api_key: opencode_key,
             model_name: OPENCODE_GO_MODEL.into(),
             native_tools: true,
-            // Рассуждения модели входят в предел ответа: дефолтных 2048 мало.
-            max_tokens: Some(16_384),
+            // Максимум модели: рассуждения тоже входят в предел, и при 16 384 они
+            // съедали ответ целиком.
+            max_tokens: Some(384_000),
             temperature: None,
         })
         .await?;

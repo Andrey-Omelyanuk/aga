@@ -177,7 +177,8 @@ pub async fn serve(app: axum::Router) -> String {
 /// Записанные тела запросов к моку.
 pub type Bodies = Arc<Mutex<Vec<Value>>>;
 
-/// Мок LLM: на каждый запрос отвечает сообщением `reply(тело запроса)`.
+/// Мок LLM: на каждый запрос отвечает сообщением `reply(тело запроса)`. Поле
+/// `finish_reason` в нём — почему модель остановилась.
 pub async fn mock_llm_with<F, Fut>(reply: F) -> (String, Bodies)
 where
     F: Fn(Value) -> Fut + Clone + Send + 'static,
@@ -188,7 +189,13 @@ where
     let answer = move |axum::Json(body): axum::Json<Value>| {
         seen.lock().unwrap().push(body.clone());
         let message = reply(body);
-        async move { axum::Json(json!({"choices": [{"message": message.await}]})) }
+        async move {
+            let mut message = message.await;
+            let finish = message
+                .as_object_mut()
+                .and_then(|m| m.remove("finish_reason"));
+            axum::Json(json!({"choices": [{"message": message, "finish_reason": finish}]}))
+        }
     };
     let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(answer));
     (format!("{}/v1", serve(app).await), bodies)

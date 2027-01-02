@@ -30,10 +30,12 @@
 //! обрезанным посередине (16 000 символов: начало 10 000 + конец 6 000,
 //! `agent::truncate_middle`), в трассе — полностью. Исчерпан `max_iterations` —
 //! в чат уходит «Лимит шагов исчерпан, задача не завершена», статус
-//! `max_iterations_reached`. Прогон упал (ошибка LLM и т.п.) — ответ «Ошибка:
-//! …» в чат, статус `failed`; задачи, оставшиеся `running` после рестарта
-//! рантайма, при старте `aga agent` помечаются `interrupted`
-//! (`TraceStore::interrupt_running_tasks`).
+//! `max_iterations_reached`. Ответ, оборванный на пределе длины, работу не
+//! кончает и не исполняется: модель узнаёт об этом и продолжает меньшими частями,
+//! а на третий раз подряд прогон кончается честным отказом (`failed`). Прогон
+//! упал (ошибка LLM и т.п.) — ответ «Ошибка: …» в чат, статус `failed`; задачи,
+//! оставшиеся `running` после рестарта рантайма, при старте `aga agent`
+//! помечаются `interrupted` (`TraceStore::interrupt_running_tasks`).
 
 mod actions;
 mod exec;
@@ -98,6 +100,13 @@ impl Instructions {
         addressed: MENTION_IS_TASK,
     };
 }
+
+/// Сколько раз подряд ответ модели может оборваться на пределе длины.
+const MAX_CUT_REPLIES: u32 = 3;
+/// Что модель узнаёт об оборванном ответе.
+const CUT_REPLY: &str = "[aga] Твой ответ оборвался: он длиннее предела модели. Ничего из него не \
+    выполнено и в чат не ушло. Продолжай меньшими частями: рассуждай короче, большой файл пиши \
+    несколькими командами. Если это был ответ в чат — напиши его заново, короче.";
 
 pub struct Agent {
     role_config: RoleConfig,
@@ -370,6 +379,7 @@ impl Agent {
         messages.extend(context);
         let max_steps = self.role_config.max_iterations as i32;
         let mut answer: Option<String> = None;
+        let mut cut_replies = 0;
 
         for step in 1..=max_steps {
             let turn = turn(step);
@@ -382,7 +392,27 @@ impl Agent {
                     return Ok(AgentOutcome::Stopped);
                 }
             }
-            let reply = self.ask_model(&turn, &messages, &tools).await?;
+            let (reply, cut) = self.ask_model(&turn, &messages, &tools).await?;
+            if cut {
+                // Вызовы не исполняются: у последнего аргументы обрезаны, и
+                // половина команды хуже, чем никакой.
+                turn.log(
+                    "error",
+                    "Ответ оборван на пределе длины, из него ничего не выполнено",
+                )
+                .await?;
+                cut_replies += 1;
+                if cut_replies == MAX_CUT_REPLIES {
+                    break;
+                }
+                let text = reply.content.trim();
+                if !text.is_empty() {
+                    messages.push(Message::assistant(text));
+                }
+                messages.push(Message::user(CUT_REPLY));
+                continue;
+            }
+            cut_replies = 0;
             let (calls, note) = if native {
                 (native_calls(&reply, &mcp), reply.content.trim().to_string())
             } else {
@@ -430,6 +460,14 @@ impl Agent {
                 "completed",
                 "Готово (агент закончил без текста ответа).".to_string(),
             ),
+            None if cut_replies == MAX_CUT_REPLIES => (
+                "failed",
+                format!(
+                    "Ответ модели {MAX_CUT_REPLIES} раза подряд оборвался на пределе длины, \
+                     задача не завершена. Попросите сделать её частями. Ход работы — в чате и \
+                     трассе."
+                ),
+            ),
             None => (
                 "max_iterations_reached",
                 format!(
@@ -442,13 +480,14 @@ impl Agent {
         Ok(AgentOutcome::Answer(text))
     }
 
-    /// Запрос к модели: ответ с токенами и вызовами — в трассу.
+    /// Запрос к модели: ответ с токенами и вызовами — в трассу. Второе значение —
+    /// оборван ли ответ на пределе длины.
     async fn ask_model(
         &self,
         turn: &Turn<'_>,
         messages: &[Message],
         tools: &[serde_json::Value],
-    ) -> Result<Message, BoxError> {
+    ) -> Result<(Message, bool), BoxError> {
         let llm_reply = self
             .llm_client
             .chat(&self.role_config.llm, messages, tools)
@@ -475,7 +514,7 @@ impl Agent {
             ));
         }
         turn.log("llm_response", &logged).await?;
-        Ok(reply)
+        Ok((reply, llm_reply.cut))
     }
 
     /// Выполнить действие. Отказ и провал — тоже результат модели; ошибка

@@ -110,7 +110,7 @@ pub struct LlmConfig {
     /// Нативный function calling (`tools` в API). false — запасной текстовый
     /// режим: команды из блоков ```bash, вопрос — `[ASK_HUMAN]`.
     pub native_tools: bool,
-    /// Предел токенов ответа из подключения; None — `llm::DEFAULT_MAX_TOKENS`.
+    /// Предел токенов ответа из подключения; None — сколько может модель.
     pub max_tokens: Option<i64>,
 }
 

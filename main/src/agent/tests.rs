@@ -291,6 +291,77 @@ async fn exhausted_steps_report_unfinished_task() {
     assert_eq!(trace.status, "max_iterations_reached");
 }
 
+/// Ответ, оборванный на пределе длины.
+fn cut(mut reply: Value) -> Value {
+    reply["finish_reason"] = json!("length");
+    reply
+}
+
+#[tokio::test]
+async fn cut_reply_is_not_executed_and_work_goes_on() {
+    let (url, bodies) = mock_llm(vec![
+        // Всё ушло в рассуждения: ни текста, ни вызовов.
+        cut(json!({"role": "assistant", "content": ""})),
+        // Аргументы целы на вид, но команда обрезана.
+        cut(shell_call("c1", "echo half > half.txt")),
+        shell_call("c2", "ls"),
+        json!("Сделано"),
+    ])
+    .await;
+    let store = store().await;
+    let agent = agent_on_station(role(Some(url), true), store);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = agent.run("t-cut", task(), Some(tx)).await.unwrap();
+    assert!(matches!(outcome, AgentOutcome::Answer(t) if t == "Сделано"));
+    let step = rx.recv().await.unwrap();
+    assert_eq!(step.body, "ws-1$ ls");
+    assert!(!step.hidden.contains("half.txt"), "{}", step.hidden);
+    // Модель знает, что ответ оборвался, а обрезанного вызова в истории нет.
+    let bodies = bodies.lock().unwrap().clone();
+    for body in &bodies[1..3] {
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["role"], "user");
+        assert_eq!(last["content"], CUT_REPLY);
+    }
+    assert!(!bodies[2]["messages"].to_string().contains("half"));
+}
+
+#[tokio::test]
+async fn cut_text_mode_command_is_not_taken_for_an_answer() {
+    let (url, bodies) = mock_llm(vec![
+        cut(json!({"role": "assistant", "content": "Пишу:\n```bash ws-1\ncat > a <<E\nнача"})),
+        json!({"role": "assistant", "content": "Сделано"}),
+    ])
+    .await;
+    let store = store().await;
+    let agent = agent_on_station(role(Some(url), false), store);
+    let outcome = agent.run("t-cut-text", task(), None).await.unwrap();
+    assert!(matches!(outcome, AgentOutcome::Answer(t) if t == "Сделано"));
+    let sent = bodies.lock().unwrap()[1]["messages"].clone();
+    let sent = sent.as_array().unwrap();
+    assert!(sent[sent.len() - 2]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("Пишу:"));
+    assert_eq!(sent[sent.len() - 1]["content"], CUT_REPLY);
+}
+
+#[tokio::test]
+async fn replies_cut_again_and_again_end_with_an_honest_failure() {
+    let (url, bodies) = mock_llm(vec![cut(json!({"role": "assistant", "content": ""}))]).await;
+    let store = store().await;
+    let agent = agent_on_station(role(Some(url), true), store);
+    let outcome = agent.run("t-cut-max", task(), None).await.unwrap();
+    let AgentOutcome::Answer(text) = outcome else {
+        panic!("ожидался ответ, получен {outcome:?}");
+    };
+    assert!(text.contains("3 раза подряд оборвался"), "{text}");
+    assert!(!text.contains("Готово"), "{text}");
+    assert_eq!(bodies.lock().unwrap().len(), 3);
+    let trace = agent.trace_store.get_trace("t-cut-max").await.unwrap();
+    assert_eq!(trace.unwrap().status, "failed");
+}
+
 fn with_mcp(mut role: RoleConfig, command: &str) -> RoleConfig {
     role.mcp_servers = vec![crate::mcp::tests::stdio_server(command)];
     role

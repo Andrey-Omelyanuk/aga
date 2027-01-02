@@ -201,7 +201,7 @@ pub(in crate::runtime) fn settings_tool_specs() -> Vec<Value> {
                 "model": text("Модель"),
                 "key": key,
                 "native_tools": flag("Умеет ли модель вызывать инструменты; по умолчанию true"),
-                "max_tokens": number("Предел длины ответа, токенов"),
+                "max_tokens": number("Предел длины ответа вместе с рассуждениями, токенов; не задан — сколько может модель"),
                 "temperature": {"type": "number", "description": "От 0 до 2"}
             }),
             &["name"],
