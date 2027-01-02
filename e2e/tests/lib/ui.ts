@@ -127,7 +127,8 @@ export async function openChat(page: Page, chat: { project: string; title: strin
   await expect(composer(page)).toBeVisible();
 }
 
-/** Раскрыть «Технические детали»: ветки и станции у участника свёрнуты. */
+/** Раскрыть «Технические детали»: ветки и станции у участника свёрнуты, пока он их
+ *  не развернул, — aga это помнит, поэтому раскрывать каждый блок можно один раз. */
 export async function openTechDetails(within: Page | Locator): Promise<Locator> {
   const details = within.getByTestId('tech-details');
   await expect(details).not.toHaveAttribute('open', /.*/);

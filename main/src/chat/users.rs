@@ -21,6 +21,10 @@
 //! `AgentOutcome::Stopped`, задача `stopped`, ответа в чат нет). Вид
 //! пользователя — для значка бота в интерфейсе.
 
+use std::collections::HashMap;
+
+use serde_json::Value;
+
 use super::*;
 use crate::names;
 
@@ -159,6 +163,36 @@ impl ChatStore {
             .fetch_optional(&self.pool)
             .await?;
         Ok(active.unwrap_or(false))
+    }
+
+    /// Настройки пользователя в веб-клиенте.
+    pub async fn preferences(&self, user_id: i64) -> Result<HashMap<String, Value>, sqlx::Error> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, value FROM user_preferences WHERE user_id = ?")
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await?;
+        let parsed = |(name, value): (String, String)| Some((name, value.parse().ok()?));
+        Ok(rows.into_iter().filter_map(parsed).collect())
+    }
+
+    /// Запомнить настройку `name`.
+    pub async fn set_preference(
+        &self,
+        user_id: i64,
+        name: &str,
+        value: &Value,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO user_preferences (user_id, name, value) VALUES (?, ?, ?) \
+             ON CONFLICT (user_id, name) DO UPDATE SET value = excluded.value",
+        )
+        .bind(user_id)
+        .bind(name)
+        .bind(value.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Активировать или деактивировать пользователя. Нет такого — false.

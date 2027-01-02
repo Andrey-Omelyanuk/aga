@@ -1,6 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { Pin, PinOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Fold } from '@/components/core/Fold';
 import { cn } from '@/lib/utils';
 import { plainPreview, type Chat } from '@/models/chat';
 import { formatShort } from '@/utils/dates';
@@ -27,7 +28,8 @@ function groupOf(chat: Chat, userId: number | null): GroupKey {
   return chat.created_by_id === userId ? 'mine' : 'shared';
 }
 
-/** Список чатов: закреплённые, свои, те, куда позвали, и архив (свёрнут).
+/** Список чатов: закреплённые, свои, те, куда позвали, и архив (свёрнут,
+ *  пока человек не развернёт или не откроет чат из него).
  *  Первым в группе — чат, который ждёт ответа. У строки — время и последняя
  *  реплика либо статус. */
 export const ChatList = observer((props: ChatListProps) => {
@@ -75,12 +77,12 @@ export const ChatList = observer((props: ChatListProps) => {
           ),
       )}
       {groups.archive.length > 0 && (
-        <details open={groups.archive.some((c) => c.id === currentId) || undefined}>
+        <Fold name="archive" openByDefault={groups.archive.some((c) => c.id === currentId)}>
           <summary className="cursor-pointer px-2.5 pb-1 pt-2 text-xs text-muted-foreground hover:text-foreground">
             {labels.archive}: {groups.archive.length}
           </summary>
           {rows(groups.archive)}
-        </details>
+        </Fold>
       )}
     </div>
   );

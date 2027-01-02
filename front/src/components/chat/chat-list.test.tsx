@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Chat } from '@/models/chat';
+import preferences from '@/services/preferences';
 import { ChatList } from './ChatList';
 import { render } from '@/test/render';
 
@@ -101,6 +102,14 @@ describe('ChatList', () => {
     ]);
     expect(container.querySelector('details')!.open).toBe(false);
     expect(container.querySelectorAll('details [aria-label="chat.unpin"]')).toHaveLength(0);
+  });
+
+  it('архив раскрыт, когда открыт чат из него, — пока человек его не свернул', () => {
+    const archived = [chat(1, { state: 'CLOSED' })];
+    const isOpen = () => show(archived, 1).container.querySelector('details')!.open;
+    expect(isOpen()).toBe(true);
+    act(() => preferences.load({ 'fold-archive': false }));
+    expect(isOpen()).toBe(false);
   });
 
   it('у закреплённого чата кнопка открепляет, у остальных — закрепляет; чат при этом не открывается', () => {

@@ -1,5 +1,6 @@
 import { Model, model, field, id, NUMBER, STRING } from 'mobx-model-ui';
 import { api } from '@/services/http-adapter';
+import preferences from '@/services/preferences';
 
 /** Проект: имя и команды (team_ids). Удаления нет — админ замораживает. Git-репозиторий в ядре необязателен —
  *  его заводит админ; внешний репозиторий (адрес и ключ) ведёт админ, ключ
@@ -25,3 +26,7 @@ export class Project extends Model {
  *  чаты команд в нём не открыть. */
 export const firstProject = (projects: readonly Project[]): Project | undefined =>
   projects.find((p) => !p.is_settings);
+
+/** Проект, с которого человек продолжает: открытый последним, на любом устройстве. */
+export const lastProject = (projects: readonly Project[]): Project | undefined =>
+  projects.find((p) => p.id === preferences.get('project')) ?? firstProject(projects);

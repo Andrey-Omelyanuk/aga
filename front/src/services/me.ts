@@ -1,6 +1,8 @@
 import axios, { isAxiosError } from 'axios';
 import { makeObservable, observable, runInAction } from 'mobx';
 import { waitIsTrue } from 'mobx-model-ui';
+import { changeLanguage } from '@/i18n/config';
+import preferences from './preferences';
 import http, { API_BASE, TOKEN_KEY, setOnAuthError, setOnUnauthorized } from './http';
 
 // Refresh-токен: живёт дольше access-токена и позволяет обновлять его молча
@@ -28,6 +30,8 @@ export interface MeUser {
   name: string;
   kind: string;
   is_super_user: boolean;
+  /** Его настройки (`services/preferences`). */
+  preferences?: Record<string, boolean | number | string>;
 }
 
 export interface AuthConfig {
@@ -110,7 +114,8 @@ class Me {
         this.sso_enabled = Boolean(config.sso_enabled);
         this.needs_admin = Boolean(config.needs_admin);
       }
-      this.user = user;
+      if (user) this.enter(user);
+      else this.user = null;
       this.anonymous = anonymous;
       this.show_login =
         !this.isAuthenticated &&
@@ -149,12 +154,20 @@ class Me {
     saveTokens(token, data.refresh_token);
     const { data: user } = await http.get('/users/me');
     runInAction(() => {
-      this.user = user;
+      this.enter(user);
       this.anonymous = false;
       this.show_login = false;
       this.needs_admin = false;
     });
     this.scheduleRefresh();
+  }
+
+  /** Вошёл этот человек: вместе с ним — его настройки и язык. */
+  private enter(user: MeUser): void {
+    this.user = user;
+    preferences.load(user.preferences);
+    const lang = preferences.get<string>('lang');
+    if (lang) changeLanguage(lang);
   }
 
   // Стрелочная функция: передаётся как onClick={me.logout} — без привязки

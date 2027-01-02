@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { changeLanguage } from '@/i18n/config';
+import preferences from '@/services/preferences';
 
-/** Язык интерфейса; выбор переживает перезагрузку страницы. */
+/** Язык интерфейса: у человека он один на всех устройствах. */
 export function LanguageSwitcher() {
   const { i18n } = useTranslation();
   return (
@@ -13,7 +14,10 @@ export function LanguageSwitcher() {
           variant={i18n.language === lang ? 'primary' : 'ghost'}
           aria-pressed={i18n.language === lang}
           size="sm"
-          onClick={() => changeLanguage(lang)}
+          onClick={() => {
+            changeLanguage(lang);
+            preferences.set('lang', lang);
+          }}
           data-testid={`lang-${lang}`}
         >
           {lang.toUpperCase()}

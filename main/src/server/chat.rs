@@ -1,6 +1,10 @@
 //! Модель чата: пользователи (`/users`, `/users/me`), connection-JWT
 //! Centrifugo, чаты, сообщения и команды, нити.
 //!
+//! Настройки, общие для всех устройств пользователя (язык, последний проект, что
+//! свёрнуто), помнит ядро: `PUT /users/me/preferences/:name {value}`, отдаёт
+//! `/users/me` полем `preferences`.
+//!
 //! Чат в хендлер попадает через `visible_chat`: закрытого чата для участника нет
 //! (404) — ни страницы, ни сообщений, ни отметки о прочтении. Чужой чат проекта
 //! так открывается: в списке его нет, но ссылка на него работает.
@@ -23,6 +27,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 use super::agents::OWN_ROLE;
@@ -184,13 +189,47 @@ pub(super) async fn get_user(
     user(&state, id).await
 }
 
+/// Текущий пользователь и его настройки в веб-клиенте.
+#[derive(Serialize)]
+pub(super) struct Me {
+    #[serde(flatten)]
+    user: ChatUser,
+    preferences: HashMap<String, Value>,
+}
+
 /// Текущий пользователь (по токену/куке). Веб-клиент берёт его из `/users/me`
 /// для отображения в шапке; он же — проба доступа (401 = нужен вход).
 pub(super) async fn me(
     User(user_id): User,
     State(state): State<AppState>,
-) -> Result<Json<ChatUser>, AppError> {
-    user(&state, user_id).await
+) -> Result<Json<Me>, AppError> {
+    let Json(user) = user(&state, user_id).await?;
+    let preferences = state.chat_store.preferences(user_id).await?;
+    Ok(Json(Me { user, preferences }))
+}
+
+/// Предел длины имени и значения настройки: это флажки и номера, а не данные.
+const PREFERENCE_MAX: usize = 64;
+
+#[derive(Deserialize)]
+pub struct PreferenceRequest {
+    pub value: Value,
+}
+
+/// Запомнить настройку. Может и деактивированный: это вид его страницы, как и
+/// отметка о прочтении.
+pub(super) async fn set_preference(
+    User(user_id): User,
+    Path(name): Path<String>,
+    State(state): State<AppState>,
+    Json(PreferenceRequest { value }): Json<PreferenceRequest>,
+) -> Result<StatusCode, AppError> {
+    if name.len() > PREFERENCE_MAX || value.to_string().len() > PREFERENCE_MAX {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    let chats = &state.chat_store;
+    chats.set_preference(user_id, &name, &value).await?;
+    Ok(StatusCode::OK)
 }
 
 #[derive(Serialize)]

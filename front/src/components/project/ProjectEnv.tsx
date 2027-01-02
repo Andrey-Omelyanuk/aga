@@ -294,7 +294,7 @@ export const ProjectEnv = ({ projectId, canSetVariables, canSetSecrets, isAdmin 
           </div>
         )}
         {!isAdmin && stations.length > 0 && (
-          <TechDetails>
+          <TechDetails of="env">
             <ul className="space-y-1">
               {[...(vars ?? []).map((v) => v.name), ...leftoverNames].map((name) => (
                 <li key={name} className="flex flex-wrap items-center gap-1">

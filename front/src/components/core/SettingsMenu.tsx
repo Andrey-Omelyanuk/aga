@@ -15,6 +15,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { NavLink, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
+import { Fold } from './Fold';
 
 const SPACES = { to: '/spaces', label: 'navigation.spaces', Icon: PanelsTopLeft };
 const ITEMS = [
@@ -63,9 +64,10 @@ export const SettingsMenu = ({ collapsed, isAdmin }: SettingsMenuProps) => {
       {isAdmin && link(SPACES)}
       {ITEMS.map(link)}
       {!isAdmin && (
-        <details
+        <Fold
+          name="tech-menu"
           data-testid="tech-details"
-          open={onStation}
+          openByDefault={onStation}
           className="group/tech mt-2 border-t border-border pt-2"
         >
           <summary
@@ -76,7 +78,7 @@ export const SettingsMenu = ({ collapsed, isAdmin }: SettingsMenuProps) => {
             {!collapsed && <span>{t('common.techDetails')}</span>}
           </summary>
           {link(SPACES)}
-        </details>
+        </Fold>
       )}
     </nav>
   );

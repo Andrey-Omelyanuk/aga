@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Chat, chatApi, openSession } from '@/models/chat';
 import pub_sub from '@/services/pub-sub';
-import { firstProject } from '@/models/project';
+import { lastProject } from '@/models/project';
 import { useApp } from '@/store-hooks';
 import { useQuery } from '@/utils/mobx';
 import { throttle } from '@/utils/throttle';
@@ -10,7 +10,7 @@ import { useAction } from '@/utils/useAction';
 
 /** Чаты выбранного проекта для сайдбара. Проект живёт в адресе (`?project=`): в
  *  режиме чатов он всегда выбран и следует за открытым чатом. Проект настроек
- *  выбирает только сам админ. */
+ *  первым выбирает только сам админ. */
 export function useProjectChats(chatMode: boolean) {
   const { activeProject } = useApp();
   const location = useLocation();
@@ -33,12 +33,12 @@ export function useProjectChats(chatMode: boolean) {
   const projects = activeProject.options.items;
   const hasProjects = projects.length > 0;
 
-  // Проект в режиме чатов всегда выбран: если в URL его нет — берём первый.
-  const firstId = firstProject(projects)?.id;
+  // Проект в режиме чатов всегда выбран: если в URL его нет — берём последний.
+  const lastId = lastProject(projects)?.id;
   useEffect(() => {
-    if (!chatMode || firstId === undefined) return;
-    if (activeProject.value == null) activeProject.set(firstId);
-  }, [chatMode, firstId, activeProject.value, activeProject]);
+    if (!chatMode || lastId === undefined) return;
+    if (activeProject.value == null) activeProject.set(lastId);
+  }, [chatMode, lastId, activeProject.value, activeProject]);
 
   const selectedProjectId = activeProject.value == null ? null : Number(activeProject.value);
   const selectedProject = projects.find((p) => p.id === selectedProjectId);

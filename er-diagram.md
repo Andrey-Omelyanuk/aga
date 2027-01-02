@@ -32,6 +32,7 @@ erDiagram
     scheduled_tasks ||--o{ scheduled_runs : "прогоны"
     messages ||--o| scheduled_runs : "сообщение по расписанию"
     chat_users ||--o| user_offsets : "часовой пояс"
+    chat_users ||--o{ user_preferences : "настройки веб-клиента"
 
     chat_users {
         integer id PK
@@ -122,6 +123,12 @@ erDiagram
     user_offsets {
         integer user_id PK, FK
         integer minutes "от UTC, из последнего сообщения"
+    }
+
+    user_preferences {
+        integer user_id PK, FK
+        text name PK "язык, последний проект, свёрнутый блок"
+        text value "JSON"
     }
 ```
 

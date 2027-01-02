@@ -143,6 +143,16 @@ CREATE TABLE IF NOT EXISTS user_offsets (
     minutes INTEGER NOT NULL
 );
 
+-- Настройки пользователя в веб-клиенте, одинаковые на всех его устройствах: язык,
+-- последний проект, что свёрнуто. Нет строки — значение по умолчанию.
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id INTEGER NOT NULL REFERENCES chat_users(id),
+    -- Имя и значение (JSON) даёт веб-клиент, ядро их не разбирает.
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (user_id, name)
+);
+
 -- === Станции (chat/stations.rs) ===
 
 CREATE TABLE IF NOT EXISTS workstations (

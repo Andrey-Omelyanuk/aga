@@ -18,6 +18,8 @@ vi.mock('./http', () => ({
 }));
 
 import { AxiosError, AxiosHeaders } from 'axios';
+import i18n from '@/i18n/config';
+import preferences from './preferences';
 import me, { REFRESH_KEY } from './me';
 
 function httpError(status: number): AxiosError {
@@ -60,6 +62,20 @@ describe('me', () => {
     await me.init();
     expect(localStorage.getItem('aga_token')).toBe('t');
     expect(me.show_login).toBe(false);
+  });
+
+  it('applies the preferences and language that come with /users/me', async () => {
+    get.mockResolvedValue({ data: { id: 1, name: 'alice', preferences: { lang: 'en', project: 7 } } });
+    await me.init();
+    expect(preferences.get('project')).toBe(7);
+    expect(i18n.language).toBe('en');
+    await i18n.changeLanguage('ru');
+  });
+
+  it('a user without a saved language keeps the one this browser has', async () => {
+    get.mockResolvedValue({ data: { id: 1, name: 'alice', preferences: {} } });
+    await me.init();
+    expect(i18n.language).toBe('ru');
   });
 
   it('drops tokens and shows login on 401', async () => {

@@ -117,7 +117,7 @@ export const ProjectGit = observer(({ project, canManage, onChanged }: ProjectGi
         ) : canManage ? (
           core
         ) : (
-          <TechDetails>{core}</TechDetails>
+          <TechDetails of="git">{core}</TechDetails>
         )}
       </Card>
 

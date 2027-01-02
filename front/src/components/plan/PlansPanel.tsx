@@ -2,6 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import { Fold } from '@/components/core/Fold';
 import { LoadedList } from '@/components/core/LoadedList';
 import { PanelSection } from '@/components/core/PanelSection';
 import { Button } from '@/components/ui/button';
@@ -52,13 +53,13 @@ export const PlansPanel = ({ plans, open, onClose, onChanged, children }: PlansP
                 <>
                   {cards(items.filter((plan) => plan.state === 'open'))}
                   {closed.length > 0 && (
-                    <details data-testid="closed-plans" className="group/closed">
+                    <Fold name="closed-plans" data-testid="closed-plans" className="group/closed">
                       <summary className="flex cursor-pointer items-center gap-1.5 py-2 text-sm text-muted-foreground hover:text-foreground">
                         <ChevronRight className="h-4 w-4 shrink-0 transition-transform group-open/closed:rotate-90" />
                         {t('plans.closedCount', { count: closed.length })}
                       </summary>
                       {cards(closed)}
-                    </details>
+                    </Fold>
                   )}
                 </>
               );

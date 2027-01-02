@@ -23,6 +23,8 @@ i18n
     },
   });
 
+/** Сменить язык. Браузер помнит его для страницы входа и первой отрисовки, пока не
+ *  известно, чей это язык; сам выбор — в настройках человека (`services/preferences`). */
 export const changeLanguage = (lang: string) => {
   i18n.changeLanguage(lang);
   localStorage.setItem(STORAGE_KEY, lang);

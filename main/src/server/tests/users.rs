@@ -280,6 +280,40 @@ async fn deactivated_user_signs_in_and_reads_chats() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// Настройки веб-клиента помнит пользователь, а не браузер: другой его вход видит
+/// те же, другой человек — свои.
+#[tokio::test]
+async fn preferences_are_remembered_for_the_user() {
+    let state = test_state(true).await;
+    let of = |who: Client| async move {
+        let (_, body) = who.get("/users/me").await;
+        parse(&body)["preferences"].clone()
+    };
+    let alice = participant(&state, "alice");
+    assert_eq!(of(alice.clone()).await, json!({}));
+    let set = |name: &str, value: Value| {
+        let uri = format!("/users/me/preferences/{name}");
+        let alice = alice.clone();
+        async move { alice.put(uri, json!({ "value": value })).await.0 }
+    };
+    for (name, value) in [
+        ("fold-archive", json!(true)),
+        ("lang", json!("en")),
+        ("project", json!(7)),
+        ("fold-archive", json!(false)),
+    ] {
+        assert_eq!(set(name, value).await, StatusCode::OK);
+    }
+    let other_device = participant(&state, "alice");
+    let expected = json!({ "fold-archive": false, "lang": "en", "project": 7 });
+    assert_eq!(of(other_device).await, expected);
+    assert_eq!(of(participant(&state, "bob")).await, json!({}));
+
+    let long = "x".repeat(65);
+    assert_eq!(set(&long, json!(1)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(set("lang", json!(long)).await, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn deactivated_user_cannot_write_in_chats() {
     let state = test_state(true).await;

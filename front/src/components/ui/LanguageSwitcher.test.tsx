@@ -2,7 +2,10 @@ import { expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import i18n from '@/i18n/config';
+import preferences from '@/services/preferences';
 import { button, press, render } from '@/test/render';
+
+vi.mock('@/services/http', () => ({ default: {} }));
 
 // Настоящий react-i18next вместо общей заглушки: переключатель обязан
 // перерисоваться сам, когда язык сменился.
@@ -24,4 +27,6 @@ it.each([
   await press(container, to.toUpperCase());
   expect(pressed()).toEqual([to]);
   expect(localStorage.getItem('aga_lang')).toBe(to);
+  // У человека язык один на всех устройствах.
+  expect(preferences.get('lang')).toBe(to);
 });

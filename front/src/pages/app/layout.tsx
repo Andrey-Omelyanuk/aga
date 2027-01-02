@@ -8,20 +8,21 @@ import { BotLoginWarning } from '@/components/core/BotLoginWarning';
 import { Toaster } from '@/components/core/Toaster';
 import { cn } from '@/lib/utils';
 import { AppContext } from '@/store-hooks';
-import { firstProject, Project } from '@/models/project';
+import { firstProject, lastProject, Project } from '@/models/project';
 import { useObjectInput, useQueryCacheSync } from '@/utils/mobx';
 import useMobX_ORM from '@/utils/useMobX_ORM';
 import me from '@/services/me';
+import preferences from '@/services/preferences';
 import pub_sub from '@/services/pub-sub';
 import LoginPage from './login';
 import StartPage from './start';
 
-/** Список проектов загрузился: выбранный остаётся, пропавший заменяет первый.
- *  Как `autoResetId`, но проект настроек сам не выбирается. */
+/** Список проектов загрузился: выбранный остаётся, а не выбранный или пропавший
+ *  заменяет тот, где человек был в прошлый раз. */
 function keepOrFirst(input: ObjectInput<Project>) {
   const items = input.options.items;
   // `set` нужен и прежнему значению: по нему срабатывает реакция.
-  input.set((items.find((p) => p.id === input.value) ?? firstProject(items))?.id);
+  input.set((items.find((p) => p.id === input.value) ?? lastProject(items))?.id);
 }
 
 /** Приложение вошедшего человека. Отдельно от AppLayout: данные запрашиваем
@@ -49,6 +50,12 @@ const AuthorizedLayout = observer(() => {
       }),
     true,
   );
+
+  // Чужого номера из адреса в списке нет — он прежний выбор не затрёт.
+  const openProject = projects.items.find((p) => p.id === Number(activeProject.value))?.id;
+  useEffect(() => {
+    if (openProject !== undefined) preferences.set('project', openProject);
+  }, [openProject]);
 
   // Чат бывает только в проекте: пока проектов нет, на месте чатов —
   // стартовый экран с тем, что сделать до первого чата. Проект настроек есть

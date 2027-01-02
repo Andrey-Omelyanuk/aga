@@ -334,6 +334,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/users", get(chat::list_users).post(chat::create_bot))
         .route("/users/local", post(chat::create_local_user))
         .route("/users/me", get(chat::me))
+        .route("/users/me/preferences/:name", put(chat::set_preference))
         .route("/users/:id", get(chat::get_user))
         .route("/users/:id/active", post(chat::set_user_active))
         .route("/users/:id/password", post(chat::set_user_password))

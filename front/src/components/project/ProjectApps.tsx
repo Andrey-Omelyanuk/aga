@@ -44,7 +44,7 @@ export const ProjectApps = ({ projectId, isAdmin }: ProjectAppsProps) => {
       </LoadedList>
       <div className="mt-2 text-xs text-muted-foreground">{t('projects.appsHint')}</div>
       {!isAdmin && !!apps.data?.length && (
-        <TechDetails>
+        <TechDetails of="apps">
           <ul className="space-y-1">
             {apps.data.map((app) => (
               <li key={app.name}>
