@@ -426,9 +426,11 @@ mod tests {
         .await
         .unwrap();
         assert!(prep.status.success());
-        // Держатель (root) ставит проект: репозиторий и коммит — от root.
-        let setup = crate::scope::admin_command(
+        // Проект поставлен от root: репозиторий и коммит — его.
+        let setup = crate::scope::station_command(
+            &crate::chat::StationAccess::Admin,
             "/work",
+            None,
             "mkdir -p project && cd project && git init -q -b main \
              && echo base > README.md && git add . \
              && git -c user.name=h -c user.email=h@x commit -qm base \

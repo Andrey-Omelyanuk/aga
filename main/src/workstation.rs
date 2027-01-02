@@ -90,6 +90,8 @@ pub trait Stations: Send + Sync {
 /// настройки и перезапуска доступны только боту-админу.
 pub const STATION_TOOLS: &[&str] = &[
     "stations",
+    "add_station",
+    "install_project",
     "grant_station_folder",
     "revoke_station_folder",
     "describe_station",
@@ -131,8 +133,9 @@ pub fn tool(
 }
 
 const AGENT_SHELL: &str = "Выполнить команду bash на станции: доступна любая программа, которая \
-    там установлена. Бот-админ работает на станциях команд этого проекта от root (cwd /work); обычный \
-    агент — в выданных ему папках от своего пользователя станции, без root.";
+    там установлена. Работаешь ты в выданных тебе папках от своего пользователя станции, без root.";
+const ADMIN_SHELL: &str = "Выполнить команду bash на станции команды этого проекта: от root, cwd \
+    /work. Код проекта (/work/project) открыт только на чтение: пишут его боты команды.";
 
 /// Инструмент `shell`: `what` — где и от кого идут команды этого агента.
 pub fn shell_spec(what: &str, station: &str) -> serde_json::Value {
@@ -150,10 +153,44 @@ pub fn shell_spec(what: &str, station: &str) -> serde_json::Value {
     )
 }
 
-/// `shell` и инструменты станций агента чатов проектов.
+/// `shell` и инструменты станций обычного агента.
 pub fn agent_tool_specs() -> Vec<serde_json::Value> {
     let mut specs = vec![shell_spec(AGENT_SHELL, "Станция: ws-<номер>")];
     specs.extend(station_tool_specs());
+    specs
+}
+
+/// То же бота-админа в чате проекта: у него ещё установка проекта и свободные станции.
+pub fn admin_tool_specs() -> Vec<serde_json::Value> {
+    let mut specs = vec![shell_spec(ADMIN_SHELL, "Станция: ws-<номер>")];
+    specs.extend(station_tool_specs());
+    specs.push(tool(
+        "install_project",
+        "Поставить проект этого чата на станцию: код из его git — в /work/project, папка сразу \
+         открыта ботам её команды. Уже стоит — доступ выдаётся заново, код не меняется. Стоит \
+         другой проект — будет отказ с причиной. Сам не клонируй.",
+        serde_json::json!({
+            "station": {"type": "string", "description": "Станция: ws-<номер>"}
+        }),
+        &["station"],
+    ));
+    specs.push(tool(
+        "add_station",
+        "Выделить команде этого проекта свободную станцию. Только по просьбе администратора aga: \
+         просьбу остальных aga отклонит. Свободных станций в списке не видно; занятую другой \
+         командой отсюда не передать.",
+        serde_json::json!({
+            "station": {
+                "type": "string",
+                "description": "Свободная станция: ws-<номер>; не назвали — aga выберет сама"
+            },
+            "team": {
+                "type": "string",
+                "description": "Команда проекта; нужна, только если их несколько"
+            }
+        }),
+        &[],
+    ));
     specs
 }
 

@@ -249,6 +249,107 @@ async fn admin_bot_installs_package_and_ordinary_agent_runs_any_installed_progra
     assert_eq!(out, "42\n42");
 }
 
+/// Папка проекта на станции, как после установки: файлы root и права bob.
+const PROJECT: &str = "mkdir -p /work/project && git init -q /work/project \
+     && echo base > /work/project/main.rs && echo поставлен";
+
+impl Live {
+    /// Проект на станции, а bob в нём работает.
+    async fn with_project(&self) {
+        assert_eq!(self.run("ops", PROJECT).await, "поставлен");
+        let granted = self.admin_tool("grant_station_folder", "bob", "/work/project");
+        let granted = granted.await;
+        assert!(granted.contains("выдан доступ"), "{granted}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_bot_does_not_change_project_code_on_station_from_command_line() {
+    let l = live().await;
+    l.with_project().await;
+    for change in [
+        "echo взлом > /work/project/main.rs",
+        "touch /work/project/new.rs",
+        "rm -rf /work/project",
+        "mv /work/project /work/elsewhere",
+        "git -C /work/project -c user.name=o -c user.email=o@x commit -q --allow-empty -m x",
+    ] {
+        let out = l.run("ops", &format!("{change}; echo код=$?")).await;
+        assert!(!out.contains("код=0"), "{change}: {out}");
+    }
+    // Читает он всё, а пишут код боты команды.
+    let code = l.run("ops", "cat /work/project/main.rs; ls /work/project");
+    assert_eq!(code.await, "base\nmain.rs");
+    let written = l.run("bob", "echo свой > /work/project/main.rs && cat main.rs");
+    assert_eq!(written.await, "свой");
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_bot_installs_program_missing_from_package_catalog_on_station() {
+    let l = live().await;
+    l.with_project().await;
+    // Так ставят скачанное: исполняемый файл — в системный каталог.
+    let install = "printf '#!/bin/sh\\necho своя программа\\n' > /usr/local/bin/own-tool \
+                   && chmod 755 /usr/local/bin/own-tool && mkdir -p /opt/own && echo готово";
+    assert_eq!(l.run("ops", install).await, "готово");
+    assert_eq!(l.run("bob", "own-tool").await, "своя программа");
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_bot_runs_project_app_without_changing_its_code() {
+    let l = live().await;
+    l.with_project().await;
+    let start = "cd /work/project && setsid nc -lk -p 8080 -e cat main.rs \
+                 >/dev/null 2>&1 </dev/null & sleep 1; nc -w 2 127.0.0.1 8080 </dev/null";
+    assert_eq!(l.run("ops", start).await, "base");
+    // Запущенное видит правки бота команды: код у них общий.
+    l.run("bob", "echo правка > /work/project/main.rs").await;
+    let after = l.run("ops", "nc -w 2 127.0.0.1 8080 </dev/null").await;
+    assert_eq!(after, "правка");
+}
+
+/// Весь путь установки: пустой репозиторий, с которым станция поднимается, → проект
+/// чата → работа в нём бота команды. Git ядра здесь — папка самой станции.
+#[tokio::test]
+#[ignore]
+async fn bot_of_team_works_in_project_as_soon_as_admin_bot_installed_it() {
+    let mut l = live().await;
+    l.stand.runtime.station_core_url = Some("/srv".into());
+    let project = l.stand.project;
+    l.stand.platform.set_project_git(project).await.unwrap();
+    l.stand.team_bot("coder", "Пишет код").await;
+    let prepare = format!(
+        "git init -q /work/project && git init -q -b main /tmp/p && cd /tmp/p && echo base > main.rs \
+         && ln -s /etc/passwd link && git add . \
+         && git -c user.name=o -c user.email=o@x commit -qm base \
+         && git clone -q --bare /tmp/p /srv/git/{project}.git && echo готово"
+    );
+    assert_eq!(l.run("ops", &prepare).await, "готово");
+    let station = json!({"station": st(l.ws)});
+    let installed = l.stand.admin("install_project", station.clone()).await;
+    assert!(installed.contains("поставлен"), "{installed}");
+    assert!(installed.contains("@coder"), "{installed}");
+    let commit = "echo правка >> main.rs && git -c user.name=c -c user.email=c@x commit -qam new \
+                  && git log --format=%s && cat main.rs";
+    assert_eq!(l.run("coder", commit).await, "new\nbase\nbase\nправка");
+    let leftovers = l.run("ops", "ls -A /work").await;
+    assert_eq!(leftovers, "project");
+
+    // Ещё раз — работа бота на месте.
+    let again = l.stand.admin("install_project", station.clone()).await;
+    assert!(again.contains("уже стоит"), "{again}");
+    assert_eq!(l.run("coder", "tail -n1 main.rs").await, "правка");
+
+    let other = "git remote set-url origin http://core/git/777.git && echo чужой";
+    assert_eq!(l.run("coder", other).await, "чужой");
+    let refused = l.stand.admin("install_project", station).await;
+    assert!(refused.contains("стоит другой проект"), "{refused}");
+    assert_eq!(l.run("coder", "tail -n1 main.rs").await, "правка");
+}
+
 #[tokio::test]
 #[ignore]
 async fn script_with_bash_syntax_runs_on_station() {

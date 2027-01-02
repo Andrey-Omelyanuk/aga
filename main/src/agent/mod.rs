@@ -66,7 +66,13 @@ pub struct Instructions {
     common: &'static str,
     native: &'static str,
     text: &'static str,
+    /// Что значит сообщение с `@именем` агента (`{name}`).
+    addressed: &'static str,
 }
+
+/// Имя в сообщении — поручение.
+const MENTION_IS_TASK: &str =
+    "Сообщение с @{name} — задача тебе: выполни её сам, не пересылай и не переспрашивай.";
 
 impl Instructions {
     /// Агенты чатов проектов.
@@ -74,12 +80,22 @@ impl Instructions {
         common: include_str!("../../prompts/all-agents.md"),
         native: include_str!("../../prompts/tools-native.md"),
         text: include_str!("../../prompts/tools-text.md"),
+        addressed: MENTION_IS_TASK,
+    };
+    /// Бот-админ в чате проекта: даёт ресурсы, разработкой не занимается. Имя его здесь
+    /// часто пишут мимоходом, поэтому поручением оно само по себе не считается.
+    pub const PROJECT_ADMIN: Self = Self {
+        common: include_str!("../../prompts/project-admin.md"),
+        native: include_str!("../../prompts/project-admin-tools.md"),
+        text: include_str!("../../prompts/project-admin-text.md"),
+        addressed: "Сообщение с @{name} — ещё не просьба: сначала пойми, просят ли у тебя ресурс.",
     };
     /// Бот-админ в чате настроек: команд bash там нет, настраивает он саму aga.
     pub const SETTINGS: Self = Self {
         common: include_str!("../../prompts/settings.md"),
         native: include_str!("../../prompts/settings-tools.md"),
         text: include_str!("../../prompts/settings-text.md"),
+        addressed: MENTION_IS_TASK,
     };
 }
 
@@ -295,10 +311,10 @@ impl Agent {
             self.instructions.text
         };
         let identity = match &self.chat_name {
-            Some(name) => format!(
-                "В чате ты — @{name}. Сообщение с @{name} — задача тебе: выполни её сам, \
-                 не пересылай и не переспрашивай.\n"
-            ),
+            Some(name) => {
+                let addressed = self.instructions.addressed.replace("{name}", name);
+                format!("В чате ты — @{name}. {addressed}\n")
+            }
             None => String::new(),
         };
         let identity = match &self.note {

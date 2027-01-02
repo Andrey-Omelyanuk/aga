@@ -12,7 +12,8 @@ use crate::shell::quote as shell_quote;
 // === Станция: бот-админ и папки ===
 //
 // На станции работают только агенты. Бот-админ заходит на станции своих команд под
-// root без песочницы: ставит системные пакеты и пишет куда угодно. Обычный
+// root: ставит системные пакеты и пишет куда угодно, кроме кода проекта — его
+// пишут боты команды. Обычный
 // агент получает от бота-админа доступ к папкам в любом месте станции и
 // работает от своего пользователя станции (`agent-<id>`, без root и sudo):
 // видит только выданные папки (со всеми дочерними), пишет только в них.
@@ -70,12 +71,81 @@ pub fn station_folder(input: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// Команда бота-админа: от root, без песочницы, cwd — рабочая область,
-/// в окружении — переменные и секреты станции.
-pub fn admin_command(root: &str, command: &str) -> String {
-    format!(
-        "cd {} && {SOURCE_STATION_ENV} && {GIT_ANY_OWNER} && {command}",
+/// Команда бота-админа: от root, cwd — рабочая область, в окружении — переменные и
+/// секреты станции, код проекта (`<root>/project`) — только на чтение.
+///
+/// Запись закрывает монтирование в своём mount namespace команды: прав на файлы root не
+/// замечает. Остальная станция команде открыта как есть, и Docker тоже — контейнеры
+/// запускает `dockerd` вне этого namespace, и тома из папки проекта им доступны на
+/// запись. Это защита от привычки «поправлю сам», а не граница: root обойдёт и её.
+fn admin_command(root: &str, core: Option<&CoreAccess>, command: &str) -> String {
+    let project = shell_quote(&project_folder(root));
+    let access = match core {
+        Some(core) => core_access_exports(core),
+        None => GIT_ANY_OWNER.to_string(),
+    };
+    let script = format!(
+        "[ ! -d {project} ] || {{ mount --bind {project} {project} \
+         && mount -o remount,bind,ro none {project}; }} \
+         || {{ echo 'код проекта не закрылся от записи, команда не выполнена' >&2; exit 1; }}\n\
+         cd {} && {SOURCE_STATION_ENV} && {access} && {command}",
         shell_quote(root)
+    );
+    format!(
+        "ns=; [ ! -d {project} ] || ns='unshare -m'; exec $ns sh -c {}",
+        shell_quote(&script)
+    )
+}
+
+/// Папка проекта в рабочей области станции: проект на станции один.
+fn project_folder(root: &str) -> String {
+    format!("{root}/project")
+}
+
+/// Что лежит в папке проекта на станции.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnStation {
+    /// Ничего: папки нет или в ней пустой репозиторий, с которым станция поднимается.
+    Nothing,
+    /// Клон git проекта с этим номером.
+    Project(i64),
+    /// Код не из git ядра.
+    Foreign,
+}
+
+/// Узнать, что в папке проекта; ответ разбирает `on_station`. Идёт от пользователя
+/// станции: содержимым папки распоряжаются боты, root их git-настроек не читает.
+pub const PROJECT_CHECK: &str = "cd /work/project 2>/dev/null || exit 0\n\
+    url=$(git config --file .git/config remote.origin.url 2>/dev/null)\n\
+    if [ -n \"$url\" ]; then echo \"$url\"\n\
+    elif [ -n \"$(ls -A | grep -vxF .git)\" ]; then echo -; fi";
+
+/// Ответ `PROJECT_CHECK`. Адрес ядра в клоне мог быть прежним, поэтому проект узнаём
+/// по концу адреса — `/git/<номер>.git`.
+pub fn on_station(answer: &str) -> OnStation {
+    let origin = answer.trim();
+    if origin.is_empty() {
+        return OnStation::Nothing;
+    }
+    let id = origin
+        .strip_suffix(".git")
+        .and_then(|url| url.rsplit_once("/git/"))
+        .and_then(|(_, id)| id.parse().ok());
+    id.map_or(OnStation::Foreign, OnStation::Project)
+}
+
+/// Поставить проект `project_id` в папку проекта станции (root). Клон готовится рядом:
+/// сорвался — на станции ничего не изменилось. Пуста ли папка, проверяем ещё раз прямо
+/// перед заменой: боты могли начать в ней работу, пока шёл клон.
+pub fn install_project_command(core: &CoreAccess, project_id: i64) -> String {
+    format!(
+        "set -e; {}; export GIT_TERMINAL_PROMPT=0; cd {STATION_ROOT}\n\
+         new=$(mktemp -d .aga-project.XXXXXX); trap 'rm -rf \"$new\"' EXIT\n\
+         git clone -q \"$AGA_URL/git/{project_id}.git\" \"$new/project\"\n\
+         [ -z \"$(ls -A project 2>/dev/null | grep -vxF .git)\" ] \
+         || {{ echo 'в папке проекта уже появились файлы' >&2; exit 1; }}\n\
+         rm -rf project; mv \"$new/project\" project",
+        core_access_exports(core)
     )
 }
 
@@ -300,8 +370,8 @@ exec chroot "$jail" /bin/sh -c {}"#,
     folders_script(user_id, &steps)
 }
 
-/// Команда агента на станции: бот-админ — root без песочницы; обычный агент —
-/// только в выданных папках от пользователя станции.
+/// Команда агента на станции: бот-админ — root, но код проекта ему только на чтение;
+/// обычный агент — только в выданных папках от пользователя станции.
 pub fn station_command(
     access: &StationAccess,
     root: &str,
@@ -309,14 +379,7 @@ pub fn station_command(
     command: &str,
 ) -> String {
     match access {
-        StationAccess::Admin => match core {
-            Some(core) => format!(
-                "cd {} && {SOURCE_STATION_ENV} && {} && {command}",
-                shell_quote(root),
-                core_access_exports(core)
-            ),
-            None => admin_command(root, command),
-        },
+        StationAccess::Admin => admin_command(root, core, command),
         StationAccess::Folders { user_id, folders } => {
             folders_sandbox_command(*user_id, folders, core, command)
         }
@@ -326,6 +389,7 @@ pub fn station_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_files::PROJECT_ROOT;
 
     fn folder(path: &str) -> StationAccess {
         folders(&[path])
@@ -364,6 +428,33 @@ mod tests {
         let cmd = station_command(&StationAccess::Admin, "/work", None, "id -u");
         assert!(cmd.contains("id -u"));
         assert!(!cmd.contains("su -s"), "{cmd}");
+    }
+
+    /// «код проекта на станции бот-админ из командной строки не меняет»: закрыта
+    /// только папка проекта, и только если она есть. Запись на деле запрещает ОС —
+    /// живой тест с тем же именем в `runtime/tests/live.rs`.
+    #[test]
+    fn admin_bot_does_not_change_project_code_on_station_from_command_line() {
+        let cmd = station_command(&StationAccess::Admin, "/work", None, "id -u");
+        assert!(
+            cmd.starts_with("ns=; [ ! -d '/work/project' ] || ns='unshare -m'; exec $ns sh -c"),
+            "{cmd}"
+        );
+        assert_eq!(cmd.matches("remount,bind,ro").count(), 1, "{cmd}");
+        assert_eq!(project_folder(STATION_ROOT), PROJECT_ROOT);
+    }
+
+    #[test]
+    fn project_on_station_is_told_by_end_of_its_origin() {
+        for (answer, found) in [
+            ("", OnStation::Nothing),
+            ("http://aga-core:8080/git/5.git\n", OnStation::Project(5)),
+            ("http://old-core/git/12.git", OnStation::Project(12)),
+            ("https://github.com/acme/shop.git", OnStation::Foreign),
+            ("-", OnStation::Foreign),
+        ] {
+            assert_eq!(on_station(answer), found, "{answer}");
+        }
     }
 
     #[test]

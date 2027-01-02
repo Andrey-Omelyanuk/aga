@@ -55,8 +55,8 @@ use crate::chat::{StationAccess, StationError, Workstation};
 use crate::platform::{Actor, Project, ProjectAction};
 use crate::scope::{self, CoreAccess};
 use crate::workstation::{
-    agent_tool_specs, executor_for_pod, external_tool_specs, str_arg, BoxFuture, OnDrop, Placement,
-    Reply, Stations, STATION_TOOLS,
+    admin_tool_specs, agent_tool_specs, executor_for_pod, external_tool_specs, str_arg, BoxFuture,
+    OnDrop, Placement, Reply, Stations, STATION_TOOLS,
 };
 
 impl AgentRuntime {
@@ -404,11 +404,21 @@ impl RuntimeStations {
         if let Some(result) = self.external_tool(tool, args).await {
             return result;
         }
+        // Бот-админ здесь только даёт ресурсы: работу ведут боты команды.
+        if self.is_admin && (PLAN_TOOLS.contains(&tool) || SCHEDULE_TOOLS.contains(&tool)) {
+            let reason = "планы и задачи по расписанию в чате проекта ведут боты команды: назови \
+                          того, кого об этом попросить";
+            return Err(reason.into());
+        }
         if PLAN_TOOLS.contains(&tool) {
             return self.runtime.plan_call(self.caller, tool, args).await;
         }
         if SCHEDULE_TOOLS.contains(&tool) {
             return self.runtime.schedule_call(self.caller, tool, args).await;
+        }
+        if tool == "add_station" {
+            self.admin_only()?;
+            return self.give_free_station(args).await;
         }
         let ws = self
             .station(required(args, "station", "ws-<номер>")?)
@@ -419,6 +429,7 @@ impl RuntimeStations {
         // Всё, кроме списка станций, — только бот-админ.
         self.admin_only()?;
         match tool {
+            "install_project" => self.install_project(&ws).await,
             "grant_station_folder" => self.grant_folder(&ws, args).await,
             "revoke_station_folder" => self.revoke_folder(&ws, args).await,
             "describe_station" => self.describe(&ws, args).await,
@@ -472,8 +483,8 @@ impl RuntimeStations {
         let list = self.our_stations().await?;
         if list.is_empty() && self.is_admin {
             return Ok(
-                "Станций у команд этого проекта нет. Выделяют их в чате настроек: скажи, что об \
-                 этом тебя там должен попросить администратор aga."
+                "Станций у команд этого проекта нет. Свободную выделит `add_station`, если об \
+                 этом здесь попросит администратор aga."
                     .to_string(),
             );
         }
@@ -528,8 +539,6 @@ impl RuntimeStations {
         }
     }
 
-    /// Выдать папку: сначала права на самой станции, потом запись — иначе в
-    /// списке была бы папка, в которой агент не работает.
     async fn grant_folder(&self, ws: &Workstation, args: &Value) -> Result<String, BoxError> {
         let agent = required(args, "agent", "@имя")?.trim_start_matches('@');
         let folder = required(args, "folder", "")?;
@@ -542,22 +551,29 @@ impl RuntimeStations {
         self.only_team_member(ws, user_id, agent).await?;
         let folder =
             scope::station_folder(folder).map_err(|e| refuse(StationError::BadFolder(e)))?;
-        self.runtime
-            .station_root(
-                ws,
-                &scope::grant_folder_command(user_id, &folder),
-                &format!("{name}: доступ не выдан"),
-            )
-            .await?;
-        self.runtime
-            .chat_store
-            .grant_folder(ws.id, user_id, &folder)
-            .await
-            .map_err(refuse)?;
+        self.open_folder(ws, user_id, &folder).await?;
         Ok(format!(
             "Агенту @{agent} выдан доступ к папке {folder} станции {name} (со всеми дочерними). \
              Сам он об этом не узнает — напиши в ответе @{agent}, что доступ есть."
         ))
+    }
+
+    /// Открыть агенту папку: сначала права на самой станции, потом запись — иначе в
+    /// списке была бы папка, в которой агент не работает.
+    pub(super) async fn open_folder(
+        &self,
+        ws: &Workstation,
+        user_id: i64,
+        folder: &str,
+    ) -> Result<(), BoxError> {
+        let name = station_handle(ws.id);
+        let grant = scope::grant_folder_command(user_id, folder);
+        let failed = format!("{name}: доступ не выдан");
+        self.runtime.station_root(ws, &grant, &failed).await?;
+        let store = &self.runtime.chat_store;
+        let granted = store.grant_folder(ws.id, user_id, folder).await;
+        granted.map_err(|e| format!("{name}: {e}"))?;
+        Ok(())
     }
 
     /// Отозвать папку: сначала запись — новых команд уже не будет, — потом
@@ -688,12 +704,12 @@ impl RuntimeStations {
     }
 
     async fn stdio_place(&self) -> Result<Placement, BoxError> {
+        if self.is_admin {
+            return Err("в чате проекта MCP-серверов у бота-админа нет".into());
+        }
         let store = &self.runtime.chat_store;
         let stations = self.our_stations().await?;
         for ws in stations.iter().filter(|ws| ws.state == "ready") {
-            if self.is_admin {
-                return self.placement_for(ws, StationAccess::Admin).await;
-            }
             let user_id = self.caller.user_id;
             let folders = store.station_folders(ws.id, user_id).await;
             let folders = folders.unwrap_or_default();
@@ -701,10 +717,6 @@ impl RuntimeStations {
                 let access = StationAccess::Folders { user_id, folders };
                 return self.placement_for(ws, access).await;
             }
-        }
-        if self.is_admin {
-            let reason = "stdio MCP-серверу нужна готовая станция, а у команд этого проекта их нет";
-            return Err(reason.into());
         }
         let ask = self.whom_to_ask(&stations).await;
         Err(format!("stdio MCP-серверу нужна станция с доступной папкой — {ask}").into())
@@ -726,15 +738,18 @@ impl Stations for RuntimeStations {
         Box::pin(async move { this.stdio_place().await.map_err(|e| e.to_string()) })
     }
 
-    /// О внешнем репозитории знает только бот-админ.
+    /// Бот-админ даёт ресурсы, остальные ведут работу: планы и расписание — у них, а о
+    /// внешнем репозитории знает только он.
     fn tools(&self) -> Vec<Value> {
+        if self.is_admin {
+            let mut specs = admin_tool_specs();
+            specs.extend(external_tool_specs());
+            specs.extend(project_tool_specs());
+            return specs;
+        }
         let mut specs = agent_tool_specs();
         specs.extend(plan_tool_specs());
         specs.extend(schedule_tool_specs());
-        if self.is_admin {
-            specs.extend(external_tool_specs());
-            specs.extend(project_tool_specs());
-        }
         specs
     }
 

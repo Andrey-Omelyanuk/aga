@@ -40,9 +40,10 @@
 //!
 //! Команд у него нет: его зовут в чат любого проекта, и отвечает он там каждому, кто
 //! пишет. Что ему можно, зависит от чата: в чате проекта он ведёт станции команд
-//! этого проекта, его git, файлы и переменные (`can_write_from_station`) — но не
-//! другого проекта и не саму aga; aga он настраивает в закрытом чате. Без обращения
-//! он отвечает только там.
+//! этого проекта, его файлы и переменные (`can_write_from_station`) — но не
+//! другого проекта и не саму aga; aga он настраивает в закрытом чате. Пушить в git он не
+//! может и в том проекте (`server/git.rs`): код пишут боты команды. Без обращения он
+//! отвечает только в закрытом чате.
 
 use serde::Serialize;
 
@@ -149,7 +150,7 @@ pub async fn notice_chat(
 }
 
 /// Бот-админ ли это.
-async fn is_admin_bot(platform: &PlatformStore, user_id: i64) -> bool {
+pub async fn is_admin_bot(platform: &PlatformStore, user_id: i64) -> bool {
     let bot = platform.admin_bot().await;
     bot.is_ok_and(|agent| agent.is_some_and(|a| a.user_id == user_id))
 }

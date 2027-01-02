@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use super::stations::RuntimeStations;
 use super::{resolve_agent, AgentRuntime, Consent, Given, Job};
-use crate::access::{agent_answers, duty_agent};
+use crate::access::{agent_answers, duty_agent, in_project_team};
 use crate::agent::{Agent, AgentOutcome, Instructions, Step, StepSender, ThreadStarter};
 use crate::chat::{Message, NewMessage, USER_BOT};
+use crate::platform::AgentDef;
 use crate::workstation::Stations;
 
-/// Сколько правил бота видит дежурный: о занятии говорит их начало.
+/// Сколько правил бота видят дежурный и бот-админ: о занятии говорит их начало.
 const BOT_ABOUT_CHARS: usize = 300;
 
 impl AgentRuntime {
@@ -69,7 +70,10 @@ impl AgentRuntime {
         } else {
             let own = self.stations_for(job.caller(), job.agent.is_admin);
             note = Some(self.note(job, &own, native, &listeners).await);
-            instructions = Instructions::AGENTS;
+            instructions = match job.agent.is_admin {
+                true => Instructions::PROJECT_ADMIN,
+                false => Instructions::AGENTS,
+            };
             stations = Arc::new(own);
         }
         let runner = Agent::new(
@@ -299,8 +303,9 @@ impl AgentRuntime {
     }
 
     /// Заметка агенту на прогон: проект чата, его открытые планы и станции с
-    /// описаниями — чтобы он с первого шага знал, где что есть, и не искал сам. Боту-админу — ещё и
-    /// внешний репозиторий проекта, если есть чем с ним работать (`native`).
+    /// описаниями — чтобы он с первого шага знал, где что есть, и не искал сам.
+    /// Боту-админу вместо планов — боты команд проекта, которым он передаёт просьбы о
+    /// разработке, и внешний репозиторий, если есть чем с ним работать (`native`).
     /// Дежурному — ещё и боты его команды. Время и то, что ответ услышат
     /// `listeners`, — последними: до них заметка у соседних прогонов одинакова, и
     /// провайдер LLM берёт её из кеша.
@@ -311,16 +316,22 @@ impl AgentRuntime {
         native: bool,
         listeners: &[i64],
     ) -> String {
-        let duty = match job.agent.is_duty {
-            true => Some(self.duty_note(job).await),
-            false => None,
+        let others = if job.agent.is_admin {
+            Some(self.project_bots_note(job.chat_id).await)
+        } else if job.agent.is_duty {
+            Some(self.duty_note(job).await)
+        } else {
+            None
         };
         let external = if native {
             stations.external_note().await
         } else {
             None
         };
-        let plans = self.plans_note(job.chat_id).await;
+        let plans = match job.agent.is_admin {
+            true => None,
+            false => self.plans_note(job.chat_id).await,
+        };
         let list = match stations.list_stations().await {
             Ok(list) => Some(format!("Станции сейчас:\n{list}")),
             Err(e) => {
@@ -329,10 +340,10 @@ impl AgentRuntime {
             }
         };
         let notes: Vec<String> = self
-            .project_note(job.chat_id)
+            .project_note(job)
             .await
             .into_iter()
-            .chain(duty)
+            .chain(others)
             .chain(external)
             .chain(plans)
             .chain(list)
@@ -367,10 +378,7 @@ impl AgentRuntime {
                 continue;
             };
             if agent_answers(chats, platform, job.chat_id, &agent, job.author_id).await {
-                let rules = agent.description.split_whitespace();
-                let rules = rules.collect::<Vec<_>>().join(" ");
-                let about: String = rules.chars().take(BOT_ABOUT_CHARS).collect();
-                bots.push_str(&format!("\n- @{} — {about}", bot.name));
+                bots.push_str(&bot_line(&bot.name, &agent));
             }
         }
         let bots = match bots.is_empty() {
@@ -380,20 +388,53 @@ impl AgentRuntime {
         format!("Ты дежурный: сообщения людей без @имени в этом чате достаются тебе. {bots}")
     }
 
-    /// Заметка агенту о проекте чата: где его git-репозиторий в ядре. Нет
-    /// git или адреса ядра для станций — заметки нет.
-    async fn project_note(&self, chat_id: i64) -> Option<String> {
+    /// Заметка боту-админу: кто в проекте занимается разработкой и чем именно — по ней
+    /// он называет, кому поручить работу, о которой попросили его.
+    async fn project_bots_note(&self, chat_id: i64) -> String {
+        let (chats, platform) = (&self.chat_store, &self.platform);
+        let project = self.chat_project(chat_id).await.ok();
+        let mut bots = String::new();
+        for agent in platform.list_agents().await.unwrap_or_default() {
+            let user = chats.get_user(agent.user_id).await.ok().flatten();
+            let Some(bot) = user.filter(|u| u.kind == USER_BOT && u.active) else {
+                continue;
+            };
+            let ours = match &project {
+                Some(project) => in_project_team(platform, project.id, bot.id).await,
+                None => false,
+            };
+            if agent.enabled && !agent.is_admin && ours {
+                bots.push_str(&bot_line(&bot.name, &agent));
+            }
+        }
+        match bots.is_empty() {
+            true => "Ботов в командах этого проекта нет: разработку поручить некому — так и \
+                     скажи людям."
+                .to_string(),
+            false => format!("Боты команд проекта — разработкой занимаются они:{bots}"),
+        }
+    }
+
+    /// Заметка агенту о проекте чата: где его git-репозиторий в ядре и откуда он берётся
+    /// на станции. Нет git или адреса ядра для станций — заметки нет.
+    async fn project_note(&self, job: &Job) -> Option<String> {
         self.station_core_url.as_ref()?;
-        let chat = self.chat_store.get_chat(chat_id).await.ok()??;
-        let project = self.platform.get_project(chat.project_id?).await.ok()??;
+        let project = self.chat_project(job.chat_id).await.ok()?;
         if !project.has_git {
             return None;
         }
+        let (name, id) = (&project.name, project.id);
+        let note = match job.agent.is_admin {
+            true => "на станцию его код ставит `install_project`.".to_string(),
+            false => format!(
+                "$AGA_URL/git/{id}.git — тяни и пушь туда; в командах на станции AGA_URL и доступ \
+                 к git ядра уже заданы. На станцию его ставит бот-админ, в /work/project: стоит \
+                 там именно он, если `git -C /work/project remote get-url origin` кончается на \
+                 /git/{id}.git."
+            ),
+        };
         Some(format!(
-            "Проект этого чата — «{}». Его git-репозиторий хранит ядро: \
-             $AGA_URL/git/{}.git — клонируй его на станцию (в /work/project), тяни и пушь \
-             туда; в командах на станции AGA_URL и доступ к git ядра уже заданы.",
-            project.name, project.id
+            "Проект этого чата — «{name}». Его git-репозиторий хранит ядро: {note}"
         ))
     }
 
@@ -446,6 +487,14 @@ impl AgentRuntime {
             })
         })
     }
+}
+
+/// Бот в заметке: имя и начало его правил — о занятии говорят они.
+fn bot_line(name: &str, agent: &AgentDef) -> String {
+    let rules = agent.description.split_whitespace();
+    let rules = rules.collect::<Vec<_>>().join(" ");
+    let about: String = rules.chars().take(BOT_ABOUT_CHARS).collect();
+    format!("\n- @{name} — {about}")
 }
 
 /// Скрытая часть сообщения-шага: длинный вывод команды обрезается с

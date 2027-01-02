@@ -954,10 +954,11 @@ mod tests {
         assert!(!skill("code-review").contains("можно сливать"));
     }
 
-    /// Сценарии и планы коммитят боты, а автора git на станции не знает.
+    /// Сценарии и планы коммитят боты, а автора git на станции не знает. В настройки
+    /// самого проекта бот-админ его не запишет: папка ему только на чтение.
     #[test]
     fn studio_ops_sets_commit_author_when_installing_project() {
-        assert!(skill("studio-ops").contains("git config user.name studio"));
+        assert!(skill("studio-ops").contains("git config --system user.name studio"));
     }
 
     /// Файл, забытый в списке, не попал бы в git проекта.

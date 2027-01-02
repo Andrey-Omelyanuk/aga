@@ -18,6 +18,7 @@ mod external;
 mod live;
 mod originals;
 mod plans;
+mod resources;
 mod schedule;
 mod settings;
 mod settings_chat;

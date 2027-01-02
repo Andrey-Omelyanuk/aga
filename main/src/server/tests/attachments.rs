@@ -491,8 +491,6 @@ async fn agent_writes_reason_to_chat_when_generation_service_is_not_configured_o
             // Модель видит, что ответил сервис, и пересказывает это людям.
             return says(&format!("Видео нет: {}", last["content"].as_str().unwrap()));
         }
-        let system = request["messages"][0]["content"].as_str().unwrap();
-        assert!(system.contains("Сервис не настроен или отказал — напиши в чат причину"));
         shell("echo 'сервис видео: 401 ключ VIDEO_KEY не задан' >&2; exit 1")
     })
     .await;

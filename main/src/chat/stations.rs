@@ -83,6 +83,18 @@ impl ChatStore {
         Ok(())
     }
 
+    /// Выделить команде ничью станцию; false — у неё уже есть команда.
+    pub async fn take_free_station(&self, id: i64, team_id: i64) -> Result<bool, sqlx::Error> {
+        let taken = sqlx::query(
+            "INSERT OR IGNORE INTO station_teams (workstation_id, team_id) VALUES (?, ?)",
+        )
+        .bind(id)
+        .bind(team_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(taken.rows_affected() == 1)
+    }
+
     /// Записать станцию, под которой найден в кластере (`station_list.rs`): новую —
     /// ничьей. У записанной раньше команда, описание и папки остаются.
     pub async fn adopt_station(&self, id: i64, pod: &str) -> Result<(), sqlx::Error> {

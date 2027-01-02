@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 const COMMON_PROMPT: &str = Instructions::AGENTS.common;
+const ADMIN_PROMPT: &str = Instructions::PROJECT_ADMIN.common;
 
 fn role(api_url: Option<String>, native: bool) -> RoleConfig {
     RoleConfig {
@@ -490,24 +491,96 @@ fn short_secrets_are_not_masked_and_longer_ones_win() {
 #[test]
 fn common_prompt_describes_admin_bot_and_folders() {
     let prompt = COMMON_PROMPT;
-    assert!(prompt.contains("Бот-админ"), "{prompt}");
+    assert!(prompt.contains("бот-админ"), "{prompt}");
     assert!(prompt.contains("держателя и гостей нет"), "{prompt}");
     assert!(
         prompt.contains("любую программу, которая есть на станции"),
         "{prompt}"
     );
-    assert!(prompt.contains("apply_station_secret"), "{prompt}");
     assert!(
-        prompt.contains("значение модели не показывается"),
+        prompt.contains("секрета модели не показывается"),
+        "{prompt}"
+    );
+    assert!(
+        ADMIN_PROMPT.contains("apply_station_secret"),
+        "{ADMIN_PROMPT}"
+    );
+}
+
+#[test]
+fn instruction_tells_admin_bot_to_mention_who_asked_after_granting_access() {
+    assert!(
+        ADMIN_PROMPT
+            .contains("Выдав доступ или закончив настройку, упомяни в ответе того, кто просил"),
+        "{ADMIN_PROMPT}"
+    );
+}
+
+// === Бот-админ даёт ресурсы, но не разрабатывает ===
+
+#[test]
+fn settings_chat_instruction_forbids_admin_bot_development() {
+    let prompt = Instructions::SETTINGS.common;
+    assert!(
+        prompt.contains("Разработкой ты не занимаешься ни здесь, ни в чатах проектов"),
         "{prompt}"
     );
 }
 
 #[test]
-fn common_prompt_tells_admin_bot_to_mention_who_asked_after_granting_access() {
+fn project_chat_instruction_forbids_admin_bot_development() {
+    assert!(
+        ADMIN_PROMPT.contains("Разработкой ты не занимаешься: код не пишешь и не правишь"),
+        "{ADMIN_PROMPT}"
+    );
+}
+
+#[test]
+fn asked_for_development_instruction_tells_admin_bot_to_name_bot_of_team_for_it() {
+    assert!(
+        ADMIN_PROMPT.contains(
+            "Просят о разработке — не начинай её: ответь, что её делают боты команды, и назови \
+             по имени того, кому её поручить"
+        ),
+        "{ADMIN_PROMPT}"
+    );
+}
+
+#[test]
+fn instruction_tells_admin_bot_to_start_nothing_when_mentioned_without_request_for_resource() {
+    assert!(
+        ADMIN_PROMPT.contains("Берись за дело, только когда у тебя просят ресурс")
+            && ADMIN_PROMPT.contains("ничего не запускай и не меняй"),
+        "{ADMIN_PROMPT}"
+    );
+    // Остальным агентам имя в сообщении — поручение, ему — нет.
+    assert!(!Instructions::PROJECT_ADMIN
+        .addressed
+        .contains("задача тебе"));
+    assert!(Instructions::AGENTS.addressed.contains("задача тебе"));
+}
+
+#[test]
+fn common_prompt_tells_to_call_admin_bot_by_name_only_when_resource_is_needed_now() {
+    assert!(
+        COMMON_PROMPT.contains("Зови бота-админа по имени, только когда ресурс нужен сейчас"),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_tells_bot_to_ask_admin_bot_to_install_project_missing_on_station() {
     assert!(
         COMMON_PROMPT
-            .contains("выдав доступ или закончив настройку, упоминает в ответе того, кто просил"),
+            .contains("Нет его ни на одной твоей станции — попроси бота-админа поставить его"),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
+fn common_prompt_forbids_doing_work_of_one_project_in_code_of_another() {
+    assert!(
+        COMMON_PROMPT.contains("работу одного проекта в коде другого не делай"),
         "{COMMON_PROMPT}"
     );
 }
@@ -520,12 +593,12 @@ fn common_prompt_tells_agent_that_its_team_and_here_call_nobody() {
 }
 
 #[test]
-fn common_prompt_tells_admin_bot_to_update_description_after_installing_or_removing() {
+fn instruction_tells_admin_bot_to_update_description_after_installing_or_removing() {
     assert!(
-        COMMON_PROMPT.contains(
+        ADMIN_PROMPT.contains(
             "Поставил что-то на станцию или убрал с неё — сразу обнови её описание (`describe_station`)"
         ),
-        "{COMMON_PROMPT}"
+        "{ADMIN_PROMPT}"
     );
 }
 
@@ -727,6 +800,14 @@ fn common_prompt_tells_not_to_reopen_plan_cancelled_by_human_without_request() {
 }
 
 #[test]
+fn common_prompt_tells_to_write_reason_when_generation_service_is_not_configured_or_failed() {
+    assert!(
+        COMMON_PROMPT.contains("Сервис не настроен или отказал — напиши в чат причину"),
+        "{COMMON_PROMPT}"
+    );
+}
+
+#[test]
 fn common_prompt_tells_to_write_voiced_answer_short_without_lists_tables_and_code() {
     let settings = Instructions::SETTINGS.common;
     for told in [
@@ -755,7 +836,7 @@ fn without_name_in_request_admin_bot_chooses_it_himself() {
         .as_str()
         .unwrap();
     assert!(hint.contains("придумай сам по проекту и версии"), "{hint}");
-    assert!(COMMON_PROMPT.contains("не назвали — придумай сам"));
+    assert!(ADMIN_PROMPT.contains("не назвали — придумай сам"));
 }
 
 fn station_shell_call(id: &str, command: &str, station: Option<&str>) -> Value {

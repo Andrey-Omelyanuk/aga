@@ -55,9 +55,12 @@
 //! сообщение сразу после его вопроса — ответ на вопрос, даже если это не «ответ на
 //! сообщение».
 //!
-//! В чате настроек он работает без скиллов и MCP-серверов (`resolve_agent`): их
-//! каталоги правят участники и посторонние программы, а прав там больше, чем у любого
-//! из них.
+//! Разработкой он не занимается ни там, ни там. В чате проекта он даёт ботам команды
+//! ресурсы: ставит проект и программы, выдаёт папки, передаёт переменные, публикует
+//! (`runtime/resources.rs`, `runtime/stations.rs`) — по своей инструкции
+//! (`Instructions::PROJECT_ADMIN`), без планов, расписания и MCP-серверов. В чате настроек
+//! он ещё и без скиллов (`resolve_agent`): их каталог правят участники, а прав там больше,
+//! чем у любого из них.
 //!
 //! Своё сообщение X своего агента не вызывает, шаги (`kind='step'`) — никого;
 //! одно сообщение может вызвать нескольких агентов. Сообщения агентов вызывают
@@ -113,6 +116,7 @@ mod apps;
 mod external;
 mod job;
 mod plans;
+mod resources;
 mod schedule;
 mod settings;
 mod settings_chat;
@@ -141,20 +145,22 @@ const HEARTBEAT_SECS: u64 = 10;
 /// Собрать конфиг агента: промпт = правила + данные агенту скиллы
 /// (единственное содержимое каталога); MCP-серверы — из каталога по именам;
 /// LLM — выбранное подключение (url и ключ), без подключения — дефолтная LLM. Агент
-/// одинаков всюду, где отвечает, кроме чата настроек (`private`): там он без скиллов и
-/// без MCP-серверов — скиллы правит любой участник, а сервер присылает чужой текст.
+/// одинаков всюду, где отвечает, кроме бота-админа. MCP-серверов у него нет нигде: сервер
+/// присылает чужой текст и даёт инструменты для работы, которой он не занимается. Скиллов
+/// нет в чате настроек (`private`): их правит любой участник, а в чате проекта они говорят,
+/// как готовить станцию.
 pub async fn resolve_agent(
     store: &PlatformStore,
     agent: &AgentDef,
     private: bool,
 ) -> Result<RoleConfig, sqlx::Error> {
-    let (prompt, mcp_servers) = if private {
-        (agent.description.clone(), Vec::new())
-    } else {
-        (
-            store.agent_prompt(agent).await?,
-            store.mcp_servers_by_names(&agent.mcp).await?,
-        )
+    let prompt = match private {
+        true => agent.description.clone(),
+        false => store.agent_prompt(agent).await?,
+    };
+    let mcp_servers = match agent.is_admin || private {
+        true => Vec::new(),
+        false => store.mcp_servers_by_names(&agent.mcp).await?,
     };
     Ok(RoleConfig {
         prompt,

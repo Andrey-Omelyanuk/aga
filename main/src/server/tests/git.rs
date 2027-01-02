@@ -112,6 +112,32 @@ async fn admin_bot_in_git_project(state: &AppState) -> (i64, i64, i64) {
 }
 
 #[tokio::test]
+async fn admin_bot_does_not_push_to_project_git_even_in_chat_where_it_was_asked() {
+    let state = test_state(true).await;
+    let (bot, project, chat) = admin_bot_in_git_project(&state).await;
+    let core = serve(&state).await;
+    let script = CLONE_AND_PUSH.replace("$PROJECT", &project.to_string());
+    let on_station = super::fixtures::on_station;
+    let (ok, out) = on_station(&state, &core, bot, chat, &script).await;
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("remote: push запрещён: бот-админ не меняет код проектов"),
+        "{out}"
+    );
+    // И тогда, когда он состоит в команде проекта.
+    join_team(&state, alice(&state).team().await, bot).await;
+    let (ok, out) = on_station(&state, &core, bot, chat, &script).await;
+    assert!(!ok, "{out}");
+    let files = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(state.git.repo_path(project))
+        .args(["ls-tree", "--name-only", "main"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&files.stdout), "README.md\n");
+}
+
+#[tokio::test]
 async fn push_of_admin_bot_to_git_of_another_project_is_refused() {
     let state = test_state(true).await;
     let (bot, project, _) = admin_bot_in_git_project(&state).await;
