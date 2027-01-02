@@ -10,7 +10,8 @@ export function isBotKind(kind: string | null | undefined): boolean {
  *  опционального SSO или бот (`kind = 'bot'`) — его заводит админ прямо в
  *  aga, входа у бота нет. Имена уникальны. Деактивированный (`active = false`)
  *  входит и читает, но никуда не пишет, и его агент молчит; активирует и
- *  деактивирует только админ. */
+ *  деактивирует только админ. Забаненному (`banned`) после неверных паролей
+ *  подряд закрыт вход; снимает бан тоже админ. */
 @api('users')
 @model
 export class User extends Model {
@@ -19,6 +20,7 @@ export class User extends Model {
   @field(STRING()) kind!: string;
   @field() is_super_user: boolean = false;
   @field() active: boolean = true;
+  @field() banned: boolean = false;
 
   get isBot(): boolean {
     return isBotKind(this.kind);

@@ -46,7 +46,8 @@ const SignInForm = () => {
     if (!ready) return;
     void submit(
       () => me.loginLocal(username.trim(), password),
-      () => t('login.wrong'),
+      // 403 — вход закрыт: пароль слишком много раз подряд вводили неверно.
+      (e) => t(isAxiosError(e) && e.response?.status === 403 ? 'login.banned' : 'login.wrong'),
     );
   };
 

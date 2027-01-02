@@ -98,6 +98,7 @@ export const UserList = observer(
               <span className="flex shrink-0 gap-1">
                 {u.is_super_user && <Badge variant="warn">{t('users.admin')}</Badge>}
                 {!u.active && <Badge variant="warn">{t('users.inactive')}</Badge>}
+                {u.banned && <Badge variant="warn">{t('users.banned')}</Badge>}
               </span>
             </div>
             <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -135,10 +136,13 @@ const newBotAgent = (userId: number): AgentPayload => ({
 });
 
 /** Новый пароль человека: меняет админ, прежний не нужен. */
-const PasswordForm = ({ userId }: { userId: number }) => {
+const PasswordForm = ({ userId, onChanged }: { userId: number; onChanged: () => void }) => {
   const { t } = useTranslation();
   const [password, setPassword] = useState('');
-  const { act, busy } = useAction(() => setPassword(''));
+  const { act, busy } = useAction(() => {
+    setPassword('');
+    onChanged();
+  });
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -179,6 +183,7 @@ export const UserDetails = observer(
     const showAgent = user.isBot || agent !== null || canConfigure;
 
     const setActive = () => act(() => userApi.setActive(user.id, !user.active), null, 'users.activeError');
+    const unban = () => act(() => userApi.unban(user.id), 'users.unbanned', 'users.unbanError');
     const toggleAgent = (a: Agent) => act(() => agentApi.setEnabled(a.id, !a.enabled), null, 'agents.toggleError');
     const toggleDuty = (a: Agent) => act(() => agentApi.setDuty(a.id, !a.is_duty), null, 'agents.dutyError');
     const setAdmin = (a: Agent, on: boolean) => act(() => agentApi.setAdmin(a.id, on), null, 'agents.adminError');
@@ -192,6 +197,7 @@ export const UserDetails = observer(
           </h1>
           {user.is_super_user && <Badge variant="warn">{t('users.admin')}</Badge>}
           {!user.active && <Badge variant="warn">{t('users.inactive')}</Badge>}
+          {user.banned && <Badge variant="warn">{t('users.banned')}</Badge>}
         </div>
         <Card>
           <CardTitle>
@@ -199,13 +205,19 @@ export const UserDetails = observer(
           </CardTitle>
           <CardMeta>{user.name}</CardMeta>
           {isAdmin && (
-            <div className="mt-2">
+            <div className="mt-2 flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={() => void setActive()}>
                 {t(user.active ? 'users.deactivate' : 'users.activate')}
               </Button>
+              {user.banned && (
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => void unban()}>
+                  {t('users.unban')}
+                </Button>
+              )}
             </div>
           )}
-          {isAdmin && !user.isBot && <PasswordForm userId={user.id} />}
+          {user.banned && <CardMeta className="mt-2">{t('users.bannedHint')}</CardMeta>}
+          {isAdmin && !user.isBot && <PasswordForm userId={user.id} onChanged={onChanged} />}
         </Card>
 
         {showAgent && (

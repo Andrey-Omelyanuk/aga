@@ -338,6 +338,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/users/:id", get(chat::get_user))
         .route("/users/:id/active", post(chat::set_user_active))
         .route("/users/:id/password", post(chat::set_user_password))
+        .route("/users/:id/unban", post(chat::unban_user))
         .route("/connection-jwt/", get(chat::connection_jwt))
         .route("/chats", get(chat::list_chats))
         .route("/chats/:id", get(chat::get_chat).delete(chat::delete_chat))

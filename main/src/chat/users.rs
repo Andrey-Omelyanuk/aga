@@ -20,6 +20,15 @@
 //! (`Agent::with_keep_going` — проверка перед каждым шагом, итог
 //! `AgentOutcome::Stopped`, задача `stopped`, ответа в чат нет). Вид
 //! пользователя — для значка бота в интерфейсе.
+//!
+//! # Бан после неверных паролей
+//!
+//! `MAX_FAILED_LOGINS` неверных паролей подряд — и вход по паролю закрыт
+//! (`chat_users.banned`), даже с верным. Сам бан не проходит: снимает его админ
+//! (`POST /users/:id/unban` или новым паролем), а если забанен он сам — владелец
+//! кластера командой `aga unban <логин>`. Открытых сессий, агента человека и входа
+//! через Keycloak бан не касается: подбирали пароль, а не их, — иначе выгнать
+//! человека из aga мог бы любой, кто знает его логин.
 
 use std::collections::HashMap;
 
@@ -27,6 +36,22 @@ use serde_json::Value;
 
 use super::*;
 use crate::names;
+
+/// Сколько неверных паролей подряд закрывают вход.
+pub const MAX_FAILED_LOGINS: i64 = 5;
+
+/// Попытка входа, уже посчитанная: пароль ещё не проверен.
+pub enum LoginAttempt {
+    /// Сверить пароль с хешем; `last` — ошибка в нём закроет вход.
+    Check {
+        user_id: i64,
+        password_hash: String,
+        last: bool,
+    },
+    Banned,
+    /// Локальной учётки с таким именем нет.
+    Unknown,
+}
 
 impl ChatStore {
     pub async fn insert_user(
@@ -274,30 +299,63 @@ impl ChatStore {
         Ok((result.rows_affected() > 0).then(|| result.last_insert_rowid()))
     }
 
-    /// Хеш пароля пользователя по имени (только у людей с локальной учёткой).
-    pub async fn find_user_password(
-        &self,
-        name: &str,
-    ) -> Result<Option<(i64, String)>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT id, password_hash FROM chat_users WHERE name = ? AND password_hash IS NOT NULL",
+    /// Начать вход по паролю. Попытка считается неверной, пока пароль не сошёлся
+    /// (`unban`): иначе запросы, пришедшие разом, проверили бы больше паролей, чем
+    /// можно.
+    pub async fn start_login(&self, name: &str) -> Result<LoginAttempt, sqlx::Error> {
+        let counted: Option<(i64, String, bool)> = sqlx::query_as(
+            "UPDATE chat_users SET failed_logins = failed_logins + 1, \
+             banned = failed_logins + 1 >= ? \
+             WHERE name = ? AND password_hash IS NOT NULL AND NOT banned \
+             RETURNING id, password_hash, banned",
+        )
+        .bind(MAX_FAILED_LOGINS)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some((user_id, password_hash, last)) = counted {
+            return Ok(LoginAttempt::Check {
+                user_id,
+                password_hash,
+                last,
+            });
+        }
+        let known: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM chat_users WHERE name = ? AND password_hash IS NOT NULL",
         )
         .bind(name)
         .fetch_optional(&self.pool)
-        .await
+        .await?;
+        Ok(match known {
+            Some(_) => LoginAttempt::Banned,
+            None => LoginAttempt::Unknown,
+        })
     }
 
-    /// Задать (или сменить) пароль локальной учётки.
+    /// Забыть неверные пароли и снять бан. Нет такого пользователя — false.
+    pub async fn unban(&self, id: i64) -> Result<bool, sqlx::Error> {
+        let result =
+            sqlx::query("UPDATE chat_users SET failed_logins = 0, banned = 0 WHERE id = ?")
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Задать (или сменить) пароль локальной учётки. Бан снимается: подбирали
+    /// прежний.
     pub async fn set_user_password(
         &self,
         id: i64,
         password_hash: &str,
     ) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query("UPDATE chat_users SET password_hash = ? WHERE id = ?")
-            .bind(password_hash)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(
+            "UPDATE chat_users SET password_hash = ?, failed_logins = 0, banned = 0 WHERE id = ?",
+        )
+        .bind(password_hash)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected() > 0)
     }
 

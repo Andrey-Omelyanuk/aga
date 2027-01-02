@@ -398,6 +398,24 @@ async fn admin_bot_deactivates_user_and_brings_back() {
 }
 
 #[tokio::test]
+async fn admin_bot_unbans_person_who_forgot_password() {
+    let d = quiet().await;
+    let hash = crate::auth::hash_password("carol-pass");
+    let carol = d.p.stand.chat.insert_local_user("carol", false, &hash);
+    carol.await.unwrap();
+    let args = json!({"user": "carol"});
+    d.refused("unban_user", args.clone()).await;
+    for _ in 0..crate::chat::MAX_FAILED_LOGINS {
+        d.p.stand.chat.start_login("carol").await.unwrap();
+    }
+    assert!(!logs_in(&d, "carol", "carol-pass").await);
+    let shown = d.done("list_aga", json!({"what": "users"})).await;
+    assert!(shown.contains("забанен"), "{shown}");
+    d.done("unban_user", args).await;
+    assert!(logs_in(&d, "carol", "carol-pass").await);
+}
+
+#[tokio::test]
 async fn admin_bot_does_not_deactivate_the_one_who_asks() {
     let d = quiet().await;
     let args = json!({"user": "boss", "active": false});

@@ -588,6 +588,11 @@
     "userCreateError": "Could not create the user: the name is empty, has a space, is taken or the password is empty",
     "admin": "admin",
     "inactive": "deactivated",
+    "banned": "banned",
+    "bannedHint": "The password was entered wrong 5 times in a row, so signing in is closed. A new password lifts the ban too.",
+    "unban": "Lift the ban",
+    "unbanned": "The ban is lifted",
+    "unbanError": "Could not lift the ban",
     "kindBot": "bot",
     "kindHuman": "person",
     "activate": "Activate",
@@ -611,6 +616,7 @@
     "signInSso": "Sign in with SSO",
     "createAdmin": "Create admin",
     "wrong": "Wrong username or password",
+    "banned": "Signing in is closed: the password was entered wrong 5 times in a row. The admin can lift the ban.",
     "spaces": "The username must be one word, without spaces",
     "mismatch": "The passwords do not match",
     "nameTaken": "This name is already taken",
@@ -641,6 +647,6 @@
     "catalogsTitle": "Skills, Shortcuts, LLM and MCP",
     "catalogs": "- **Skills** are instructions for agents: an agent gets the ones selected in its settings.\n- **Shortcuts** are ready-made notes for messages: `/name` adds the shortcut's text to your message: the agent gets it, and in the chat it opens with “Show note”. The admin bot sees only the name in settings chats.\n- Skills and shortcuts have a history: who changed what and when.\n- **LLM** holds the model connections. Agents without their own connection use the default one. Voice is transcribed by the connection chosen in \"Voice transcription\" (it needs a speech recognition model) or, if none is chosen, by the local Whisper. The voice that reads answers in the Talk mode is chosen by ear in \"Voice of answers\": the button of each voice reads your own text, \"Choose\" keeps it. The voices are local or belong to a connection with a speech synthesis model.\n- **MCP** holds servers with extra tools. They work only if tool calling is on for the LLM.\n- The admin configures LLM and MCP; once a key is entered, they only see its beginning and end.",
     "usersTitle": "Users and permissions",
-    "users": "- The **admin** adds people and bots, changes passwords, manages teams and their members, and configures the bots' agents.\n- The admin can ask the admin bot for all of this in a settings chat without opening the pages.\n- A **member** sees all projects but starts chats only in the projects of their own teams. They create a project for a team they belong to.\n- There are no roles inside a team.\n- A **deactivated** user can read but cannot write or change anything, and their agent stays silent."
+    "users": "- The **admin** adds people and bots, changes passwords, manages teams and their members, and configures the bots' agents.\n- Five wrong passwords in a row mean a **ban**: even the right password does not let the person in until the admin lifts the ban or changes the password. Where they are already signed in, they keep working.\n- The admin can ask the admin bot for all of this in a settings chat without opening the pages.\n- A **member** sees all projects but starts chats only in the projects of their own teams. They create a project for a team they belong to.\n- There are no roles inside a team.\n- A **deactivated** user can read but cannot write or change anything, and their agent stays silent."
   }
 }

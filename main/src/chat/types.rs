@@ -80,7 +80,8 @@ pub const USER_BOT: &str = "bot";
 
 /// Пользователь aga. Имя уникально среди всех пользователей (люди и боты) —
 /// по нему `@имя` находит адресата. Деактивированный (`active = false`)
-/// входит и читает, но никуда не пишет — и его агент молчит.
+/// входит и читает, но никуда не пишет — и его агент молчит. Забаненному (`banned`)
+/// закрыт вход по паролю: его подряд вводили неверно (`MAX_FAILED_LOGINS`).
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct ChatUser {
     pub id: i64,
@@ -89,6 +90,7 @@ pub struct ChatUser {
     pub is_super_user: bool,
     pub sso_subject: Option<String>,
     pub active: bool,
+    pub banned: bool,
     pub created_at: DateTime<Utc>,
 }
 

@@ -75,6 +75,7 @@ pub(super) const SETTINGS_TOOLS: &[&str] = &[
     "create_person",
     "set_password",
     "set_user_active",
+    "unban_user",
     "set_llm",
     "choose_llm",
     "set_mcp_server",
@@ -266,6 +267,7 @@ impl Call<'_> {
             "create_person" => return self.create_person().await,
             "set_password" => return self.set_password().await,
             "set_user_active" => self.set_user_active().await?,
+            "unban_user" => self.unban_user().await?,
             "set_llm" => return self.set_llm().await,
             "choose_llm" => self.choose_llm().await?,
             "set_mcp_server" => return self.set_mcp_server().await,
@@ -897,6 +899,18 @@ impl Call<'_> {
                 user.name
             ),
         });
+        Ok(())
+    }
+
+    async fn unban_user(&mut self) -> Result<(), BoxError> {
+        let user = self.user(self.required("user", "имя человека")?).await?;
+        if !user.banned {
+            return Err(format!("@{} не забанен", user.name).into());
+        }
+        let path = format!("/users/{}/unban", user.id);
+        self.core.post(&path, json!({})).await?;
+        let done = format!("Бан снят: @{} может войти с прежним паролем.", user.name);
+        self.done.push(done);
         Ok(())
     }
 

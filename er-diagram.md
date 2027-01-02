@@ -42,6 +42,8 @@ erDiagram
         text sso_subject "учётка Keycloak"
         integer active "0 — читает, но не пишет"
         text password_hash "локальный вход"
+        integer failed_logins "неверных паролей подряд"
+        integer banned "1 — вход по паролю закрыт"
         datetime created_at
     }
 

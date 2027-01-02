@@ -161,11 +161,11 @@ mod tests {
         let new = open(&new_path()).await.unwrap();
         assert_eq!(applied(&old).await, known());
         assert_eq!(columns(&old).await, columns(&new).await);
-        let name: String = sqlx::query_scalar("SELECT name FROM chat_users")
+        let (name, banned): (String, bool) = sqlx::query_as("SELECT name, banned FROM chat_users")
             .fetch_one(&old)
             .await
             .unwrap();
-        assert_eq!(name, "alice");
+        assert_eq!((name.as_str(), banned), ("alice", false));
     }
 
     /// Ядро и агент-рантайм стартуют вместе, у каждого по три пула.

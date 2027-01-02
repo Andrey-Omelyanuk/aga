@@ -42,6 +42,7 @@ pub use overview::*;
 pub use passes::Pass;
 pub use schedule::*;
 pub use types::*;
+pub use users::{LoginAttempt, MAX_FAILED_LOGINS};
 
 #[cfg(test)]
 mod tests;

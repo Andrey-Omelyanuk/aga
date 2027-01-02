@@ -63,6 +63,111 @@ async fn local_login_issues_tokens_and_rejects_bad_password() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// Попытка входа: код и тело ответа.
+async fn login(state: &AppState, name: &str, password: &str) -> (StatusCode, String) {
+    let body = json!({"username": name, "password": password});
+    anonymous(state).post("/auth/login", body).await
+}
+
+/// Все неверные пароли подряд, кроме последнего. Сами пароли не сверяются: это
+/// намеренно долго.
+async fn almost_banned(state: &AppState, name: &str) {
+    for _ in 1..crate::chat::MAX_FAILED_LOGINS {
+        state.chat_store.start_login(name).await.unwrap();
+    }
+}
+
+/// Учётка `carol` с паролем `carol-pass`, которую забанили за неверные.
+async fn banned_carol(state: &AppState) -> i64 {
+    let hash = auth::hash_password("carol-pass");
+    let carol = state.chat_store.insert_local_user("carol", false, &hash);
+    let carol = carol.await.unwrap();
+    almost_banned(state, "carol").await;
+    let (status, reason) = login(state, "carol", "wrong").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(reason.contains("вход закрыт"), "{reason}");
+    carol
+}
+
+#[tokio::test]
+async fn fifth_wrong_password_bans_even_with_right_one_until_admin_unbans() {
+    let mut state = test_state(true).await;
+    let local = enable_local(&mut state);
+    let carol = banned_carol(&state).await;
+    let (status, _) = login(&state, "carol", "carol-pass").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Открытая раньше сессия живёт: подбирали пароль, а не её.
+    let open = bearer(&state, &local.access_token(carol));
+    let (status, _) = open.get("/users/me").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (admin, alice) = (admin(&state), alice(&state));
+    let (_, seen) = admin.get(&format!("/users/{carol}")).await;
+    assert_eq!(parse(&seen)["banned"], true);
+    let unban = format!("/users/{carol}/unban");
+    let (status, _) = alice.post(&unban, json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, seen) = admin.post(&unban, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{seen}");
+    assert_eq!(parse(&seen)["banned"], false);
+    let (status, _) = login(&state, "carol", "carol-pass").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = admin.post("/users/999/unban", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn new_password_lifts_ban() {
+    let mut state = test_state(true).await;
+    enable_local(&mut state);
+    let carol = banned_carol(&state).await;
+    let body = json!({"password": "new-pass"});
+    let admin = admin(&state);
+    let (_, seen) = admin.post(&format!("/users/{carol}/password"), body).await;
+    assert_eq!(parse(&seen)["banned"], false);
+    let (status, _) = login(&state, "carol", "new-pass").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Считаются ошибки подряд: верный пароль счёт обнуляет, чужие ошибки — не твои.
+#[tokio::test]
+async fn right_password_starts_count_over() {
+    let mut state = test_state(true).await;
+    enable_local(&mut state);
+    let hash = auth::hash_password("right");
+    for name in ["carol", "dave"] {
+        let user = state.chat_store.insert_local_user(name, false, &hash);
+        user.await.unwrap();
+    }
+    for _ in 0..2 {
+        almost_banned(&state, "carol").await;
+        let (status, _) = login(&state, "carol", "right").await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, _) = login(&state, "dave", "right").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Запросы, пришедшие разом, не проверяют больше паролей, чем можно.
+#[tokio::test]
+async fn passwords_tried_at_once_are_all_counted() {
+    let mut state = test_state(true).await;
+    enable_local(&mut state);
+    let hash = auth::hash_password("right");
+    let user = state.chat_store.insert_local_user("carol", false, &hash);
+    user.await.unwrap();
+    for _ in 2..crate::chat::MAX_FAILED_LOGINS {
+        state.chat_store.start_login("carol").await.unwrap();
+    }
+    // Осталось две попытки: первая ошибка — 401, вторая — уже бан.
+    let tries = (0..12).map(|_| login(&state, "carol", "wrong"));
+    let answers = futures_util::future::join_all(tries).await;
+    let wrong = answers
+        .iter()
+        .filter(|(status, _)| *status == StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.count(), 1);
+}
+
 #[tokio::test]
 async fn admin_creates_local_user_with_password() {
     let mut state = test_state(true).await;

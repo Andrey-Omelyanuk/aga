@@ -56,6 +56,7 @@ use uuid::Uuid;
 use super::chat::login_name;
 use super::{AppError, AppState};
 use crate::auth;
+use crate::chat::MAX_FAILED_LOGINS;
 use crate::config::SsoConfig;
 
 // === Вход веб-клиента: локальный и SSO ===
@@ -145,7 +146,8 @@ pub struct LocalLoginRequest {
 
 /// Локальный вход по логину/паролю из БД (своя страница входа веб-клиента).
 /// Возвращает пару токенов (access/refresh) и ставит cookie `aga_token` для
-/// прямых клиентов API. Неверная пара — 401; локальный вход выключен — 404.
+/// прямых клиентов API. Неверная пара — 401; забанен после неверных паролей — 403;
+/// локальный вход выключен — 404.
 pub(super) async fn auth_local_login(
     State(state): State<AppState>,
     Json(payload): Json<LocalLoginRequest>,
@@ -155,8 +157,16 @@ pub(super) async fn auth_local_login(
     if username.is_empty() || payload.password.is_empty() {
         return Err(StatusCode::UNAUTHORIZED.into());
     }
-    let user = auth::authenticate_local(&state.chat_store, username, &payload.password).await?;
-    Ok(local_session(local, user.ok_or(StatusCode::UNAUTHORIZED)?))
+    match auth::authenticate_local(&state.chat_store, username, &payload.password).await? {
+        auth::LocalLogin::User(id) => Ok(local_session(local, id)),
+        auth::LocalLogin::Wrong => Err(StatusCode::UNAUTHORIZED.into()),
+        auth::LocalLogin::Banned => Err(AppError::refuse(
+            StatusCode::FORBIDDEN,
+            format!(
+                "вход закрыт: {MAX_FAILED_LOGINS} неверных паролей подряд; снять бан может админ"
+            ),
+        )),
+    }
 }
 
 /// Абсолютный `redirect_uri` для SSO-флоу: `{scheme}://{host}/auth/callback`.

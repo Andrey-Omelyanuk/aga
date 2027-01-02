@@ -236,7 +236,9 @@ export const userApi = {
   createBot: async (name: string) => (await http.post<User>('/users', { name })).data,
   /** Активировать или деактивировать пользователя (только админ). */
   setActive: (id: number, active: boolean) => http.post(`/users/${id}/active`, { active }),
-  /** Сменить пароль локальной учётки (только админ). */
+  /** Снять бан, полученный за неверные пароли (только админ). */
+  unban: (id: number) => http.post(`/users/${id}/unban`),
+  /** Сменить пароль локальной учётки (только админ); бан при этом снимается. */
   setPassword: (id: number, password: string) =>
     http.post(`/users/${id}/password`, { password }),
 };

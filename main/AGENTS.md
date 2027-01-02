@@ -5,7 +5,7 @@
 команды, агенты пользователей, локальный вход и опциональный SSO) и — отдельным процессом того же бинаря (`aga agent`) —
 агент-рантайм: подписчик Centrifugo, цикл LLM → parse → exec → trace. Один
 бинарь, режимы: `aga` (сервер), `aga agent` (рантайм), `aga seed`, `aga forget-station` (убрать из
-списка удалённую станцию). Воркстейшны —
+списка удалённую станцию), `aga unban` (снять бан с единственного админа). Воркстейшны —
 поды Kubernetes. Чистый бэкенд — UI в этом
 уровне нет.
 
@@ -43,7 +43,7 @@ main/
 ├── config/                  # roles.yaml (runtime, gitignored); пример — config.example.yml
 ├── data/                    # runtime: trace.db, git/, files/ (gitignored)
 └── src/
-    ├── main.rs              # режимы: aga / aga agent / aga seed / aga forget-station; сборка AppState
+    ├── main.rs              # режимы: aga / agent / seed / forget-station / unban; сборка AppState
     ├── config.rs            # конфиг из YAML
     ├── db.rs                # открытие БД (один файл, у каждого хранилища свой пул), миграции, очистка
     ├── platform/            # PlatformStore: проекты, их переменные, публикации, планы и история, команды,

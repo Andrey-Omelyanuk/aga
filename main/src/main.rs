@@ -81,14 +81,16 @@ async fn refresh_jwks_loop(url: String, verifier: Arc<RwLock<Option<auth::JwtVer
 
 /// Режимы одного бинаря: HTTP-сервер ядра (`aga`), восстановление тестового
 /// набора (`aga seed`), агент-рантайм (`aga agent`) — отдельный процесс, подписанный на
-/// Centrifugo, — и разовая команда стенда, который удалил станцию
-/// (`aga forget-station ws-4`).
+/// Centrifugo, — и разовые команды владельца кластера: забыть удалённую станцию
+/// (`aga forget-station ws-4`) и снять бан с того, кому его снять некому
+/// (`aga unban bob`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunMode {
     Server,
     Seed,
     Agent,
     ForgetStation,
+    Unban,
 }
 
 pub fn mode_from_args(args: &[String]) -> RunMode {
@@ -96,6 +98,7 @@ pub fn mode_from_args(args: &[String]) -> RunMode {
         Some("seed") => RunMode::Seed,
         Some("agent") => RunMode::Agent,
         Some("forget-station") => RunMode::ForgetStation,
+        Some("unban") => RunMode::Unban,
         _ => RunMode::Server,
     }
 }
@@ -104,6 +107,18 @@ pub fn mode_from_args(args: &[String]) -> RunMode {
 /// случайный запуск в стенде с живыми данными необратим.
 pub fn seed_confirmed(args: &[String]) -> bool {
     args.iter().skip(2).any(|a| a == "--yes")
+}
+
+/// `aga unban <логин>`: забанен единственный админ — в самой aga снять бан некому.
+async fn unban(db_path: &str, login: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let chats = chat::ChatStore::new(db_path).await?;
+    let found = chats.find_user_by_name(login).await?;
+    let user = found.ok_or_else(|| format!("пользователя {login} нет"))?;
+    if !user.banned {
+        return Ok(format!("{login} не забанен"));
+    }
+    chats.unban(user.id).await?;
+    Ok(format!("бан с {login} снят: пароль прежний"))
 }
 
 #[tokio::main]
@@ -149,6 +164,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let chats = chat::ChatStore::new(&db_path).await?;
             let done = station_list::forget(&platform, &chats, station).await;
             println!("{}", done.map_err(|e| e.to_string())?);
+            return Ok(());
+        }
+        RunMode::Unban => {
+            let login = args.get(2).ok_or("aga unban <логин>")?;
+            println!("{}", unban(&db_path, login).await?);
             return Ok(());
         }
         RunMode::Server => {}
@@ -361,6 +381,23 @@ mod tests {
     #[test]
     fn seed_arg_selects_seed() {
         assert_eq!(mode_from_args(&args(&["seed"])), RunMode::Seed);
+    }
+
+    #[tokio::test]
+    async fn cluster_owner_unbans_the_only_admin() {
+        assert_eq!(mode_from_args(&args(&["unban", "boss"])), RunMode::Unban);
+        let db = testing::temp_db();
+        let chats = chat::ChatStore::new(&db).await.unwrap();
+        let hash = auth::hash_password("boss-pass");
+        chats.insert_local_user("boss", true, &hash).await.unwrap();
+        for _ in 0..chat::MAX_FAILED_LOGINS {
+            chats.start_login("boss").await.unwrap();
+        }
+        let login = || auth::authenticate_local(&chats, "boss", "boss-pass");
+        assert!(matches!(login().await.unwrap(), auth::LocalLogin::Banned));
+        assert!(unban(&db, "nobody").await.is_err());
+        unban(&db, "boss").await.unwrap();
+        assert!(matches!(login().await.unwrap(), auth::LocalLogin::User(_)));
     }
 
     #[test]

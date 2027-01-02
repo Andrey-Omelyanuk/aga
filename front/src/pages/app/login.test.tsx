@@ -108,3 +108,28 @@ describe('страница входа: первый админ', () => {
     expect(sso?.getAttribute('href')).toBe(me.loginUrl);
   });
 });
+
+describe('страница входа: неверный пароль', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    post.mockReset();
+    get.mockReset().mockRejectedValue(httpError(401));
+    authGet.mockReset().mockResolvedValue(config({ needs_admin: false }));
+  });
+
+  it('пока попытки есть — «неверный пароль», кончились — видно, что вход закрыт и кто его откроет', async () => {
+    await open();
+    type(field(box, 'login.username'), 'alice');
+    type(field(box, 'login.password'), 'wrong');
+    for (const [status, shown] of [
+      [401, 'login.wrong'],
+      [403, 'login.banned'],
+    ] as const) {
+      post.mockRejectedValue(httpError(status));
+      await act(async () => {
+        box.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      expect(box.querySelector('[role="alert"]')?.textContent).toBe(shown);
+    }
+  });
+});

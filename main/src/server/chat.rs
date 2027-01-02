@@ -129,8 +129,8 @@ pub struct SetPasswordRequest {
     pub password: String,
 }
 
-/// Сменить пароль локальной учётки: только глобальный админ. Пароль у ботов
-/// не задаётся — 400; нет пользователя — 404.
+/// Сменить пароль локальной учётки: только глобальный админ; бан при этом
+/// снимается. Пароль у ботов не задаётся — 400; нет пользователя — 404.
 pub(super) async fn set_user_password(
     _: Admin,
     Path(id): Path<i64>,
@@ -144,7 +144,18 @@ pub(super) async fn set_user_password(
     }
     let hash = hash_password(&payload.password);
     state.chat_store.set_user_password(id, &hash).await?;
-    Ok(Json(user))
+    self::user(&state, id).await
+}
+
+/// Снять бан, полученный за неверные пароли: только глобальный админ. Не забанен —
+/// ничего не меняется; нет пользователя — 404.
+pub(super) async fn unban_user(
+    _: Admin,
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> Result<Json<ChatUser>, AppError> {
+    state.chat_store.unban(id).await.found()?;
+    user(&state, id).await
 }
 
 #[derive(Deserialize)]

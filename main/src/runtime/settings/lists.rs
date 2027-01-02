@@ -257,6 +257,9 @@ fn roles(user: &ChatUser, agent: Option<&AgentDef>) -> String {
     if !user.active {
         roles.push("деактивирован");
     }
+    if user.banned {
+        roles.push("забанен: вход закрыт после неверных паролей");
+    }
     if let Some(agent) = agent {
         if user.kind != USER_BOT {
             roles.push("есть свой агент");

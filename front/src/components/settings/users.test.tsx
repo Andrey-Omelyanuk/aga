@@ -132,6 +132,19 @@ describe('user details', () => {
     expect(http.post).toHaveBeenCalledWith('/users/6/active', { active: true });
   });
 
+  it('забаненного за неверные пароли видно, а бан снимает только админ', async () => {
+    const dave = new User({ id: 8, name: 'dave', kind: 'human', banned: true });
+    expect(buttonTexts(show({ user: dave, isAdmin: false }))).not.toContain('users.unban');
+    expect(buttonTexts(show({ user: alice }))).not.toContain('users.unban');
+
+    const onChanged = vi.fn();
+    const container = show({ user: dave, onChanged });
+    expect(container.textContent).toContain('users.bannedHint');
+    await press(container, 'users.unban');
+    expect(http.post).toHaveBeenCalledWith('/users/8/unban');
+    expect(onChanged).toHaveBeenCalled();
+  });
+
   it('бот: в деталях настраивается агент (скиллы, описание) и выключается', async () => {
     const onChanged = vi.fn();
     const container = show({ user: coder, agent: botAgent, onChanged });
@@ -242,11 +255,14 @@ describe('user details', () => {
     expect(field(show({ user: alice, isAdmin: false }), 'users.newPassword')).toBeNull();
     expect(field(show({ user: coder }), 'users.newPassword')).toBeNull();
 
-    const admin = show({ user: alice });
+    const onChanged = vi.fn();
+    const admin = show({ user: alice, onChanged });
     // Пробелы — часть пароля, их не обрезаем.
     type(field(admin, 'users.newPassword'), ' new pass ');
     await press(admin, 'users.setPassword');
     expect(http.post).toHaveBeenCalledWith('/users/2/password', { password: ' new pass ' });
     expect(field(admin, 'users.newPassword').value).toBe('');
+    // Новый пароль снимает бан — страница перечитывает пользователя.
+    expect(onChanged).toHaveBeenCalled();
   });
 });

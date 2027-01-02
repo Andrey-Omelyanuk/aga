@@ -1,7 +1,7 @@
 use axum::http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 
-use crate::chat::ChatStore;
+use crate::chat::{ChatStore, LoginAttempt, MAX_FAILED_LOGINS};
 
 /// Верификатор JWT против JWKS (RS256). Собран один раз при старте;
 /// подпись токена проверяется настоящая (Keycloak).
@@ -284,20 +284,38 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
             == 0
 }
 
-/// Проверить пару логин/пароль локальной учётки. Возвращает id пользователя.
+/// Чем кончилась проверка пары логин/пароль.
+pub enum LocalLogin {
+    User(i64),
+    Wrong,
+    /// Неверных паролей подряд набралось слишком много (`chat/users.rs`).
+    Banned,
+}
+
+/// Проверить пару логин/пароль локальной учётки.
 pub async fn authenticate_local(
     chat_store: &ChatStore,
     username: &str,
     password: &str,
-) -> Result<Option<i64>, sqlx::Error> {
-    let Some((user_id, hash)) = chat_store.find_user_password(username).await? else {
-        return Ok(None);
+) -> Result<LocalLogin, sqlx::Error> {
+    let (user_id, password_hash, last) = match chat_store.start_login(username).await? {
+        LoginAttempt::Check {
+            user_id,
+            password_hash,
+            last,
+        } => (user_id, password_hash, last),
+        LoginAttempt::Banned => return Ok(LocalLogin::Banned),
+        LoginAttempt::Unknown => return Ok(LocalLogin::Wrong),
     };
-    if verify_password(password, &hash) {
-        Ok(Some(user_id))
-    } else {
-        Ok(None)
+    if verify_password(password, &password_hash) {
+        chat_store.unban(user_id).await?;
+        return Ok(LocalLogin::User(user_id));
     }
+    if last {
+        tracing::warn!("вход @{username} закрыт: {MAX_FAILED_LOGINS} неверных паролей подряд");
+        return Ok(LocalLogin::Banned);
+    }
+    Ok(LocalLogin::Wrong)
 }
 
 /// Извлечь Bearer-токен из заголовка Authorization.
