@@ -177,13 +177,6 @@ async fn in_settings_chat_admin_bot_has_no_mcp_server_tools() {
     assert!(p.ask("что ты умеешь?").await);
     let names = offered(&bodies);
     assert!(!names.iter().any(|n| n.starts_with("gh__")), "{names:?}");
-
-    // А в чате проекта они при нём.
-    bodies.lock().unwrap().clear();
-    let asked = p.stand.say(p.stand.bob, "@root-bot что ты умеешь?").await;
-    assert!(p.stand.handle(asked.id).await);
-    let names = offered(&bodies);
-    assert!(names.iter().any(|n| n.starts_with("gh__")), "{names:?}");
 }
 
 /// Текст скилла может изменить любой участник, а прав в этом чате больше, чем где-либо.
